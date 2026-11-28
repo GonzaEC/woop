@@ -56,71 +56,95 @@ pub fn completion_list<'a>(
     palette: &'a Palette,
     metrics: Metrics,
 ) -> Element<'a, Message> {
+    /// Widest label column, in cells; longer labels are cut.
+    const MAX_LABEL_CELLS: usize = 40;
     let first = list.first_shown(LIST_ROWS);
     let (foreground, background) = (palette.foreground, palette.background);
     let muted = theme::dim(foreground, background);
-    let selection = palette.selection;
-    let rows = list
-        .candidates
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(LIST_ROWS)
-        .map(|(index, candidate)| {
-            let kind = match candidate.kind {
-                Kind::Directory => "dir ",
-                Kind::File => "file",
-                Kind::History => "hist",
-                Kind::Subcommand => "cmd ",
-                Kind::Option => "opt ",
-                Kind::Value => "val ",
-            };
-            let chosen = index == list.selected;
-            let line = row![
-                text(kind)
-                    .font(metrics.font)
-                    .size(metrics.font_size)
-                    .color(muted),
-                text(candidate.label.as_str())
-                    .font(metrics.font)
-                    .size(metrics.font_size)
-                    .color(foreground)
-                    .wrapping(text::Wrapping::None),
-                text(candidate.description.as_str())
-                    .font(metrics.font)
-                    .size(metrics.font_size)
-                    .color(muted)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(metrics.font_size);
-            let entry = container(line)
-                .padding(Padding::from([1.0, PADDING]))
-                .width(Length::Fill)
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(if chosen {
-                        selection
-                    } else {
-                        background
-                    })),
-                    ..container::Style::default()
-                });
-            mouse_area(entry)
-                .on_press(Message::CompletionClicked(index))
-                .into()
-        });
-    let count = text(format!("{}/{}", list.selected + 1, list.candidates.len()))
-        .font(metrics.font)
-        .size(metrics.font_size)
-        .color(muted);
-    let entries = column(rows).push(container(count).padding(Padding::from([1.0, PADDING])));
+    // A card on a raised surface, like the command palette (ADR 0027).
+    let surface = theme::raised(background, foreground);
+    let (selection, accent, border) = (palette.selection, palette.cursor, palette.separator);
+    let shown = || {
+        list.candidates
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(LIST_ROWS)
+    };
+    // Descriptions line up in their own column after the widest label.
+    let label_cells = shown()
+        .map(|(_, candidate)| candidate.label.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(MAX_LABEL_CELLS);
+    let label_width = label_cells as f32 * metrics.cell_width;
+    let small = |value: String, color| {
+        text(value)
+            .font(metrics.font)
+            .size(metrics.font_size)
+            .color(color)
+            .wrapping(text::Wrapping::None)
+    };
+    let rows = shown().map(|(index, candidate)| {
+        let kind = match candidate.kind {
+            Kind::Directory => "dir",
+            Kind::File => "file",
+            Kind::History => "hist",
+            Kind::Subcommand => "cmd",
+            Kind::Option => "opt",
+            Kind::Value => "val",
+        };
+        let chosen = index == list.selected;
+        let line = row![
+            container(small(kind.to_owned(), muted)).width(Length::Fixed(4.0 * metrics.cell_width)),
+            container(small(candidate.label.clone(), foreground))
+                .width(Length::Fixed(label_width))
+                .clip(true),
+            small(candidate.description.clone(), muted),
+        ]
+        .spacing(metrics.cell_width * 2.0);
+        // The chosen entry is marked by an accent edge.
+        let edge = container(Space::new())
+            .width(2)
+            .height(Length::Fixed(metrics.cell_height + 2.0))
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(if chosen { accent } else { surface })),
+                ..container::Style::default()
+            });
+        let entry = container(line)
+            .padding(Padding::from([1.0, PADDING]))
+            .width(Length::Fill)
+            .clip(true)
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(if chosen { selection } else { surface })),
+                ..container::Style::default()
+            });
+        mouse_area(row![edge, entry])
+            .on_press(Message::CompletionClicked(index))
+            .into()
+    });
+    let hint = row![
+        small(
+            format!("{}/{}", list.selected + 1, list.candidates.len()),
+            muted
+        )
+        .width(Length::Fill),
+        small(
+            "\u{2191}\u{2193} choose · Tab insert · Esc close".to_owned(),
+            muted
+        ),
+    ];
+    let entries = column(rows).push(container(hint).padding(Padding::from([1.0, PADDING + 2.0])));
     container(entries)
         .width(Length::Fill)
+        .padding(Padding::from([4.0, 0.0]))
+        .clip(true)
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(background)),
+            background: Some(Background::Color(surface)),
             border: Border {
-                color: muted,
+                color: border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: 6.0.into(),
             },
             ..container::Style::default()
         })

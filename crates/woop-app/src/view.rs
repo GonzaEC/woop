@@ -496,13 +496,28 @@ impl TerminalView<'_> {
                     .iter()
                     .all(|cell| cell.ch == ' ')
             {
-                let mut run = label;
-                let look = Look {
-                    fg: color,
-                    bg: self.palette.background,
+                // A chip tinted with the block's colour (ADR 0027).
+                let start = cells.len() - cols;
+                let tint = theme::tint(color, self.palette.background);
+                frame.fill_rectangle(
+                    self.origin(row, start),
+                    Size::new(cols as f32 * metrics.cell_width, metrics.cell_height),
+                    tint,
+                );
+                // Shaped with fallback fonts: the grid's font may lack ✓ ✗ ●,
+                // which basic shaping would draw as boxes. A few characters
+                // per block, so the cost does not matter.
+                frame.fill_text(canvas::Text {
+                    content: label,
+                    position: self.origin(row, start),
+                    color,
+                    size: Pixels(metrics.font_size),
+                    line_height: text::LineHeight::Absolute(Pixels(metrics.cell_height)),
                     font: metrics.font,
-                };
-                self.flush_text(frame, row, cells.len() - cols, &mut run, Some(look));
+                    align_y: Vertical::Top,
+                    shaping: text::Shaping::Advanced,
+                    ..canvas::Text::default()
+                });
             }
         }
     }
@@ -565,13 +580,16 @@ impl TerminalView<'_> {
 /// command failed, and how long it ran.
 fn block_label(block: &ScreenBlock) -> String {
     let duration = block.duration.map(format_duration);
-    match (block.state, block.exit_code, duration) {
-        (BlockState::Running, ..) => "running".to_owned(),
-        (_, Some(code), Some(time)) if code != 0 => format!("exit {code} · {time}"),
-        (_, Some(code), None) if code != 0 => format!("exit {code}"),
-        (_, _, Some(time)) => time,
-        _ => String::new(),
-    }
+    // Spaces on both sides pad the chip drawn behind the text (ADR 0027).
+    let text = match (block.state, block.exit_code, duration) {
+        (BlockState::Running, ..) => "\u{25cf} running".to_owned(),
+        (_, Some(code), Some(time)) if code != 0 => format!("\u{2717} exit {code} · {time}"),
+        (_, Some(code), None) if code != 0 => format!("\u{2717} exit {code}"),
+        (_, Some(_), Some(time)) => format!("\u{2713} {time}"),
+        (_, None, Some(time)) => time,
+        _ => return String::new(),
+    };
+    format!(" {text} ")
 }
 
 /// Formats a command's duration compactly: `850 ms`, `4.2 s`, `3m 07s`.
@@ -612,16 +630,26 @@ mod tests {
         let second = Some(Duration::from_secs(1));
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(0), second)),
-            "1.0 s"
+            " \u{2713} 1.0 s "
         );
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(2), second)),
-            "exit 2 · 1.0 s"
+            " \u{2717} exit 2 · 1.0 s "
+        );
+        assert_eq!(
+            block_label(&block(BlockState::Finished, Some(2), None)),
+            " \u{2717} exit 2 "
         );
         assert_eq!(
             block_label(&block(BlockState::Running, None, None)),
-            "running"
+            " \u{25cf} running "
         );
+        // Without an exit status, only the time, and nothing without either.
+        assert_eq!(
+            block_label(&block(BlockState::Finished, None, second)),
+            " 1.0 s "
+        );
+        assert_eq!(block_label(&block(BlockState::Finished, Some(0), None)), "");
     }
 
     fn metrics() -> Metrics {
