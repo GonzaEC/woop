@@ -505,9 +505,17 @@ impl Pane {
         match &self.completion {
             // Drawn over the bottom of the grid, so the grid keeps its size.
             Some(list) if focused => {
+                // A card that floats just above the editor, lined up with its
+                // text (ADR 0027).
                 let list = container(editor::completion_list(list, palette, self.metrics))
                     .height(Length::Fill)
-                    .align_bottom(Length::Fill);
+                    .align_bottom(Length::Fill)
+                    .padding(iced::Padding {
+                        left: 4.0 * self.metrics.cell_width,
+                        right: 8.0 * self.metrics.cell_width,
+                        bottom: 4.0,
+                        top: 0.0,
+                    });
                 column![stack![grid, list], panel].into()
             }
             _ => column![grid, panel].into(),

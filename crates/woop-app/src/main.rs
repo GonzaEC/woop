@@ -75,6 +75,8 @@ pub enum Message {
     PaletteRun(Command),
     /// The command palette was dismissed with a click outside it.
     PaletteClose,
+    /// The tab bar's + was clicked.
+    NewTabClicked,
     /// A shell's history file was read (ADR 0023).
     ShellHistory(shell_integration::Shell, Arc<[String]>),
     /// The command specifications were read (ADR 0024), with the reasons
@@ -362,6 +364,7 @@ impl Woop {
                 }
             }
             Message::PaletteClose => return self.close_palette(),
+            Message::NewTabClicked => return self.new_tab(),
             Message::ShellHistory(shell, commands) => self.history.set_file(shell, commands),
             // An older read that finished late is dropped.
             Message::SpecsLoaded(load, _, _) if load != self.spec_loads => {}
@@ -433,16 +436,35 @@ impl Woop {
                 .as_ref()
                 .map(|error| format!("Some command specifications were not used: {error}")),
         ];
+        // Each notice is a slim banner on a raised surface, marked by a bar
+        // in the warning colour (ADR 0027).
+        let (warning, surface) = (
+            palette.warning,
+            theme::raised(palette.background, palette.foreground),
+        );
         for notice in notices.into_iter().flatten() {
-            layout = layout.push(
-                container(
-                    text(notice)
-                        .font(self.metrics.font)
-                        .size(self.metrics.font_size)
-                        .color(palette.failure),
-                )
-                .padding(4),
-            );
+            let bar = container(iced::widget::Space::new())
+                .width(view::BAR_WIDTH)
+                // One line of text and its padding; a filling height would
+                // let the banner take the whole window.
+                .height(Length::Fixed(self.metrics.cell_height + 8.0))
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(warning)),
+                    ..container::Style::default()
+                });
+            let message = container(
+                text(notice)
+                    .font(self.metrics.font)
+                    .size(self.metrics.font_size)
+                    .color(warning),
+            )
+            .padding([4.0, 10.0]);
+            layout = layout.push(container(row![bar, message]).width(Length::Fill).style(
+                move |_theme| container::Style {
+                    background: Some(Background::Color(surface)),
+                    ..container::Style::default()
+                },
+            ));
         }
         let background = palette.background;
         // Keyed by the tab, so switching tabs gives each its own widget
@@ -583,13 +605,43 @@ impl Woop {
                 .color(color)
                 .wrapping(iced::widget::text::Wrapping::None)
         };
-        let search = if command_palette.query().is_empty() {
+        // A card on a raised surface over the dimmed window (ADR 0027).
+        let surface = theme::raised(palette.background, palette.foreground);
+        let (accent, border, selection) = (palette.cursor, palette.separator, palette.selection);
+        let query = if command_palette.query().is_empty() {
             line("Type a command".to_owned(), muted)
         } else {
             line(
                 format!("{}\u{2502}", command_palette.query()),
                 palette.foreground,
             )
+        };
+        let search = container(row![line("\u{276f}".to_owned(), accent), query].spacing(8))
+            .width(Length::Fill)
+            .padding([8.0, 12.0]);
+        let divider = container(iced::widget::Space::new())
+            .width(Length::Fill)
+            .height(1)
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(border)),
+                ..container::Style::default()
+            });
+        // A shortcut as keycaps, one per key: `Ctrl` `Shift` `P`.
+        let keycaps = |shortcut: String| {
+            row(shortcut_keys(&shortcut).into_iter().map(|key| {
+                container(line(key, muted))
+                    .padding([0.0, 5.0])
+                    .style(move |_theme| container::Style {
+                        border: Border {
+                            color: border,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..container::Style::default()
+                    })
+                    .into()
+            }))
+            .spacing(3)
         };
         let items =
             matches
@@ -598,45 +650,62 @@ impl Woop {
                 .skip(first)
                 .take(VISIBLE)
                 .map(|(index, &command)| {
-                    let background = if index == selected {
-                        palette.selection
-                    } else {
-                        palette.background
-                    };
+                    let chosen = index == selected;
                     let shortcut =
                         palette::shortcut(command, shortcuts, &self.bindings).unwrap_or_default();
-                    button(
+                    let entry = button(
                         row![
                             line(palette::label(command).to_owned(), palette.foreground)
                                 .width(Length::Fill),
-                            line(shortcut, muted),
+                            keycaps(shortcut),
                         ]
                         .spacing(16),
                     )
                     .on_press(Message::PaletteRun(command))
                     .width(Length::Fill)
-                    .style(move |_theme, _status| button::Style {
-                        background: Some(Background::Color(background)),
+                    .padding([3.0, 12.0])
+                    .style(move |_theme, status| button::Style {
+                        background: Some(Background::Color(
+                            if chosen || matches!(status, button::Status::Hovered) {
+                                selection
+                            } else {
+                                surface
+                            },
+                        )),
                         ..button::Style::default()
-                    })
-                    .into()
+                    });
+                    // The chosen entry is marked by an accent edge.
+                    let edge = container(iced::widget::Space::new())
+                        .width(2)
+                        .height(Length::Fixed(metrics.cell_height + 6.0))
+                        .style(move |_theme| container::Style {
+                            background: Some(Background::Color(if chosen {
+                                accent
+                            } else {
+                                surface
+                            })),
+                            ..container::Style::default()
+                        });
+                    row![edge, entry].into()
                 });
-        let mut list = column![search].spacing(4);
+        let mut list = column![search, divider];
         if matches.is_empty() {
-            list = list.push(line("No command matches".to_owned(), muted));
+            list = list
+                .push(container(line("No command matches".to_owned(), muted)).padding([6.0, 12.0]));
         }
-        let list = list.extend(items);
+        let list = list
+            .extend(items)
+            .push(iced::widget::Space::new().height(4));
 
-        let (background, outline) = (palette.background, palette.cursor);
         let panel = container(list)
             .width(Length::Fixed(560.0))
-            .padding(8)
+            .clip(true)
             .style(move |_theme| container::Style {
-                background: Some(Background::Color(background)),
+                background: Some(Background::Color(surface)),
                 border: Border {
-                    color: outline,
+                    color: border,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: 8.0.into(),
                 },
                 ..container::Style::default()
             });
@@ -647,6 +716,14 @@ impl Woop {
             .padding(iced::Padding {
                 top: 48.0,
                 ..iced::Padding::ZERO
+            })
+            // The window behind it is dimmed, so the palette stands out.
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(iced::Color {
+                    a: 0.45,
+                    ..iced::Color::BLACK
+                })),
+                ..container::Style::default()
             });
         iced::widget::opaque(mouse_area(overlay).on_press(Message::PaletteClose))
     }
@@ -654,22 +731,26 @@ impl Woop {
     /// A row of buttons, one per tab, named after each tab's focused pane.
     fn tab_bar(&self) -> Element<'_, Message> {
         let palette = &self.palette;
+        // The tabs sit on a raised strip (ADR 0027).
+        let strip = theme::raised(palette.background, palette.foreground);
+        let hover = theme::raised(strip, palette.foreground);
+        let muted = theme::dim(palette.foreground, palette.background);
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let label = tab
                 .grid
                 .get(tab.focus)
                 .and_then(|id| self.panes.get(id)?.title())
                 .unwrap_or(APP_NAME);
-            let (foreground, background) = if index == self.active {
-                (palette.foreground, palette.selection)
+            // The shown tab merges with the content below it, under a line
+            // in the accent colour; the others sit on the strip, dimmed.
+            let active = index == self.active;
+            let (foreground, background, accent) = if active {
+                (palette.foreground, palette.background, palette.cursor)
             } else {
-                (
-                    theme::dim(palette.foreground, palette.background),
-                    palette.background,
-                )
+                (muted, strip, strip)
             };
             // Tabs share the width and never wrap, so any number fits.
-            button(
+            let tab = button(
                 text(tab_label(index, label))
                     .font(self.metrics.font)
                     .size(self.metrics.font_size)
@@ -679,14 +760,69 @@ impl Woop {
             .width(Length::Fill)
             .clip(true)
             .on_press(Message::SelectTab(index))
-            .style(move |_theme, _status| button::Style {
-                background: Some(Background::Color(background)),
+            .style(move |_theme, status| button::Style {
+                background: Some(Background::Color(
+                    if !active && matches!(status, button::Status::Hovered) {
+                        hover
+                    } else {
+                        background
+                    },
+                )),
                 text_color: foreground,
+                border: Border {
+                    radius: iced::border::Radius::default().top(6.0),
+                    ..Border::default()
+                },
                 ..button::Style::default()
-            })
-            .into()
+            });
+            let line = container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(2)
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(accent)),
+                    ..container::Style::default()
+                });
+            column![line, tab].width(Length::Fill).into()
         });
-        row(tabs).spacing(2).into()
+        let new_tab = button(
+            text("+")
+                .font(self.metrics.font)
+                .size(self.metrics.font_size)
+                .color(muted),
+        )
+        .on_press(Message::NewTabClicked)
+        .style(move |_theme, status| button::Style {
+            background: Some(Background::Color(
+                if matches!(status, button::Status::Hovered) {
+                    hover
+                } else {
+                    strip
+                },
+            )),
+            text_color: muted,
+            border: Border {
+                radius: 6.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        });
+        container(
+            row(tabs)
+                .push(new_tab)
+                .spacing(4)
+                .align_y(iced::alignment::Vertical::Bottom),
+        )
+        .padding(iced::Padding {
+            top: 6.0,
+            left: 8.0,
+            right: 8.0,
+            bottom: 0.0,
+        })
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(strip)),
+            ..container::Style::default()
+        })
+        .into()
     }
 
     fn tab(&self) -> Option<&Tab> {
@@ -1043,6 +1179,31 @@ const TAB_LABEL_CHARS: usize = 24;
 /// A short label for tab `index` (shown from 1) with the given title: the
 /// last part of a path, such as a program or a directory, and at most
 /// [`TAB_LABEL_CHARS`] characters of it.
+/// The keys of a shortcut label such as `Ctrl+Shift+P`, one per keycap;
+/// a `+` key stays a key (`Ctrl++` is `Ctrl` and `+`).
+fn shortcut_keys(shortcut: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut rest = shortcut;
+    while !rest.is_empty() {
+        match rest.find('+') {
+            // `+` at the start of what is left is the key itself.
+            Some(0) => {
+                keys.push("+".to_owned());
+                rest = rest.get(2..).unwrap_or_default();
+            }
+            Some(index) => {
+                keys.push(rest[..index].to_owned());
+                rest = &rest[index + 1..];
+            }
+            None => {
+                keys.push(rest.to_owned());
+                rest = "";
+            }
+        }
+    }
+    keys
+}
+
 fn tab_label(index: usize, title: &str) -> String {
     let name = title
         .trim_end_matches(['/', '\\'])
@@ -1196,6 +1357,16 @@ mod tests {
         assert!(withdraws_close(WorkspaceAction::NewTab));
         assert!(withdraws_close(WorkspaceAction::SplitRight));
         assert!(withdraws_close(WorkspaceAction::Focus(Direction::Left)));
+    }
+
+    #[test]
+    fn shortcuts_split_into_keycaps() {
+        assert_eq!(shortcut_keys("Ctrl+Shift+P"), ["Ctrl", "Shift", "P"]);
+        assert_eq!(shortcut_keys("Cmd+C"), ["Cmd", "C"]);
+        assert_eq!(shortcut_keys("Ctrl++"), ["Ctrl", "+"]);
+        assert_eq!(shortcut_keys("Ctrl+Shift++"), ["Ctrl", "Shift", "+"]);
+        assert_eq!(shortcut_keys("F5"), ["F5"]);
+        assert!(shortcut_keys("").is_empty());
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub struct Colors {
     pub separator: Rgb,
     /// Commands that succeeded.
     pub success: Rgb,
-    /// Commands that failed, and warnings.
+    /// Commands that failed. Notices use the yellow of `ansi`.
     pub failure: Rgb,
     /// The 16 ANSI colours: 8 normal followed by 8 bright.
     pub ansi: [Rgb; 16],

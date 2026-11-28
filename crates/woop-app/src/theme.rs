@@ -21,6 +21,8 @@ pub struct Palette {
     pub success: Color,
     /// Commands that failed.
     pub failure: Color,
+    /// Notices that need attention: the theme's yellow.
+    pub warning: Color,
     /// The 16 ANSI colours: 8 normal followed by 8 bright.
     pub ansi: [Color; 16],
 }
@@ -43,6 +45,7 @@ impl From<&Colors> for Palette {
             separator: color(colors.separator),
             success: color(colors.success),
             failure: color(colors.failure),
+            warning: color(colors.ansi[3]),
             ansi: colors.ansi.map(color),
         }
     }
@@ -86,6 +89,18 @@ pub fn raised(background: Color, foreground: Color) -> Color {
         r: mix(background.r, foreground.r),
         g: mix(background.g, foreground.g),
         b: mix(background.b, foreground.b),
+        a: background.a,
+    }
+}
+
+/// A faint wash of `color` over `background`, behind text in that colour:
+/// the result chips of command blocks (ADR 0027).
+pub fn tint(color: Color, background: Color) -> Color {
+    let mix = |a: f32, b: f32| a * 0.16 + b * 0.84;
+    Color {
+        r: mix(color.r, background.r),
+        g: mix(color.g, background.g),
+        b: mix(color.b, background.b),
         a: background.a,
     }
 }
