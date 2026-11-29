@@ -54,7 +54,8 @@ fn key_action(action: Action) -> KeyAction {
         | Action::ToggleLastOutput
         | Action::ScrollToBottom
         | Action::CopyConfigPath
-        | Action::ReloadConfig => KeyAction::Command(action),
+        | Action::ReloadConfig
+        | Action::ToggleSidebar => KeyAction::Command(action),
     }
 }
 

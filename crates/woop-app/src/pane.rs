@@ -287,6 +287,35 @@ impl Pane {
         !self.integration || self.session.terminal().command_running()
     }
 
+    /// What the sessions sidebar shows for this pane (ADR 0030): whether a
+    /// command runs, or how the last one ended. Read from the terminal's
+    /// blocks, without any file system access.
+    pub fn status(&self) -> crate::sidebar::Status {
+        let terminal = self.session.terminal();
+        if self.integration && terminal.command_running() {
+            return crate::sidebar::Status::Running;
+        }
+        let last = terminal
+            .blocks()
+            .iter()
+            .rfind(|block| block.state() == woop_term::BlockState::Finished);
+        match last.and_then(woop_term::Block::exit_code) {
+            Some(code) if code != 0 => crate::sidebar::Status::Failed(code),
+            _ => crate::sidebar::Status::Idle,
+        }
+    }
+
+    /// The last part of the directory the shell reported (ADR 0022), as
+    /// written, for naming the session; the file system is not checked.
+    pub fn directory_name(&self) -> Option<&str> {
+        let directory = self.session.terminal().current_directory()?;
+        directory
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+    }
+
     /// Gives the keyboard to the pane's editor, if it is active.
     pub fn focus(&self) -> Task<Message> {
         if self.editor_active() {
