@@ -69,6 +69,10 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - `view::used_rows` walks the screen again after `Terminal::screen` copied it (up to 43 µs on a blank 100x300 screen); find the last used row while copying.
   - A command that hides the cursor can make the output shift by a row when the cursor shows again.
   - The tab strip, and its `+`, appear only with two or more tabs.
+- [ ] **Hardening from the agent sessions review** (low findings):
+  - Arguments in `[[agents]]` reach `cmd.exe` when the program is a `.cmd` or `.bat`, so `&`, `%VAR%` and the like are interpreted; refuse such characters for batch programs, or escape them as the standard library does.
+  - Starting a session resolves the program and checks its directory on the interface thread, so a `PATH` entry or directory on an unreachable network share freezes the window; start sessions off the thread.
+  - Directory names from signed marks may hold bidirectional characters that reorder the sidebar's text; filter them when the mark is read.
 
 ## Milestones
 

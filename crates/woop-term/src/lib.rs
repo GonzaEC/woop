@@ -25,4 +25,4 @@ pub use session::Session;
 pub use terminal::{
     CursorPosition, MIN_COLUMNS, Terminal, TerminalEvent, TerminalMode, TerminalSize,
 };
-pub use woop_pty::{ExitStatus, PtyError, ShellCommand};
+pub use woop_pty::{ExitStatus, PtyError, ShellCommand, find_program};

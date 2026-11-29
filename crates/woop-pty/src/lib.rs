@@ -176,6 +176,13 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
     resolve_program_in(std::ffi::OsStr::new(program), std::env::var_os("PATH")).ok()
 }
 
+/// The absolute path a session started with `program` would run: a bare
+/// name looked up in the absolute directories of `PATH`, as when starting
+/// a session. Blocks on the file system: call it off the interface thread.
+pub fn find_program(program: &str) -> Option<PathBuf> {
+    resolve_program(std::ffi::OsStr::new(program)).ok()
+}
+
 /// Resolves the program to run to an absolute path, so the operating system
 /// never looks for it elsewhere. On Windows, a bare name that is not found
 /// is otherwise looked up in the current directory of the parent process,
@@ -205,8 +212,14 @@ fn resolve_program_in(
     if text.is_empty() || text.contains(separators) || path.components().count() != 1 {
         return Err("must be an absolute path or a program name found in PATH".into());
     }
+    // On Windows a name without an extension runs only with one from
+    // `PATHEXT`, as the system looks it up: a file without an extension next
+    // to it (an npm shell script beside its `.cmd`) cannot be run.
+    let bare_runs = !cfg!(windows) || path.extension().is_some();
     let candidates = |dir: PathBuf| -> Vec<PathBuf> {
-        std::iter::once(dir.join(program))
+        bare_runs
+            .then(|| dir.join(program))
+            .into_iter()
             .chain(with_extensions(&dir, &text, path))
             .collect()
     };
@@ -475,6 +488,22 @@ mod tests {
                 .map(|path| path.file_name().map(|name| name.to_ascii_lowercase())),
             Ok(Some("woop-test-ext.exe".into()))
         );
+        // A file without an extension beside it (as npm installs a shell
+        // script next to a `.cmd`) is not chosen.
+        let dir = dir_with_program("pathext-bare", "woop-test-npm.cmd");
+        std::fs::write(dir.join("woop-test-npm"), "#!/bin/sh\n").expect("write");
+        assert_eq!(
+            resolve("woop-test-npm", Some(&dir))
+                .map(|path| path.file_name().map(|name| name.to_ascii_lowercase())),
+            Ok(Some("woop-test-npm.cmd".into()))
+        );
+    }
+
+    /// Finds an installed program the way sessions are started, so that the
+    /// window can tell which agents are available ([`find_program`]).
+    #[test]
+    fn find_program_resolves_like_spawning() {
+        assert!(find_program("woop-no-such-program-anywhere").is_none());
     }
 
     #[test]

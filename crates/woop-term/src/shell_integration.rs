@@ -122,6 +122,47 @@ pub fn spawn(
     Ok(session)
 }
 
+/// Starts a program that is not a shell, such as a command-line agent (ADR
+/// 0031): without the integration, and requiring a token it never gives
+/// the program, so that nothing it prints can create blocks. On Windows,
+/// programs it starts through `cmd.exe` (an npm `.cmd` shim running `node`)
+/// do not look bare names up in the current directory, where a cloned
+/// repository could have planted one.
+pub fn spawn_agent(
+    command: ShellCommand,
+    size: TerminalSize,
+    notify: impl Fn() + Send + Sync + 'static,
+) -> woop_pty::Result<Session> {
+    let token = MarkToken::generate();
+    let mut session = Session::spawn_with_notifier(&agent_command(command), size, notify)?;
+    session.terminal_mut().require_mark_token(&token);
+    Ok(session)
+}
+
+/// `command` as agents run: never with the token, and on Windows without
+/// the current directory in `cmd.exe`'s program lookup.
+fn agent_command(command: ShellCommand) -> ShellCommand {
+    let command = ShellCommand {
+        env: command
+            .env
+            .into_iter()
+            .filter(|(name, _)| name != TOKEN_VARIABLE)
+            .collect(),
+        ..command
+    };
+    without_current_directory_lookup(command)
+}
+
+#[cfg(windows)]
+fn without_current_directory_lookup(command: ShellCommand) -> ShellCommand {
+    command.env("NoDefaultCurrentDirectoryInExePath", "1")
+}
+
+#[cfg(not(windows))]
+fn without_current_directory_lookup(command: ShellCommand) -> ShellCommand {
+    command
+}
+
 /// Returns `command` changed so that the shell loads Woop's integration,
 /// which signs its marks with `token`. Prefer [`spawn`], which also makes
 /// the session require the token.
@@ -380,6 +421,23 @@ mod tests {
         }
         assert!(integrates_with(Shell::Zsh, &["-l".into()]));
         assert!(integrates_with(Shell::Bash, &["-i".into()]));
+    }
+
+    #[test]
+    fn agents_never_get_the_integration_or_the_token() {
+        // Even an agent whose program is a shell, or that carries the token
+        // variable, gets neither (ADR 0031).
+        for program in ["bash", "pwsh.exe", "claude"] {
+            let command = agent_command(ShellCommand::new(program).env(TOKEN_VARIABLE, "leak"));
+            assert_eq!(token_variable(&command), None, "{program}");
+            assert!(command.args.is_empty(), "{program}");
+        }
+        let command = agent_command(ShellCommand::new("gemini"));
+        let lookup = command
+            .env
+            .iter()
+            .any(|(name, value)| name == "NoDefaultCurrentDirectoryInExePath" && value == "1");
+        assert_eq!(lookup, cfg!(windows));
     }
 
     #[test]
