@@ -85,11 +85,11 @@ impl Colors {
         Self {
             foreground: Rgb::hex(0x24292f),
             background: Rgb::hex(0xfafafa),
-            cursor: Rgb::hex(0x0b7f86),
+            cursor: Rgb::hex(0x0a6e74),
             selection: Rgb::hex(0xc6e6e8),
             separator: Rgb::hex(0xd8dce1),
-            success: Rgb::hex(0x2e8b3e),
-            failure: Rgb::hex(0xcf222e),
+            success: Rgb::hex(0x1a7f37),
+            failure: Rgb::hex(0xb42318),
             ansi: [
                 Rgb::hex(0x24292f),
                 Rgb::hex(0xcf222e),
