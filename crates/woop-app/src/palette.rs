@@ -49,6 +49,7 @@ pub fn label(command: Command) -> &'static str {
         Command::ScrollToBottom => "Scroll to the latest output",
         Command::CopyConfigPath => "Copy configuration file path",
         Command::ReloadConfig => "Reload configuration",
+        Command::ToggleSidebar => "Show or hide the sidebar",
     }
 }
 

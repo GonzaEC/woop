@@ -11,6 +11,7 @@ mod lookup;
 mod palette;
 mod pane;
 mod shell_history;
+mod sidebar;
 mod specs;
 mod theme;
 mod view;
@@ -137,6 +138,8 @@ struct Woop {
     font_names: Vec<&'static str>,
     /// The command palette, while it is open. It then takes every key.
     command_palette: Option<CommandPalette>,
+    /// The sessions sidebar is shown (ADR 0030).
+    sidebar_open: bool,
     /// The pane focused when the palette opened: its commands act on that
     /// pane only.
     palette_target: Option<PaneId>,
@@ -166,6 +169,7 @@ impl Woop {
             font_names: Vec::new(),
             command_palette: None,
             palette_target: None,
+            sidebar_open: true,
         };
         woop.reload_config();
         woop
@@ -415,9 +419,6 @@ impl Woop {
         .height(Length::Fill);
 
         let mut layout = column![];
-        if self.tabs.len() > 1 {
-            layout = layout.push(self.tab_bar());
-        }
         let notices = [
             self.pending_close.map(|_| {
                 close_prompt(palette::shortcut(
@@ -474,7 +475,18 @@ impl Woop {
         // Keyed by the tab, so switching tabs gives each its own widget
         // state (grid sizes, editor focus) instead of reusing another's.
         let grid = keyed_column([(tab.id, Element::from(grid))]).height(Length::Fill);
-        let window = container(layout.push(grid)).style(move |_theme| container::Style {
+        // The sessions sidebar sits on the left, unless hidden (ADR 0030).
+        let content = layout.push(grid);
+        let body: Element<'_, Message> = if self.sidebar_open {
+            row![
+                sidebar::view(&self.sidebar_entries(), palette, self.metrics),
+                content
+            ]
+            .into()
+        } else {
+            content.into()
+        };
+        let window = container(body).style(move |_theme| container::Style {
             background: Some(Background::Color(background)),
             ..container::Style::default()
         });
@@ -567,6 +579,10 @@ impl Woop {
                 Some(path) => iced::clipboard::write(path.display().to_string()),
                 None => Task::none(),
             },
+            Command::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                Task::none()
+            }
             Command::ReloadConfig => {
                 self.reload_config();
                 self.load_specs()
@@ -737,101 +753,25 @@ impl Woop {
         iced::widget::opaque(mouse_area(overlay).on_press(Message::PaletteClose))
     }
 
-    /// A row of buttons, one per tab, named after each tab's focused pane.
-    fn tab_bar(&self) -> Element<'_, Message> {
-        let palette = &self.palette;
-        // The tabs sit on a raised strip (ADR 0027).
-        let strip = theme::raised(palette.background, palette.foreground);
-        let hover = theme::raised(strip, palette.foreground);
-        let muted = theme::dim(palette.foreground, palette.background);
-        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let label = tab
-                .grid
-                .get(tab.focus)
-                .and_then(|id| self.panes.get(id)?.title())
-                .unwrap_or(APP_NAME);
-            // The shown tab merges with the content below it, under a line
-            // in the accent colour; the others sit on the strip, dimmed.
-            let active = index == self.active;
-            let (foreground, background, accent) = if active {
-                (palette.foreground, palette.background, palette.cursor)
-            } else {
-                (muted, strip, strip)
-            };
-            // Tabs share the width and never wrap, so any number fits.
-            let tab = button(
-                text(tab_label(index, label))
-                    .font(self.metrics.font)
-                    .size(self.metrics.font_size)
-                    .color(foreground)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true)
-            .on_press(Message::SelectTab(index))
-            .style(move |_theme, status| button::Style {
-                background: Some(Background::Color(
-                    if !active && matches!(status, button::Status::Hovered) {
-                        hover
-                    } else {
-                        background
-                    },
-                )),
-                text_color: foreground,
-                border: Border {
-                    radius: iced::border::Radius::default().top(6.0),
-                    ..Border::default()
-                },
-                ..button::Style::default()
-            });
-            let line = container(iced::widget::Space::new())
-                .width(Length::Fill)
-                .height(2)
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(accent)),
-                    ..container::Style::default()
-                });
-            column![line, tab].width(Length::Fill).into()
-        });
-        let new_tab = button(
-            text("+")
-                .font(self.metrics.font)
-                .size(self.metrics.font_size)
-                .color(muted),
-        )
-        .on_press(Message::NewTabClicked)
-        .style(move |_theme, status| button::Style {
-            background: Some(Background::Color(
-                if matches!(status, button::Status::Hovered) {
-                    hover
-                } else {
-                    strip
-                },
-            )),
-            text_color: muted,
-            border: Border {
-                radius: 6.0.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        });
-        container(
-            row(tabs)
-                .push(new_tab)
-                .spacing(4)
-                .align_y(iced::alignment::Vertical::Bottom),
-        )
-        .padding(iced::Padding {
-            top: 6.0,
-            left: 8.0,
-            right: 8.0,
-            bottom: 0.0,
-        })
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(strip)),
-            ..container::Style::default()
-        })
-        .into()
+    /// The sessions shown in the sidebar: each tab, named and described by
+    /// its focused pane.
+    fn sidebar_entries(&self) -> Vec<sidebar::Entry> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
+                sidebar::Entry {
+                    index,
+                    name: sidebar::session_name(
+                        pane.and_then(Pane::directory_name),
+                        pane.and_then(Pane::title),
+                    ),
+                    status: pane.map_or(sidebar::Status::Idle, Pane::status),
+                    active: index == self.active,
+                }
+            })
+            .collect()
     }
 
     fn tab(&self) -> Option<&Tab> {
@@ -1145,7 +1085,8 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::NextTab
         | Command::PreviousTab
         | Command::CopyConfigPath
-        | Command::ReloadConfig => false,
+        | Command::ReloadConfig
+        | Command::ToggleSidebar => false,
         Command::ClosePane
         | Command::SplitRight
         | Command::SplitDown
@@ -1182,9 +1123,6 @@ fn accepts(
     !message.is_keyboard_input() || (focused == Some(id) && !palette_open)
 }
 
-/// Most characters of a title shown on a tab.
-const TAB_LABEL_CHARS: usize = 24;
-
 /// The keys of a shortcut label such as `Ctrl+Shift+P`, one per keycap;
 /// a `+` key stays a key (`Ctrl++` is `Ctrl` and `+`).
 fn shortcut_keys(shortcut: &str) -> Vec<String> {
@@ -1208,25 +1146,6 @@ fn shortcut_keys(shortcut: &str) -> Vec<String> {
         }
     }
     keys
-}
-
-/// A short label for tab `index` (shown from 1) with the given title: the
-/// last part of a path, such as a program or a directory, and at most
-/// [`TAB_LABEL_CHARS`] characters of it.
-fn tab_label(index: usize, title: &str) -> String {
-    let name = title
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or(title)
-        .trim();
-    let mut label: String = name.chars().take(TAB_LABEL_CHARS).collect();
-    if name.chars().count() > TAB_LABEL_CHARS {
-        label.pop();
-        label.push('…');
-    }
-    format!("{} {label}", index + 1)
 }
 
 /// Asks for a second request before ending a running command, naming the
@@ -1421,24 +1340,6 @@ mod tests {
             active_after_closing(0, 0),
             0,
             "the first closed: the new first"
-        );
-    }
-
-    #[test]
-    fn tab_labels_are_short() {
-        assert_eq!(
-            tab_label(
-                0,
-                r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe"
-            ),
-            "1 powershell.exe"
-        );
-        assert_eq!(tab_label(1, "user@host: ~/src/woop/"), "2 woop");
-        assert_eq!(tab_label(2, "vim"), "3 vim");
-        assert_eq!(tab_label(3, "/"), "4 /");
-        assert_eq!(
-            tab_label(4, "a-very-long-program-name-that-goes-on"),
-            "5 a-very-long-program-nam…"
         );
     }
 }

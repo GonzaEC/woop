@@ -48,11 +48,13 @@ pub enum Action {
     CopyConfigPath,
     /// Read the configuration file again now.
     ReloadConfig,
+    /// Show or hide the sessions sidebar.
+    ToggleSidebar,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -74,6 +76,7 @@ impl Action {
         Self::ScrollToBottom,
         Self::CopyConfigPath,
         Self::ReloadConfig,
+        Self::ToggleSidebar,
     ];
 
     /// The name used in the configuration file.
@@ -100,6 +103,7 @@ impl Action {
             Self::ScrollToBottom => "scroll-to-bottom",
             Self::CopyConfigPath => "copy-config-path",
             Self::ReloadConfig => "reload-config",
+            Self::ToggleSidebar => "toggle-sidebar",
         }
     }
 
