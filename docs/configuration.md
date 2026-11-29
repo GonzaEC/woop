@@ -23,15 +23,15 @@ args = ["-NoLogo"]
 [colors]
 theme = "dark"             # "dark" (default) or "light"
 # Any of these replace the theme's colour, written as #rrggbb.
-foreground = "#d4d7dd"
-background = "#16181d"
-cursor = "#7aa2f7"
-selection = "#2f3d58"
+foreground = "#d8dee9"
+background = "#0e1116"
+cursor = "#3ddbd9"
+selection = "#1d3b4a"
 # The 16 ANSI colours: black, red, green, yellow, blue, magenta, cyan,
 # white, then their bright variants in the same order.
 ansi = [
-  "#1f2229", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#c8ccd4",
-  "#5c6370", "#ff7a85", "#b5e890", "#ffd68a", "#82c4ff", "#de9bf2", "#7fd3de", "#f5f6f8",
+  "#161b22", "#ff6b7a", "#57d38c", "#f2cc60", "#58a6ff", "#d2a8ff", "#3ddbd9", "#c9d1d9",
+  "#6e7681", "#ff8f9b", "#7ee2a8", "#f7da84", "#82bcff", "#e2c5ff", "#74e8e6", "#f0f3f6",
 ]
 ```
 

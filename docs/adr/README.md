@@ -46,3 +46,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0025](0025-completion-refinements-from-the-milestone-6-audit.md) | Refine completion after the milestone 6 audit | Accepted |
 | [0026](0026-output-above-the-command-editor.md) | Draw the output just above the command editor | Accepted |
 | [0027](0027-one-visual-language-for-the-window.md) | Use one visual language for tabs, blocks, panels and notices | Accepted |
+| [0028](0028-default-theme-deep-ink-with-a-teal-accent.md) | Make the default theme deep ink with a teal accent | Accepted |

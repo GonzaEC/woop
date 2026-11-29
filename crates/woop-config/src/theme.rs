@@ -49,44 +49,44 @@ pub struct Colors {
 pub const THEMES: [&str; 2] = ["dark", "light"];
 
 impl Colors {
-    /// The default dark theme.
+    /// The default dark theme: deep ink with a teal accent (ADR 0028).
     pub const fn dark() -> Self {
         Self {
-            foreground: Rgb::hex(0xd4d7dd),
-            background: Rgb::hex(0x16181d),
-            cursor: Rgb::hex(0x7aa2f7),
-            selection: Rgb::hex(0x2f3d58),
-            separator: Rgb::hex(0x2c313a),
-            success: Rgb::hex(0x98c379),
-            failure: Rgb::hex(0xe06c75),
+            foreground: Rgb::hex(0xd8dee9),
+            background: Rgb::hex(0x0e1116),
+            cursor: Rgb::hex(0x3ddbd9),
+            selection: Rgb::hex(0x1d3b4a),
+            separator: Rgb::hex(0x232a33),
+            success: Rgb::hex(0x57d38c),
+            failure: Rgb::hex(0xff6b7a),
             ansi: [
-                Rgb::hex(0x1f2229),
-                Rgb::hex(0xe06c75),
-                Rgb::hex(0x98c379),
-                Rgb::hex(0xe5c07b),
-                Rgb::hex(0x61afef),
-                Rgb::hex(0xc678dd),
-                Rgb::hex(0x56b6c2),
-                Rgb::hex(0xc8ccd4),
-                Rgb::hex(0x5c6370),
-                Rgb::hex(0xff7a85),
-                Rgb::hex(0xb5e890),
-                Rgb::hex(0xffd68a),
-                Rgb::hex(0x82c4ff),
-                Rgb::hex(0xde9bf2),
-                Rgb::hex(0x7fd3de),
-                Rgb::hex(0xf5f6f8),
+                Rgb::hex(0x161b22),
+                Rgb::hex(0xff6b7a),
+                Rgb::hex(0x57d38c),
+                Rgb::hex(0xf2cc60),
+                Rgb::hex(0x58a6ff),
+                Rgb::hex(0xd2a8ff),
+                Rgb::hex(0x3ddbd9),
+                Rgb::hex(0xc9d1d9),
+                Rgb::hex(0x6e7681),
+                Rgb::hex(0xff8f9b),
+                Rgb::hex(0x7ee2a8),
+                Rgb::hex(0xf7da84),
+                Rgb::hex(0x82bcff),
+                Rgb::hex(0xe2c5ff),
+                Rgb::hex(0x74e8e6),
+                Rgb::hex(0xf0f3f6),
             ],
         }
     }
 
-    /// A light theme.
+    /// A light theme, with the dark theme's teal accent (ADR 0028).
     pub const fn light() -> Self {
         Self {
             foreground: Rgb::hex(0x24292f),
             background: Rgb::hex(0xfafafa),
-            cursor: Rgb::hex(0x2f6feb),
-            selection: Rgb::hex(0xc8d9f5),
+            cursor: Rgb::hex(0x0b7f86),
+            selection: Rgb::hex(0xc6e6e8),
             separator: Rgb::hex(0xd8dce1),
             success: Rgb::hex(0x2e8b3e),
             failure: Rgb::hex(0xcf222e),
