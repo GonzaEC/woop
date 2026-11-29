@@ -63,6 +63,23 @@ Command blocks and the command editor need Woop's shell integration, which loads
 
 The decisions behind this are in [ADR 0020](adr/0020-toml-configuration.md).
 
+## Agents
+
+Command-line agents run in sessions of their own: `+ Agent` at the bottom of the sidebar lists those installed, and choosing one opens it in the focused session's directory. Their sessions are shown as cards at the top of the sidebar. Without an `[[agents]]` list, Woop offers Claude Code (`claude`), Codex (`codex`) and Gemini (`gemini`) when their programs are found in `PATH`. A list replaces them:
+
+```toml
+[[agents]]
+name = "Claude Code"
+program = "claude"
+
+[[agents]]
+name = "Reviewer"
+program = "claude"
+args = ["--model", "opus"]
+```
+
+`program` is looked up like the shell's: an absolute path, or a name found in the absolute directories of `PATH` (on Windows with an extension from `PATHEXT`). An agent that cannot start is reported, and no shell is opened in its place. See [ADR 0031](adr/0031-agent-sessions.md).
+
 ## Completion specifications
 
 Tab in the command editor completes the subcommands, options and arguments of commands that have a specification. Woop includes specifications for `git`, `cargo`, `rustup`, `npm`, `docker`, `kubectl`, `ssh`, `scp`, `gh` and `pip`. You can add your own, or replace an included one, with TOML files in the `completions` directory next to `config.toml`. A file whose `name` matches an included specification replaces it. Woop reads them when it starts and when you reload the configuration.

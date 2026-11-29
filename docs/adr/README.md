@@ -49,3 +49,5 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0028](0028-default-theme-deep-ink-with-a-teal-accent.md) | Make the default theme deep ink with a teal accent | Accepted; refined by 0029 |
 | [0029](0029-interface-refinements-from-the-milestone-7-audit.md) | Refine the interface after the milestone 7 audit | Accepted |
 | [0030](0030-sessions-sidebar.md) | Show sessions in a sidebar | Accepted |
+| [0031](0031-agent-sessions.md) | Run command-line agents in sessions of their own | Accepted |
+| [0032](0032-draw-symbols-and-block-elements.md) | Draw symbols with fallback fonts and block elements as shapes | Accepted |

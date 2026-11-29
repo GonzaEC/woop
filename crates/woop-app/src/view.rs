@@ -395,9 +395,12 @@ impl TerminalView<'_> {
             }
         }
 
-        // Text: one draw call per run of cells sharing colour and font.
-        // Wide characters are drawn on their own so they cannot shift the
-        // characters after them.
+        // Text: one draw call per run of ASCII cells sharing colour and font.
+        // Other characters are drawn on their own, in their cell: block
+        // elements as rectangles that fill it exactly, the rest shaped with
+        // fallback fonts, since the grid's font may lack them (ADR 0032).
+        // Wide characters are drawn on their own too, so they cannot shift
+        // the characters after them.
         let mut run = String::new();
         let mut run_start = 0;
         let mut run_look: Option<Look> = None;
@@ -406,6 +409,12 @@ impl TerminalView<'_> {
                 continue;
             }
             let look = self.look(cell);
+            if !cell.ch.is_ascii() {
+                self.flush_text(frame, row, run_start, &mut run, run_look);
+                self.draw_glyph(frame, row, col, cell, look);
+                self.draw_decorations(frame, row, col, cell, look);
+                continue;
+            }
             let breaks_run = cell.wide
                 || run_look
                     .is_some_and(|current| current.fg != look.fg || current.font != look.font);
@@ -424,6 +433,45 @@ impl TerminalView<'_> {
             self.draw_decorations(frame, row, col, cell, look);
         }
         self.flush_text(frame, row, run_start, &mut run, run_look);
+    }
+
+    /// Draws one non-ASCII cell: a block element as rectangles filling the
+    /// cell, anything else shaped with fallback fonts at the cell's place.
+    fn draw_glyph(&self, frame: &mut Frame, row: usize, col: usize, cell: &Cell, look: Look) {
+        let origin = self.origin(row, col);
+        let width = self.metrics.cell_width * if cell.wide { 2.0 } else { 1.0 };
+        let height = self.metrics.cell_height;
+        if let Some((rects, alpha)) = block_rects(cell.ch) {
+            let color = Color {
+                a: look.fg.a * alpha,
+                ..look.fg
+            };
+            for [x0, y0, x1, y1] in rects {
+                frame.fill_rectangle(
+                    Point::new(origin.x + x0 * width, origin.y + y0 * height),
+                    Size::new((x1 - x0) * width, (y1 - y0) * height),
+                    color,
+                );
+            }
+            return;
+        }
+        if cell.ch == ' ' || look.fg == look.bg {
+            return;
+        }
+        let mut content = String::with_capacity(4);
+        content.push(cell.ch);
+        content.extend(&cell.combining);
+        frame.fill_text(canvas::Text {
+            content,
+            position: origin,
+            color: look.fg,
+            size: Pixels(self.metrics.font_size),
+            line_height: text::LineHeight::Absolute(Pixels(height)),
+            font: look.font,
+            align_y: Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            ..canvas::Text::default()
+        });
     }
 
     fn flush_text(
@@ -609,6 +657,59 @@ impl TerminalView<'_> {
     }
 }
 
+/// The rectangles a block element (U+2580 to U+259F) fills in its cell, as
+/// fractions of the cell `[x0, y0, x1, y1]`, and the opacity they are drawn
+/// with (below 1 for the shades). `None` for other characters.
+fn block_rects(ch: char) -> Option<(Vec<[f32; 4]>, f32)> {
+    let full = |rects: Vec<[f32; 4]>| Some((rects, 1.0));
+    let eighth = |n: u32| n as f32 / 8.0;
+    // Quadrants: upper left, upper right, lower left, lower right.
+    let quadrants = |bits: u8| {
+        let all = [
+            [0.0, 0.0, 0.5, 0.5],
+            [0.5, 0.0, 1.0, 0.5],
+            [0.0, 0.5, 0.5, 1.0],
+            [0.5, 0.5, 1.0, 1.0],
+        ];
+        full(
+            (0..4)
+                .filter(|bit| bits & (1 << bit) != 0)
+                .map(|bit| all[bit])
+                .collect(),
+        )
+    };
+    match ch {
+        '\u{2580}' => full(vec![[0.0, 0.0, 1.0, 0.5]]),
+        // Lower one to seven eighths, then the full block.
+        '\u{2581}'..='\u{2588}' => {
+            let n = ch as u32 - 0x2580;
+            full(vec![[0.0, 1.0 - eighth(n), 1.0, 1.0]])
+        }
+        // Left seven eighths down to one eighth.
+        '\u{2589}'..='\u{258f}' => {
+            let n = 8 - (ch as u32 - 0x2588);
+            full(vec![[0.0, 0.0, eighth(n), 1.0]])
+        }
+        '\u{2590}' => full(vec![[0.5, 0.0, 1.0, 1.0]]),
+        '\u{2591}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.25)),
+        '\u{2592}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.5)),
+        '\u{2593}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.75)),
+        '\u{2594}' => full(vec![[0.0, 0.0, 1.0, eighth(1)]]),
+        '\u{2595}' => full(vec![[1.0 - eighth(1), 0.0, 1.0, 1.0]]),
+        '\u{2596}' => quadrants(0b0100),
+        '\u{2597}' => quadrants(0b1000),
+        '\u{2598}' => quadrants(0b0001),
+        '\u{2599}' => quadrants(0b1101),
+        '\u{259a}' => quadrants(0b1001),
+        '\u{259b}' => quadrants(0b0111),
+        '\u{259c}' => quadrants(0b1011),
+        '\u{259d}' => quadrants(0b0010),
+        '\u{259e}' => quadrants(0b0110),
+        '\u{259f}' => quadrants(0b1110),
+        _ => None,
+    }
+}
+
 /// Text shown at the end of a block's prompt row: the exit code when the
 /// command failed, and how long it ran.
 fn block_label(block: &ScreenBlock) -> String {
@@ -640,6 +741,48 @@ fn format_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The area of a block element's rectangles, as a fraction of the cell.
+    fn coverage(ch: char) -> f32 {
+        let (rects, _) = block_rects(ch).expect("a block element");
+        rects
+            .iter()
+            .map(|[x0, y0, x1, y1]| (x1 - x0) * (y1 - y0))
+            .sum()
+    }
+
+    #[test]
+    fn block_elements_fill_their_cell_exactly() {
+        // Full, halves and eighths.
+        assert_eq!(coverage('\u{2588}'), 1.0);
+        assert_eq!(coverage('\u{2580}'), 0.5);
+        assert_eq!(coverage('\u{2584}'), 0.5);
+        assert_eq!(coverage('\u{258c}'), 0.5);
+        assert_eq!(coverage('\u{2590}'), 0.5);
+        assert_eq!(coverage('\u{2581}'), 0.125);
+        assert_eq!(coverage('\u{258f}'), 0.125);
+        // Quadrants: one, two or three of them.
+        assert_eq!(coverage('\u{2598}'), 0.25);
+        assert_eq!(coverage('\u{259a}'), 0.5);
+        assert_eq!(coverage('\u{259b}'), 0.75);
+        assert_eq!(
+            block_rects('\u{259b}').expect("block").0,
+            vec![
+                [0.0, 0.0, 0.5, 0.5],
+                [0.5, 0.0, 1.0, 0.5],
+                [0.0, 0.5, 0.5, 1.0],
+            ]
+        );
+        // Shades cover the cell, faintly.
+        assert_eq!(block_rects('\u{2592}').expect("shade").1, 0.5);
+        // Every element of the range is drawn; nothing else is.
+        for ch in '\u{2580}'..='\u{259f}' {
+            assert!(block_rects(ch).is_some(), "{ch:?}");
+        }
+        for ch in ['a', '\u{257f}', '\u{25a0}', '\u{276f}'] {
+            assert!(block_rects(ch).is_none(), "{ch:?}");
+        }
+    }
 
     #[test]
     fn formats_durations() {

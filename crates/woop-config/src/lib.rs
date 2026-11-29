@@ -47,6 +47,9 @@ pub struct Config {
     /// Shortcuts the user changed: an action's new shortcut, or `None` to
     /// remove it. Other actions keep their default shortcuts.
     pub keys: Vec<(Action, Option<KeyChord>)>,
+    /// Command-line agents that can run in sessions of their own (ADR
+    /// 0031); the built-in ones unless the configuration lists its own.
+    pub agents: Vec<Agent>,
 }
 
 impl Default for Config {
@@ -56,6 +59,7 @@ impl Default for Config {
             shell: None,
             colors: Colors::dark(),
             keys: Vec::new(),
+            agents: Agent::defaults(),
         }
     }
 }
@@ -85,6 +89,39 @@ pub struct Shell {
     pub program: String,
     /// Arguments passed to it.
     pub args: Vec<String>,
+}
+
+/// Most agents in the configuration.
+const MAX_AGENTS: usize = 32;
+
+/// A command-line agent that runs in a session of its own (ADR 0031).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// The name shown on its sessions.
+    pub name: String,
+    /// The program, by name (looked up in `PATH`) or by path.
+    pub program: String,
+    /// Arguments passed to it.
+    pub args: Vec<String>,
+}
+
+impl Agent {
+    /// The agents offered when the configuration lists none; only those
+    /// installed are shown.
+    pub fn defaults() -> Vec<Self> {
+        [
+            ("Claude Code", "claude"),
+            ("Codex", "codex"),
+            ("Gemini", "gemini"),
+        ]
+        .into_iter()
+        .map(|(name, program)| Self {
+            name: name.to_owned(),
+            program: program.to_owned(),
+            args: Vec::new(),
+        })
+        .collect()
+    }
 }
 
 /// Why the configuration could not be used.
@@ -256,17 +293,24 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 
     if let Some(shell) = raw.shell {
         let program = text_setting("shell.program", shell.program)?;
-        let args = shell.args.unwrap_or_default();
-        if args.len() > MAX_ARGS {
-            return Err(invalid(format!(
-                "shell.args has more than {MAX_ARGS} arguments"
-            )));
-        }
-        let args = args
-            .into_iter()
-            .map(|arg| bounded("shell.args", arg))
-            .collect::<Result<_, _>>()?;
+        let args = command_args("shell.args", shell.args)?;
         config.shell = Some(Shell { program, args });
+    }
+
+    if let Some(agents) = raw.agents {
+        if agents.len() > MAX_AGENTS {
+            return Err(invalid(format!("more than {MAX_AGENTS} agents")));
+        }
+        config.agents = agents
+            .into_iter()
+            .map(|agent| {
+                Ok(Agent {
+                    name: text_setting("agents.name", agent.name)?,
+                    program: text_setting("agents.program", agent.program)?,
+                    args: command_args("agents.args", agent.args)?,
+                })
+            })
+            .collect::<Result<_, ConfigError>>()?;
     }
 
     if let Some(colors) = raw.colors {
@@ -372,6 +416,7 @@ struct RawConfig {
     shell: Option<RawShell>,
     colors: Option<theme::RawColors>,
     keys: Option<std::collections::BTreeMap<String, String>>,
+    agents: Option<Vec<RawAgent>>,
 }
 
 #[derive(Deserialize)]
@@ -405,6 +450,25 @@ struct RawShell {
     args: Option<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAgent {
+    name: String,
+    program: String,
+    args: Option<Vec<String>>,
+}
+
+/// A program's arguments: at most [`MAX_ARGS`], each bounded and printable.
+fn command_args(name: &str, args: Option<Vec<String>>) -> Result<Vec<String>, ConfigError> {
+    let args = args.unwrap_or_default();
+    if args.len() > MAX_ARGS {
+        return Err(invalid(format!(
+            "{name} has more than {MAX_ARGS} arguments"
+        )));
+    }
+    args.into_iter().map(|arg| bounded(name, arg)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +476,56 @@ mod tests {
     #[test]
     fn an_empty_file_gives_the_defaults() {
         assert_eq!(parse("").expect("valid"), Config::default());
+        let programs: Vec<_> = Config::default()
+            .agents
+            .into_iter()
+            .map(|agent| agent.program)
+            .collect();
+        assert_eq!(programs, ["claude", "codex", "gemini"]);
+    }
+
+    #[test]
+    fn agents_in_the_configuration_replace_the_built_in_ones() {
+        let config = parse(
+            r#"
+            [[agents]]
+            name = "Reviewer"
+            program = "claude"
+            args = ["--model", "opus"]
+
+            [[agents]]
+            name = "Local"
+            program = "aider"
+            "#,
+        )
+        .expect("valid");
+        assert_eq!(config.agents.len(), 2);
+        assert_eq!(config.agents[0].name, "Reviewer");
+        assert_eq!(config.agents[0].args, ["--model", "opus"]);
+        assert!(config.agents[1].args.is_empty());
+        // An empty list means no agents at all.
+        assert!(parse("agents = []").expect("valid").agents.is_empty());
+    }
+
+    #[test]
+    fn agents_are_checked_like_the_shell() {
+        let refused = [
+            "[[agents]]\nname = \"x\u{202e}\"\nprogram = \"claude\"",
+            "[[agents]]\nname = \"x\"\nprogram = \"claude\"\ncolor = 1",
+            "[[agents]]\nname = \"x\"",
+        ];
+        for text in refused {
+            assert!(parse(text).is_err(), "{text:?}");
+        }
+        let many: String = (0..=MAX_AGENTS)
+            .map(|index| format!("[[agents]]\nname = \"a{index}\"\nprogram = \"p\"\n"))
+            .collect();
+        assert!(
+            parse(&many)
+                .expect_err("too many")
+                .to_string()
+                .contains("agents")
+        );
     }
 
     #[test]

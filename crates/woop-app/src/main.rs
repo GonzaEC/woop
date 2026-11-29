@@ -78,6 +78,14 @@ pub enum Message {
     PaletteClose,
     /// The tab bar's + was clicked.
     NewTabClicked,
+    /// The installed agents were found (ADR 0031): the search they answer,
+    /// and the agents whose program is in `PATH`.
+    AgentsFound(u64, Vec<woop_config::Agent>),
+    /// An agent of the sidebar's menu was chosen: the search that listed it
+    /// and its place in that list.
+    NewAgent(u64, usize),
+    /// The sidebar's + Agent was clicked: show or hide the agents.
+    ToggleAgentMenu,
     /// A shell's history file was read (ADR 0023).
     ShellHistory(shell_integration::Shell, Arc<[String]>),
     /// The command specifications were read (ADR 0024), with the reasons
@@ -98,6 +106,24 @@ struct Tab {
     id: u64,
     grid: pane_grid::State<PaneId>,
     focus: pane_grid::Pane,
+    /// What the session runs: a shell, or a command-line agent (ADR 0031).
+    kind: SessionKind,
+}
+
+/// What a session runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionKind {
+    /// The user's shell.
+    Terminal,
+    /// A command-line agent.
+    Agent {
+        /// The agent's name, from its preset.
+        name: String,
+        /// When it started, for how long it has run.
+        started: std::time::Instant,
+        /// The directory it started in, as shown.
+        directory: Option<String>,
+    },
 }
 
 struct Woop {
@@ -140,6 +166,14 @@ struct Woop {
     command_palette: Option<CommandPalette>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
+    /// The configured agents found installed (ADR 0031).
+    agents: Vec<woop_config::Agent>,
+    /// Counts searches for installed agents, so that only the latest applies.
+    agent_searches: u64,
+    /// The sidebar lists the agents to start.
+    agent_menu_open: bool,
+    /// Why the last agent could not start.
+    agent_error: Option<String>,
     /// The pane focused when the palette opened: its commands act on that
     /// pane only.
     palette_target: Option<PaneId>,
@@ -170,6 +204,10 @@ impl Woop {
             command_palette: None,
             palette_target: None,
             sidebar_open: true,
+            agents: Vec::new(),
+            agent_searches: 0,
+            agent_menu_open: false,
+            agent_error: None,
         };
         woop.reload_config();
         woop
@@ -263,7 +301,7 @@ impl Woop {
             Message::ListenerReady(sender) => {
                 if self.output.is_none() {
                     self.output = Some(sender);
-                    return Task::batch([self.load_specs(), self.new_tab()]);
+                    return Task::batch([self.load_specs(), self.find_agents(), self.new_tab()]);
                 }
             }
             Message::Output(id) => {
@@ -342,7 +380,7 @@ impl Woop {
             }
             Message::ConfigChanged => {
                 self.reload_config();
-                return self.load_specs();
+                return Task::batch([self.load_specs(), self.find_agents()]);
             }
             Message::PaletteKey(key, modifiers, text) => {
                 // The palette's own shortcut closes it again.
@@ -369,6 +407,14 @@ impl Woop {
             }
             Message::PaletteClose => return self.close_palette(),
             Message::NewTabClicked => return self.new_tab(),
+            // An older search that finished late is dropped.
+            Message::AgentsFound(search, _) if search != self.agent_searches => {}
+            Message::AgentsFound(_, found) => self.agents = found,
+            // A choice from a list that a newer search replaced is dropped:
+            // the same place may now hold another agent.
+            Message::NewAgent(search, _) if search != self.agent_searches => {}
+            Message::NewAgent(_, index) => return self.new_agent(index),
+            Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
             Message::ShellHistory(shell, commands) => self.history.set_file(shell, commands),
             // An older read that finished late is dropped.
             Message::SpecsLoaded(load, _, _) if load != self.spec_loads => {}
@@ -436,6 +482,7 @@ impl Woop {
             self.spec_error
                 .as_ref()
                 .map(|error| format!("Some command specifications were not used: {error}")),
+            self.agent_error.clone(),
         ];
         // Each notice is a slim banner on a raised surface, marked by a bar
         // in the warning colour (ADR 0027).
@@ -479,7 +526,14 @@ impl Woop {
         let content = layout.push(grid);
         let body: Element<'_, Message> = if self.sidebar_open {
             row![
-                sidebar::view(&self.sidebar_entries(), palette, self.metrics),
+                sidebar::view(
+                    &self.sidebar_entries(),
+                    &self.agents,
+                    self.agent_searches,
+                    self.agent_menu_open,
+                    palette,
+                    self.metrics,
+                ),
                 content
             ]
             .into()
@@ -585,7 +639,7 @@ impl Woop {
             }
             Command::ReloadConfig => {
                 self.reload_config();
-                self.load_specs()
+                Task::batch([self.load_specs(), self.find_agents()])
             }
         };
         self.palette_target = None;
@@ -761,14 +815,32 @@ impl Woop {
             .enumerate()
             .map(|(index, tab)| {
                 let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
+                let (name, agent) = match &tab.kind {
+                    SessionKind::Terminal => (
+                        sidebar::session_name(
+                            pane.and_then(Pane::directory_name),
+                            pane.and_then(Pane::title),
+                        ),
+                        None,
+                    ),
+                    SessionKind::Agent {
+                        name,
+                        started,
+                        directory,
+                    } => (
+                        name.clone(),
+                        Some(sidebar::AgentCard {
+                            minutes: started.elapsed().as_secs() / 60,
+                            directory: directory.clone(),
+                        }),
+                    ),
+                };
                 sidebar::Entry {
                     index,
-                    name: sidebar::session_name(
-                        pane.and_then(Pane::directory_name),
-                        pane.and_then(Pane::title),
-                    ),
+                    name,
                     status: pane.map_or(sidebar::Status::Idle, Pane::status),
                     active: index == self.active,
+                    agent,
                 }
             })
             .collect()
@@ -968,6 +1040,102 @@ impl Woop {
         )
     }
 
+    /// Opens a session running agent `index` of the installed ones (ADR
+    /// 0031), in the focused pane's directory. An agent that cannot start
+    /// is reported; no shell is started in its place.
+    fn new_agent(&mut self, index: usize) -> Task<Message> {
+        self.agent_menu_open = false;
+        let Some(agent) = self.agents.get(index).cloned() else {
+            return Task::none();
+        };
+        let Some(output) = self.output.clone() else {
+            return Task::none();
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let focused = self.focused().and_then(|focused| self.panes.get(&focused));
+        let size = focused.map_or(INITIAL_SIZE, Pane::size);
+        let directory = focused.and_then(Pane::current_directory);
+        let notify = move || {
+            let _ = output.unbounded_send(id);
+        };
+        let command = agent
+            .args
+            .iter()
+            .fold(ShellCommand::new(&agent.program), |command, arg| {
+                command.arg(arg)
+            });
+        let command = match &directory {
+            Some(directory) => command.cwd(directory),
+            None => command,
+        };
+        // Not a shell: started without the integration, and its session
+        // ignores marks without the token, so its output cannot make blocks.
+        let session = match shell_integration::spawn_agent(command, size, notify) {
+            Ok(session) => session,
+            Err(error) => {
+                self.agent_error = Some(format!("{} could not start: {error}", agent.name));
+                return Task::none();
+            }
+        };
+        self.agent_error = None;
+        self.panes.insert(
+            id,
+            Pane::new(
+                id,
+                session,
+                size,
+                self.metrics,
+                Arc::clone(&self.bindings),
+                None,
+                Arc::clone(&self.specs),
+            ),
+        );
+        let (grid, focus) = pane_grid::State::new(id);
+        self.tabs.push(Tab {
+            id,
+            grid,
+            focus,
+            kind: SessionKind::Agent {
+                name: agent.name,
+                started: std::time::Instant::now(),
+                directory: directory
+                    .as_deref()
+                    .and_then(|directory| directory.file_name())
+                    .map(|name| name.to_string_lossy().into_owned()),
+            },
+        });
+        self.active = self.tabs.len() - 1;
+        self.focus_current()
+    }
+
+    /// Finds which configured agents are installed, on a thread of its own:
+    /// looking programs up in `PATH` touches the file system (ADR 0031).
+    fn find_agents(&mut self) -> Task<Message> {
+        self.agent_searches += 1;
+        let search = self.agent_searches;
+        let configured = self.config.agents.clone();
+        Task::perform(
+            async move {
+                let (sender, receiver) = iced::futures::channel::oneshot::channel();
+                let started = std::thread::Builder::new()
+                    .name("woop-agents".to_owned())
+                    .spawn(move || {
+                        let found: Vec<_> = configured
+                            .into_iter()
+                            .filter(|agent| woop_term::find_program(&agent.program).is_some())
+                            .collect();
+                        let _ = sender.send(found);
+                    });
+                match started {
+                    Ok(_) => receiver.await.unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                }
+            },
+            move |found| Message::AgentsFound(search, found),
+        )
+    }
+
     fn new_tab(&mut self) -> Task<Message> {
         let Some((id, read)) = self.spawn_pane() else {
             // Without any pane there is nothing to show.
@@ -980,7 +1148,12 @@ impl Woop {
         let (grid, focus) = pane_grid::State::new(id);
         // Pane ids are never reused, so the first pane's id also identifies
         // the tab.
-        self.tabs.push(Tab { id, grid, focus });
+        self.tabs.push(Tab {
+            id,
+            grid,
+            focus,
+            kind: SessionKind::Terminal,
+        });
         self.active = self.tabs.len() - 1;
         Task::batch([read, self.focus_current()])
     }
