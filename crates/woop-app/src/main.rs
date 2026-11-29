@@ -453,12 +453,16 @@ impl Woop {
                     ..container::Style::default()
                 });
             let message = container(
-                text(notice)
+                text(notice.replace('\n', "  "))
                     .font(self.metrics.font)
                     .size(self.metrics.font_size)
-                    .color(warning),
+                    .color(warning)
+                    // One line, as tall as its bar; a long message is cut at
+                    // the window's edge rather than wrapped under the bar.
+                    .wrapping(iced::widget::text::Wrapping::None),
             )
-            .padding([4.0, 10.0]);
+            .padding([4.0, 10.0])
+            .clip(true);
             layout = layout.push(container(row![bar, message]).width(Length::Fill).style(
                 move |_theme| container::Style {
                     background: Some(Background::Color(surface)),
@@ -608,6 +612,7 @@ impl Woop {
         // A card on a raised surface over the dimmed window (ADR 0027).
         let surface = theme::raised(palette.background, palette.foreground);
         let (accent, border, selection) = (palette.cursor, palette.separator, palette.selection);
+        let hover = theme::raised(surface, palette.foreground);
         let query = if command_palette.query().is_empty() {
             line("Type a command".to_owned(), muted)
         } else {
@@ -666,8 +671,12 @@ impl Woop {
                     .padding([3.0, 12.0])
                     .style(move |_theme, status| button::Style {
                         background: Some(Background::Color(
-                            if chosen || matches!(status, button::Status::Hovered) {
+                            // Hover is lighter than the choice, so the mouse
+                            // resting on the list never marks a second entry.
+                            if chosen {
                                 selection
+                            } else if matches!(status, button::Status::Hovered) {
+                                hover
                             } else {
                                 surface
                             },
@@ -1176,9 +1185,6 @@ fn accepts(
 /// Most characters of a title shown on a tab.
 const TAB_LABEL_CHARS: usize = 24;
 
-/// A short label for tab `index` (shown from 1) with the given title: the
-/// last part of a path, such as a program or a directory, and at most
-/// [`TAB_LABEL_CHARS`] characters of it.
 /// The keys of a shortcut label such as `Ctrl+Shift+P`, one per keycap;
 /// a `+` key stays a key (`Ctrl++` is `Ctrl` and `+`).
 fn shortcut_keys(shortcut: &str) -> Vec<String> {
@@ -1204,6 +1210,9 @@ fn shortcut_keys(shortcut: &str) -> Vec<String> {
     keys
 }
 
+/// A short label for tab `index` (shown from 1) with the given title: the
+/// last part of a path, such as a program or a directory, and at most
+/// [`TAB_LABEL_CHARS`] characters of it.
 fn tab_label(index: usize, title: &str) -> String {
     let name = title
         .trim_end_matches(['/', '\\'])

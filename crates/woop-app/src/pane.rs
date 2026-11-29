@@ -154,6 +154,8 @@ pub struct Pane {
     specs: Arc<Specs>,
     /// Rows of the snapshot in use ([`crate::view::used_rows`]).
     used_rows: usize,
+    /// The shift and focus the cached drawing was made with.
+    drawn: std::cell::Cell<Option<(usize, bool)>>,
 }
 
 /// A completion waiting for its directory listing.
@@ -225,6 +227,7 @@ impl Pane {
             requests: 0,
             listing: false,
             used_rows: 0,
+            drawn: std::cell::Cell::new(None),
             specs,
         }
     }
@@ -469,6 +472,24 @@ impl Pane {
     /// Draws the pane. Only the `focused` pane takes keys.
     pub fn view<'a>(&'a self, palette: &'a Palette, focused: bool) -> Element<'a, Message> {
         let keys = self.key_context();
+        // The output sits just above the editor while the screen is not
+        // full, and makes room for an open completion card (ADR 0026, 0029).
+        let card_rows = match &self.completion {
+            Some(list) if focused => editor::card_rows(list, self.metrics),
+            _ => 0,
+        };
+        let shift = crate::view::grid_shift(
+            self.screen.rows,
+            self.used_rows,
+            self.panel_visible(),
+            card_rows,
+        );
+        // The cached drawing depends on the shift and on the focus (the
+        // waiting prompt's bar colour); draw again when either changes.
+        if self.drawn.get() != Some((shift, focused)) {
+            self.cache.clear();
+            self.drawn.set(Some((shift, focused)));
+        }
         let grid = canvas(TerminalView {
             screen: &self.screen,
             palette,
@@ -476,13 +497,7 @@ impl Pane {
             keys: keys.clone(),
             takes_keys: focused,
             cache: &self.cache,
-            // The output sits just above the editor while the screen is not
-            // full (ADR 0026).
-            shift: if self.panel_visible() && self.used_rows > 0 {
-                self.screen.rows.saturating_sub(self.used_rows)
-            } else {
-                0
-            },
+            shift,
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -511,7 +526,9 @@ impl Pane {
                     .height(Length::Fill)
                     .align_bottom(Length::Fill)
                     .padding(iced::Padding {
-                        left: 4.0 * self.metrics.cell_width,
+                        // Where the editor's text starts: the bar, the marker
+                        // and the editor's padding, less the card's own edge.
+                        left: 4.0 + self.metrics.cell_width,
                         right: 8.0 * self.metrics.cell_width,
                         bottom: 4.0,
                         top: 0.0,

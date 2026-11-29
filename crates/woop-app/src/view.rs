@@ -115,13 +115,31 @@ pub struct TerminalView<'a> {
     pub shift: usize,
 }
 
+/// Rows the screen is drawn lower by (ADR 0026, 0029): its unused rows at
+/// the bottom while the editor's panel is shown, less the rows a completion
+/// card over the grid takes, so that the card does not cover the prompt.
+pub fn grid_shift(rows: usize, used: usize, panel_visible: bool, card_rows: usize) -> usize {
+    if !panel_visible || used == 0 {
+        return 0;
+    }
+    rows.saturating_sub(used).saturating_sub(card_rows)
+}
+
 /// How many rows of `screen` are in use: up to the last row holding text,
-/// a coloured background or a selection, or the cursor, whichever is
+/// a coloured, inverse or decorated cell, or the cursor, whichever is
 /// lower. Walks up from the bottom and stops at the first used row.
 pub fn used_rows(screen: &Screen) -> usize {
     let cursor = screen.cursor.map_or(0, |cursor| cursor.row + 1);
-    let blank =
-        |cell: &Cell| cell.ch == ' ' && cell.bg == woop_term::Color::Background && !cell.selected;
+    // A selection does not make a row used: selecting the rows below the
+    // output would otherwise move the output while it is being selected.
+    // Inverse and decorated blanks are drawn, so they are used.
+    let blank = |cell: &Cell| {
+        cell.ch == ' '
+            && cell.bg == woop_term::Color::Background
+            && !cell.style.inverse
+            && !cell.style.underline
+            && !cell.style.strikethrough
+    };
     let text = (0..screen.rows)
         .rev()
         .find(|&row| !screen.row(row).iter().all(blank))
@@ -192,10 +210,15 @@ impl canvas::Program<Message> for TerminalView<'_> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
                 let point = self.selection_point(position);
+                // Above the first row drawn (the output sits low, ADR 0026)
+                // nothing is under the pointer: a click there only starts a
+                // drag, never acts on the first row's block or word.
+                let above = (position.y - PADDING) / self.metrics.cell_height < self.shift as f32;
                 // On a block's bar in the left margin: a click selects its
                 // output, a double click collapses or expands it, and
                 // Alt+click copies its command.
-                if position.x < PADDING
+                if !above
+                    && position.x < PADDING
                     && let Some(block) = self.block_at_row(point.row)
                 {
                     let message = match state.click(point) {
@@ -208,6 +231,7 @@ impl canvas::Program<Message> for TerminalView<'_> {
                     return Some(Action::publish(message).and_capture());
                 }
                 let kind = match state.click(point) {
+                    _ if above => SelectionKind::Simple,
                     1 if state.modifiers.alt() => SelectionKind::Block,
                     1 => SelectionKind::Simple,
                     2 => SelectionKind::Word,
@@ -303,7 +327,13 @@ impl TerminalView<'_> {
     /// them selects up to the first or last cell.
     fn selection_point(&self, position: Point) -> SelectionPoint {
         let metrics = self.metrics;
-        let last_row = self.screen.rows.saturating_sub(1);
+        // Rows drawn below the frame are out of view: a drag past the bottom
+        // stops at the last row shown.
+        let last_row = self
+            .screen
+            .rows
+            .saturating_sub(self.shift)
+            .saturating_sub(1);
         let last_col = self.screen.cols.saturating_sub(1);
         let x = ((position.x - PADDING) / metrics.cell_width).max(0.0);
         let y = ((position.y - PADDING) / metrics.cell_height - self.shift as f32).max(0.0);
@@ -488,6 +518,9 @@ impl TerminalView<'_> {
                 );
             }
             let label = block_label(block);
+            if label.is_empty() {
+                continue;
+            }
             let cols = label.chars().count();
             let cells = self.screen.row(row);
             // Only where the prompt row is blank, so text is never hidden.
@@ -581,15 +614,14 @@ impl TerminalView<'_> {
 fn block_label(block: &ScreenBlock) -> String {
     let duration = block.duration.map(format_duration);
     // Spaces on both sides pad the chip drawn behind the text (ADR 0027).
-    let text = match (block.state, block.exit_code, duration) {
-        (BlockState::Running, ..) => "\u{25cf} running".to_owned(),
-        (_, Some(code), Some(time)) if code != 0 => format!("\u{2717} exit {code} · {time}"),
-        (_, Some(code), None) if code != 0 => format!("\u{2717} exit {code}"),
-        (_, Some(_), Some(time)) => format!("\u{2713} {time}"),
-        (_, None, Some(time)) => time,
-        _ => return String::new(),
-    };
-    format!(" {text} ")
+    match (block.state, block.exit_code, duration) {
+        (BlockState::Running, ..) => " \u{25cf} running ".to_owned(),
+        (_, Some(code), Some(time)) if code != 0 => format!(" \u{2717} exit {code} · {time} "),
+        (_, Some(code), None) if code != 0 => format!(" \u{2717} exit {code} "),
+        (_, Some(_), Some(time)) => format!(" \u{2713} {time} "),
+        (_, None, Some(time)) => format!(" {time} "),
+        _ => String::new(),
+    }
 }
 
 /// Formats a command's duration compactly: `850 ms`, `4.2 s`, `3m 07s`.
@@ -745,5 +777,58 @@ mod tests {
         // A coloured background is used, even without text.
         terminal.advance(b"\x1b[10;1H\x1b[41m \x1b[0m\x1b[3;1H");
         assert_eq!(used_rows(&terminal.screen()), 10);
+        // So is an inverse or underlined blank, which is drawn.
+        terminal.advance(b"\x1b[12;1H\x1b[7m \x1b[0m\x1b[3;1H");
+        assert_eq!(used_rows(&terminal.screen()), 12);
+        terminal.advance(b"\x1b[14;1H\x1b[4m \x1b[0m\x1b[3;1H");
+        assert_eq!(used_rows(&terminal.screen()), 14);
+    }
+
+    #[test]
+    fn selecting_blank_rows_below_the_output_moves_nothing() {
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(24, 80));
+        terminal.advance(b"one\r\ntwo");
+        let before = used_rows(&terminal.screen());
+        terminal.start_selection(SelectionKind::Simple, SelectionPoint::new(0, 0));
+        terminal.extend_selection(SelectionPoint::new(20, 5));
+        assert_eq!(used_rows(&terminal.screen()), before);
+    }
+
+    #[test]
+    fn the_shift_applies_only_with_the_panel_and_room_to_spare() {
+        // 24 rows, 5 used: drawn 19 rows lower.
+        assert_eq!(grid_shift(24, 5, true, 0), 19);
+        // A completion card of 6 rows is given room above the editor.
+        assert_eq!(grid_shift(24, 5, true, 6), 13);
+        assert_eq!(grid_shift(24, 20, true, 6), 0);
+        // Full screen, full-screen applications, no integration, no snapshot.
+        assert_eq!(grid_shift(24, 24, true, 0), 0);
+        assert_eq!(grid_shift(24, 5, false, 0), 0);
+        assert_eq!(grid_shift(24, 0, true, 0), 0);
+    }
+
+    #[test]
+    fn clicks_below_the_rows_shown_stay_on_the_last_one_shown() {
+        let screen = woop_term::Terminal::new(TerminalSize::new(24, 80)).screen();
+        let palette = Palette::default();
+        let cache = canvas::Cache::new();
+        let view = TerminalView {
+            screen: &screen,
+            palette: &palette,
+            metrics: metrics(),
+            keys: keys::KeyContext {
+                mode: woop_term::TerminalMode::default(),
+                has_selection: false,
+                shortcuts: keys::Shortcuts::platform(),
+                bindings: std::sync::Arc::default(),
+                editor_active: false,
+            },
+            takes_keys: true,
+            cache: &cache,
+            shift: 10,
+        };
+        // Drawn 10 rows lower, rows 14 to 23 are out of view: a drag past
+        // the bottom stops at row 13.
+        assert_eq!(view.selection_point(Point::new(20.0, 5000.0)).row, 13);
     }
 }

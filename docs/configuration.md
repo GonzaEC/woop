@@ -35,6 +35,8 @@ ansi = [
 ]
 ```
 
+`cursor` is also the interface's accent: the command editor, the shown tab and the chosen entry of a list. The yellow of `ansi` (the fourth colour) marks notices. The raised surfaces of the tabs, the editor and the panels are derived from `background` and `foreground`. The colours of successful and failed commands come from the theme.
+
 Unknown settings are reported as mistakes, so a misspelt name does not go unnoticed.
 
 ## Shortcuts

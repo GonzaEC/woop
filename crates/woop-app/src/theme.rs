@@ -107,7 +107,9 @@ pub fn tint(color: Color, background: Color) -> Color {
 
 /// Mixes a colour towards the background, used for faint text.
 pub fn dim(color: Color, background: Color) -> Color {
-    let mix = |a: f32, b: f32| a * 0.6 + b * 0.4;
+    // Firm enough to keep faint text readable on raised surfaces in the
+    // light theme (ADR 0029).
+    let mix = |a: f32, b: f32| a * 0.7 + b * 0.3;
     Color {
         r: mix(color.r, background.r),
         g: mix(color.g, background.g),

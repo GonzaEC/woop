@@ -49,6 +49,31 @@ pub struct Panel<'a> {
 /// Most entries of the completion list shown at once.
 const LIST_ROWS: usize = 8;
 
+/// Grid rows the completion card covers, for the grid to make room for it
+/// above the editor (ADR 0029): its entries and key hint, each a row of
+/// text with a little padding, and the card's own padding and border.
+pub fn card_rows(list: &List, metrics: Metrics) -> usize {
+    let entries = list.candidates.len().min(LIST_ROWS) + 1;
+    let height = entries as f32 * (metrics.cell_height + 2.0) + 8.0 + 2.0 + 4.0;
+    (height / metrics.cell_height.max(1.0)).ceil() as usize
+}
+
+/// A label as the completion card shows it: cut to `max` characters, with
+/// an ellipsis when cut, so two long names that differ at the end do not
+/// look the same without a sign.
+fn shown_label(label: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    match label.char_indices().nth(max) {
+        Some(_) => {
+            let keep = label
+                .char_indices()
+                .nth(max.saturating_sub(1))
+                .map_or(0, |(i, _)| i);
+            format!("{}\u{2026}", &label[..keep]).into()
+        }
+        None => label.into(),
+    }
+}
+
 /// Builds the completion list, drawn over the bottom of the grid (ADR
 /// 0023). Clicking an entry inserts it.
 pub fn completion_list<'a>(
@@ -71,14 +96,15 @@ pub fn completion_list<'a>(
             .skip(first)
             .take(LIST_ROWS)
     };
-    // Descriptions line up in their own column after the widest label.
+    // Descriptions line up in their own column after the widest label;
+    // longer labels end in an ellipsis, so a cut is visible.
     let label_cells = shown()
-        .map(|(_, candidate)| candidate.label.chars().count())
+        .map(|(_, candidate)| candidate.label.chars().take(MAX_LABEL_CELLS + 1).count())
         .max()
         .unwrap_or(0)
         .min(MAX_LABEL_CELLS);
     let label_width = label_cells as f32 * metrics.cell_width;
-    let small = |value: String, color| {
+    let small = |value: std::borrow::Cow<'a, str>, color| {
         text(value)
             .font(metrics.font)
             .size(metrics.font_size)
@@ -96,11 +122,14 @@ pub fn completion_list<'a>(
         };
         let chosen = index == list.selected;
         let line = row![
-            container(small(kind.to_owned(), muted)).width(Length::Fixed(4.0 * metrics.cell_width)),
-            container(small(candidate.label.clone(), foreground))
-                .width(Length::Fixed(label_width))
-                .clip(true),
-            small(candidate.description.clone(), muted),
+            container(small(kind.into(), muted)).width(Length::Fixed(4.0 * metrics.cell_width)),
+            container(small(
+                shown_label(&candidate.label, MAX_LABEL_CELLS),
+                foreground
+            ))
+            .width(Length::Fixed(label_width))
+            .clip(true),
+            small(candidate.description.as_str().into(), muted),
         ]
         .spacing(metrics.cell_width * 2.0);
         // The chosen entry is marked by an accent edge.
@@ -125,12 +154,12 @@ pub fn completion_list<'a>(
     });
     let hint = row![
         small(
-            format!("{}/{}", list.selected + 1, list.candidates.len()),
+            format!("{}/{}", list.selected + 1, list.candidates.len()).into(),
             muted
         )
         .width(Length::Fill),
         small(
-            "\u{2191}\u{2193} choose · Tab insert · Esc close".to_owned(),
+            "\u{2191}\u{2193} choose · Tab insert · Esc close".into(),
             muted
         ),
     ];
@@ -213,7 +242,8 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
     // The panel is a raised surface under the current prompt, so that it
     // reads as that block's input (ADR 0026).
     let surface = theme::raised(background, foreground);
-    let warning = palette.failure;
+    // Notices are drawn in the warning colour, as in the window (ADR 0027).
+    let warning = palette.warning;
     let muted = theme::dim(foreground, background);
     let placeholder = match status {
         GateStatus::Active | GateStatus::Confirm => "",
@@ -343,6 +373,49 @@ fn binding(press: KeyPress, context: EditorContext) -> Option<Binding<Message>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_labels_end_in_an_ellipsis() {
+        assert_eq!(shown_label("short", 10), "short");
+        assert_eq!(shown_label("exactly-10", 10), "exactly-10");
+        assert_eq!(
+            shown_label("report-2026-final-a.txt", 10),
+            "report-20\u{2026}"
+        );
+        // Cut at characters, not bytes.
+        assert_eq!(
+            shown_label("ñandúñandú!", 5),
+            "ñandú".chars().take(4).collect::<String>() + "\u{2026}"
+        );
+    }
+
+    #[test]
+    fn the_card_takes_rows_for_its_entries_and_hint() {
+        let metrics = Metrics {
+            font: iced::Font::MONOSPACE,
+            font_size: 14.0,
+            cell_width: 8.0,
+            cell_height: 18.0,
+        };
+        let list = |count: usize| List {
+            candidates: vec![
+                crate::completion::Candidate {
+                    kind: Kind::File,
+                    label: String::new(),
+                    description: String::new(),
+                    stem: String::new(),
+                    text: String::new(),
+                    span: crate::completion::Span::All,
+                };
+                count
+            ],
+            ..List::default()
+        };
+        // Two entries and the hint: 3 * 20 + 14 = 74 pixels, 5 rows.
+        assert_eq!(card_rows(&list(2), metrics), 5);
+        // Only 8 entries are shown, however many there are.
+        assert_eq!(card_rows(&list(50), metrics), card_rows(&list(8), metrics));
+    }
 
     #[test]
     fn pastes_within_the_limits_fit() {
