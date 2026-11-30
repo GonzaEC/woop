@@ -80,6 +80,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A symbol whose trial the system interrupted is remembered as slow until the font changes; a pane that always prints unknown symbols can delay the first trials of others.
 - [ ] **Hardening from the agent state review** (low findings):
   - If the timer's thread cannot start, an agent's badge stays at "working" until something else redraws the window.
+- [ ] **Output speed on Windows.** The output queue is bounded in chunks (32), and Windows delivers about 100 bytes per read, so it fills with 3 KB and the program waits for the next frame. Printing 19 MB takes 19.9 s read once per frame, and 12.0 s with a longer queue, which is what Windows gives. It should be bounded in bytes, also counting what each chunk costs.
 - [ ] **Hardening from the audit of milestones 8 to 11** (low findings):
   - Windows: a replaced `config.toml` takes the permissions of its directory, so tighter ones set on the file are lost. A dangling link is replaced rather than followed.
   - Links in the sidebar, the session menu and the settings carry positions that output or a reload can shift before the click; they should carry identifiers.

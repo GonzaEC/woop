@@ -10,10 +10,11 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - 2026-11-30: audit of milestones 8 to 11 (security, performance and general reviews, long runs). What it left is in the roadmap.
 - 2026-11-30: measured again after the fixes, without a window (release, Windows, three rounds, against `d0f11f8` and the audited `3ebccbf`). Ordinary refreshes are within noise. A frame with 32 sessions takes 7.0 to 9.5 ms to pixels, between the old 6.0 to 7.8 and the 11.9 to 20.4 that were found, and 0.39 ms to its draw list against 0.36 and 0.59. The worst search went from 115 to 17 ms, and an ordinary one from 5.7 to 6.6 over the whole scrollback.
+- 2026-11-30: the real window (Windows, 144 Hz, 1100x700, font 18, unfocused, `2552ed8` against `d0f11f8`). From a message to its presented frame: 1.0 ms in the editor (was 0.7) and 1.7 ms for an echo (was 1.35), without the keyboard and the screen. Frames under a flood: 6.94 ms, 99% under 7.7, as before. First frame at about 0.41 s (was 0.40). Idle: no processor time measured. Memory, private: 148 MB (was 136), 228 with eight sessions (was 216).
 
 ## Pending reviews and measurements
 
-- Real window: frame times, idle use of the processor, start time, memory, latency of a key. Contrast of secondary text in each theme.
+- Contrast of secondary text in each theme.
 
 ## Pending manual tests
 
