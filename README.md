@@ -33,7 +33,7 @@
 | Sessions sidebar and agent sessions | Sessions in a sidebar with their directory and status; command-line agents in sessions of their own, with notices when they need you. |
 | Settings | Themes, fonts, shortcuts, agents and providers from a settings view, kept in plain TOML with live reload. |
 | Rich blocks and input | Block cards with actions and search; a coloured input with suggestions as you type. |
-| Optional AI assistant | Bring your own API key or run a local model. Disabled unless you configure it. |
+| Agent sessions | Command-line AI agents run side by side in sessions of their own, each marked as working or waiting for you. |
 
 ## Building from source
 
