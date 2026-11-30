@@ -9,11 +9,11 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 ## Done
 
 - 2026-11-30: audit of milestones 8 to 11 (security, performance and general reviews, long runs). What it left is in the roadmap.
+- 2026-11-30: measured again after the fixes, without a window (release, Windows, three rounds, against `d0f11f8` and the audited `3ebccbf`). Ordinary refreshes are within noise. A frame with 32 sessions takes 7.0 to 9.5 ms to pixels, between the old 6.0 to 7.8 and the 11.9 to 20.4 that were found, and 0.39 ms to its draw list against 0.36 and 0.59. The worst search went from 115 to 17 ms, and an ordinary one from 5.7 to 6.6 over the whole scrollback.
 
 ## Pending reviews and measurements
 
 - Real window: frame times, idle use of the processor, start time, memory, latency of a key. Contrast of secondary text in each theme.
-- Cost of the sidebar with many sessions, since its icons are kept.
 
 ## Pending manual tests
 
