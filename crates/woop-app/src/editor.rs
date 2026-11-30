@@ -223,6 +223,31 @@ fn fits_text(current: &str, pasted: &str) -> bool {
         && longest(current) + longest(pasted) <= MAX_LINE_BYTES
 }
 
+/// Replaces bytes `start..end` of line `line` with `text`. Returns whether
+/// it did: a place worked out for other text is refused, since a cursor
+/// outside the line or inside a character cannot be drawn.
+pub fn replace(content: &mut Content, line: usize, start: usize, end: usize, text: &str) -> bool {
+    use text_editor::{Action, Cursor, Edit, Position};
+    let there = content.line(line).is_some_and(|line| {
+        let text = &line.text;
+        start <= end && text.is_char_boundary(start) && text.is_char_boundary(end)
+    });
+    if !there {
+        return false;
+    }
+    content.move_to(Cursor {
+        position: Position { line, column: end },
+        selection: (start != end).then_some(Position {
+            line,
+            column: start,
+        }),
+    });
+    content.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(
+        text.to_owned(),
+    ))));
+    true
+}
+
 /// The widget id of a pane's editor.
 fn editor_id(pane: PaneId) -> Id {
     Id::from(format!("woop-command-editor-{pane}"))
@@ -416,6 +441,21 @@ fn binding(press: KeyPress, context: EditorContext) -> Option<Binding<Message>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_outside_the_text_is_never_replaced() {
+        let mut content = Content::with_text("añb");
+        // Beyond the line, inside a character, and on a line that is gone.
+        for (line, start, end) in [(0, 3, 6), (0, 2, 4), (0, 0, 2), (1, 0, 0), (0, 3, 1)] {
+            assert!(!replace(&mut content, line, start, end, "x"));
+            assert_eq!(content.text().trim_end(), "añb");
+        }
+        assert!(replace(&mut content, 0, 1, 3, "n"));
+        assert_eq!(content.text().trim_end(), "anb");
+        let mut empty = Content::new();
+        assert!(!replace(&mut empty, 0, 3, 6, "status"));
+        assert!(replace(&mut empty, 0, 0, 0, "status"));
+    }
 
     #[test]
     fn long_labels_end_in_an_ellipsis() {

@@ -1254,7 +1254,6 @@ impl Pane {
 
     /// Replaces the part of the editor's text a completion is for.
     fn apply(&mut self, candidate: &completion::Candidate, history: &mut History) {
-        use text_editor::{Action, Cursor, Edit, Position};
         match candidate.span {
             completion::Span::All => {
                 history.stop_walking();
@@ -1266,17 +1265,9 @@ impl Pane {
                     self.notice = Some("Too long to insert into the editor");
                     return;
                 }
-                self.editor.move_to(Cursor {
-                    position: Position { line, column: end },
-                    selection: (start != end).then_some(Position {
-                        line,
-                        column: start,
-                    }),
-                });
-                self.edit(
-                    Action::Edit(Edit::Paste(Arc::new(candidate.text.clone()))),
-                    history,
-                );
+                self.text_changed(history);
+                editor::replace(&mut self.editor, line, start, end, &candidate.text);
+                self.grow_panel();
             }
         }
     }
