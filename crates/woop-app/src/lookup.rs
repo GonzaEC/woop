@@ -355,7 +355,6 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[cfg(windows)]
     #[test]
     fn refs_behind_a_junction_are_not_listed() {
         let root = temp("refs-junction");
@@ -373,6 +372,7 @@ mod tests {
         assert!(git_names(&root, GitNames::Refs).is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_junction_on_the_way_to_the_repository_is_not_followed() {
         let root = temp("junction");
