@@ -241,6 +241,15 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_starts_with_a_byte_order_mark_is_changed_too() {
+        let text = "\u{feff}[colors]\r\ntheme = \"dark\"\r\n\r\n[font]\r\nsize = 18\r\n";
+        let text = apply(text, &Change::FontSize(16.0)).expect("valid");
+        let config = parse(&text).expect("valid");
+        assert_eq!((config.font.size, config.theme.as_str()), (16.0, "dark"));
+        assert_eq!(text.matches("[font]").count(), 1);
+    }
+
+    #[test]
     fn every_change_reads_back() {
         let shell = Shell {
             program: "pwsh".into(),
