@@ -384,6 +384,13 @@ impl Pane {
         }
     }
 
+    /// The directory the shell reported, as it did: the file system is not
+    /// looked at, which a network directory could hold up.
+    pub fn reported_directory(&self) -> Option<std::path::PathBuf> {
+        let directory = self.session.terminal().current_directory()?;
+        Some(std::path::PathBuf::from(directory))
+    }
+
     /// The last part of the directory the shell reported (ADR 0022), as
     /// written, for naming the session; the file system is not checked.
     pub fn directory_name(&self) -> Option<&str> {

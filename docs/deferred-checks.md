@@ -23,6 +23,8 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - **Editor colours and suggestions (ADR 0038):** time per key with a long line and a full history, in release; contrast of each theme.
 
+- **Remembered sessions (ADR 0039):** security review of reading and writing the state file; start time with many sessions.
+
 ## Pending manual tests
 
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
@@ -34,3 +36,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The settings: every control, shortcut recording on each platform, editing the file by hand meanwhile, and the animations on and off.
 - The search, the strip with the command, and going to failed commands.
 - The colours and the grey suggestion while typing: its place next to the cursor, Right and Ctrl+Right, long and wrapped lines, changing theme.
+- Remembered sessions: names, folders, splits, the sidebar and the window; closing with the button, Alt+F4 and from the taskbar; a folder that was deleted; the option off.

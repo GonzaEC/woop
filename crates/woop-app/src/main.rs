@@ -43,6 +43,7 @@ use pane::{Pane, PaneCommand, PaneId};
 use theme::Palette;
 use view::Metrics;
 use woop_config::Config;
+use woop_config::state::{Layout, State};
 
 const INITIAL_SIZE: TerminalSize = TerminalSize {
     rows: 30,
@@ -55,15 +56,25 @@ fn main() -> iced::Result {
         .title(Woop::title)
         .subscription(Woop::subscription)
         .window(iced::window::Settings {
-            size: iced::Size::new(1100.0, 700.0),
+            size: saved_state()
+                .window
+                .map_or(iced::Size::new(1100.0, 700.0), iced::Size::from),
             min_size: Some(iced::Size::new(480.0, 320.0)),
             position: iced::window::Position::Centered,
             decorations: !titlebar::OWN_FRAME,
+            exit_on_close_request: false,
             ..iced::window::Settings::default()
         })
         .font(ui::INTER)
         .default_font(ui::font())
         .run()
+}
+
+/// What the last run remembered.
+fn saved_state() -> State {
+    woop_config::state::path()
+        .and_then(|path| woop_config::state::load(&path))
+        .unwrap_or_default()
 }
 
 /// Messages handled by the window.
@@ -261,6 +272,10 @@ struct Woop {
     /// then takes every key.
     renaming: Option<(u64, String)>,
     window_focused: bool,
+    /// What the last run remembered, until it is opened.
+    restoring: State,
+    /// What the last time it was remembered looked like.
+    remembered: (usize, usize, bool),
     /// The settings, while they are open in place of the panes.
     settings: Option<settings::Settings>,
     /// The search, while it is open. It then takes every key.
@@ -316,6 +331,8 @@ impl Woop {
             sidebar_grabbed: false,
             renaming: None,
             window_focused: true,
+            restoring: State::default(),
+            remembered: (0, 0, true),
             settings: None,
             opened: None,
             search: None,
@@ -329,6 +346,17 @@ impl Woop {
             agent_error: None,
         };
         woop.reload_config();
+        let state = saved_state();
+        if let Some((width, shown)) = state.sidebar {
+            woop.sidebar_width = width;
+            woop.sidebar_open = shown;
+        }
+        if let Some((width, height)) = state.window {
+            woop.window_size = iced::Size::new(width, height);
+        }
+        if woop.config.restore {
+            woop.restoring = state;
+        }
         woop
     }
 
@@ -406,6 +434,9 @@ impl Woop {
                     pane.show();
                 }
             }
+        }
+        if self.output.is_some() && !self.tabs.is_empty() && self.shape() != self.remembered {
+            self.remember();
         }
         Task::batch([task, self.follow_attention()])
     }
@@ -607,6 +638,145 @@ impl Woop {
             .into()
     }
 
+    /// What to remember for the next start (ADR 0039). Agents are left out:
+    /// starting one is for the user to do.
+    fn state(&self) -> State {
+        fn layout(woop: &Woop, tab: &Tab, node: &pane_grid::Node) -> Layout {
+            match node {
+                pane_grid::Node::Pane(pane) => Layout::Pane(
+                    tab.grid
+                        .get(*pane)
+                        .and_then(|id| woop.panes.get(id))
+                        .and_then(Pane::reported_directory),
+                ),
+                pane_grid::Node::Split {
+                    axis, ratio, a, b, ..
+                } => Layout::Split {
+                    stacked: *axis == pane_grid::Axis::Horizontal,
+                    ratio: *ratio,
+                    first: Box::new(layout(woop, tab, a)),
+                    second: Box::new(layout(woop, tab, b)),
+                },
+            }
+        }
+        let mut state = State {
+            window: Some((self.window_size.width, self.window_size.height)),
+            sidebar: Some((self.sidebar_width, self.sidebar_open)),
+            ..State::default()
+        };
+        if !self.config.restore {
+            return state;
+        }
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if tab.kind != SessionKind::Terminal {
+                continue;
+            }
+            if index == self.active {
+                state.active = state.tabs.len();
+            }
+            state.tabs.push(woop_config::state::Tab {
+                name: tab.name.clone(),
+                layout: layout(self, tab, tab.grid.layout()),
+            });
+        }
+        state
+    }
+
+    /// Remembers the sessions and the window.
+    fn remember(&mut self) {
+        self.remembered = self.shape();
+        if let Some(path) = woop_config::state::path()
+            && let Err(error) = woop_config::state::save(&path, &self.state())
+        {
+            eprintln!("woop: {error}");
+        }
+    }
+
+    /// What, when it changes, is worth remembering at once; the rest is
+    /// when the window closes.
+    fn shape(&self) -> (usize, usize, bool) {
+        (self.tabs.len(), self.panes.len(), self.sidebar_open)
+    }
+
+    /// Opens the sessions of the last run, or one if there were none. What
+    /// cannot be opened again is left out.
+    fn restore(&mut self) -> Task<Message> {
+        let state = std::mem::take(&mut self.restoring);
+        let mut tasks = Vec::new();
+        for tab in &state.tabs {
+            let mut first = None;
+            let Some(layout) = self.restore_layout(&tab.layout, &mut tasks, &mut first) else {
+                continue;
+            };
+            let grid = pane_grid::State::with_configuration(layout);
+            let Some(id) = first else {
+                continue;
+            };
+            let Some(focus) = grid
+                .iter()
+                .find(|&(_, &pane)| pane == id)
+                .map(|(&at, _)| at)
+            else {
+                continue;
+            };
+            self.tabs.push(Tab {
+                id,
+                grid,
+                focus,
+                kind: SessionKind::Terminal,
+                name: tab.name.clone(),
+            });
+        }
+        if self.tabs.is_empty() {
+            tasks.push(self.new_tab());
+        } else {
+            self.active = state.active.min(self.tabs.len() - 1);
+            tasks.push(self.focus_current());
+        }
+        self.remembered = self.shape();
+        Task::batch(tasks)
+    }
+
+    fn restore_layout(
+        &mut self,
+        layout: &Layout,
+        tasks: &mut Vec<Task<Message>>,
+        opened: &mut Option<PaneId>,
+    ) -> Option<pane_grid::Configuration<PaneId>> {
+        match layout {
+            Layout::Pane(directory) => {
+                // A directory that is gone means the default one.
+                let directory = directory.clone().filter(|directory| directory.is_dir());
+                let (id, task) = self.spawn_pane_in(directory)?;
+                tasks.push(task);
+                opened.get_or_insert(id);
+                Some(pane_grid::Configuration::Pane(id))
+            }
+            Layout::Split {
+                stacked,
+                ratio,
+                first,
+                second,
+            } => {
+                let first = self.restore_layout(first, tasks, opened);
+                let second = self.restore_layout(second, tasks, opened);
+                match (first, second) {
+                    (Some(a), Some(b)) => Some(pane_grid::Configuration::Split {
+                        axis: if *stacked {
+                            pane_grid::Axis::Horizontal
+                        } else {
+                            pane_grid::Axis::Vertical
+                        },
+                        ratio: *ratio,
+                        a: Box::new(a),
+                        b: Box::new(b),
+                    }),
+                    (one, other) => one.or(other),
+                }
+            }
+        }
+    }
+
     /// Opens the settings, or closes them.
     fn toggle_settings(&mut self) -> Task<Message> {
         self.command_palette = None;
@@ -785,7 +955,7 @@ impl Woop {
             Message::ListenerReady(sender) => {
                 if self.output.is_none() {
                     self.output = Some(sender);
-                    return Task::batch([self.load_specs(), self.find_agents(), self.new_tab()]);
+                    return Task::batch([self.load_specs(), self.find_agents(), self.restore()]);
                 }
             }
             Message::Output(id) => {
@@ -931,7 +1101,8 @@ impl Woop {
                 return iced::window::latest().and_then(iced::window::toggle_maximize);
             }
             Message::WindowClose => {
-                return iced::window::latest().and_then(iced::window::close);
+                self.remember();
+                return iced::exit();
             }
             Message::SearchKey(key, modifiers, text) => {
                 return self.search_key(&key, modifiers, text.as_deref());
@@ -963,6 +1134,8 @@ impl Woop {
             }
             Message::SessionAction(action) => return self.session_action(action),
             Message::SidebarScrolled(offset) => self.sidebar_scrolled = offset,
+            // A minimized window reports no size: the last one is kept.
+            Message::WindowSized(size) if size.width < 1.0 || size.height < 1.0 => {}
             Message::WindowSized(size) => self.window_size = size,
             Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
             Message::RenameDone => return self.rename_done(),
@@ -1552,14 +1725,23 @@ impl Woop {
     /// Starts a shell in a new pane, at the size of the focused pane, and
     /// reads its shell's history file if no pane has yet (ADR 0023).
     fn spawn_pane(&mut self) -> Option<(PaneId, Task<Message>)> {
+        // Where the focused pane's shell is, as it reported in a signed mark
+        // (ADR 0022); otherwise the default directory.
+        let focused = self.focused().and_then(|focused| self.panes.get(&focused));
+        let directory = focused.and_then(Pane::current_directory);
+        self.spawn_pane_in(directory)
+    }
+
+    /// Starts a shell in a new pane, in `directory` or else the default one.
+    fn spawn_pane_in(
+        &mut self,
+        directory: Option<std::path::PathBuf>,
+    ) -> Option<(PaneId, Task<Message>)> {
         let output = self.output.clone()?;
         let id = self.next_id;
         self.next_id += 1;
         let focused = self.focused().and_then(|focused| self.panes.get(&focused));
         let size = focused.map_or(INITIAL_SIZE, Pane::size);
-        // Where the focused pane's shell is, as it reported in a signed mark
-        // (ADR 0022); otherwise the default directory.
-        let directory = focused.and_then(Pane::current_directory);
         let notify = move || {
             let _ = output.unbounded_send(id);
         };
@@ -1864,6 +2046,7 @@ fn window_focus((_, event): (iced::window::Id, iced::window::Event)) -> Option<M
         iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size) => {
             Some(Message::WindowSized(size))
         }
+        iced::window::Event::CloseRequested => Some(Message::WindowClose),
         iced::window::Event::Focused => Some(Message::WindowFocused(true)),
         iced::window::Event::Unfocused => Some(Message::WindowFocused(false)),
         _ => None,

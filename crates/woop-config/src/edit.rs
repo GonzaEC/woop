@@ -21,6 +21,8 @@ pub enum Change {
     Shell(Option<Shell>),
     /// Whether the interface moves.
     Animations(bool),
+    /// Whether the sessions of the last run are opened again.
+    Restore(bool),
     /// An action's shortcut: another one, none at all, or the default.
     Key(Action, Shortcut),
     /// The agents.
@@ -69,6 +71,7 @@ pub fn apply(text: &str, change: &Change) -> Result<String, ConfigError> {
             set(root, "shell", "args", args);
         }
         Change::Animations(on) => set(root, "interface", "animations", Some(value(*on))),
+        Change::Restore(on) => set(root, "interface", "restore", Some(value(*on))),
         Change::Key(action, shortcut) => {
             let item = match shortcut {
                 Shortcut::Default => None,
@@ -164,7 +167,7 @@ pub fn save(path: &Path, change: &Change) -> Result<(), ConfigError> {
 }
 
 /// Writes `text` next to `target` and renames it over it.
-fn replace(target: &Path, directory: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn replace(target: &Path, directory: &Path, text: &str) -> std::io::Result<()> {
     let mut unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos());
@@ -208,7 +211,7 @@ fn private_options() -> std::fs::OpenOptions {
 
 /// Creates the configuration's directory, for the user only.
 #[cfg(unix)]
-fn create_private_dir(directory: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(directory: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -218,7 +221,7 @@ fn create_private_dir(directory: &Path) -> std::io::Result<()> {
 
 /// Creates the configuration's directory.
 #[cfg(not(unix))]
-fn create_private_dir(directory: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(directory: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)
 }
 
@@ -267,6 +270,7 @@ mod tests {
             Change::FontSize(13.5),
             Change::Shell(Some(shell.clone())),
             Change::Animations(false),
+            Change::Restore(false),
             Change::Key(Action::NewTab, Shortcut::Chord(chord)),
             Change::Key(Action::Paste, Shortcut::Removed),
             Change::Agents(Some(vec![agent.clone()])),
@@ -280,7 +284,7 @@ mod tests {
         assert_eq!(config.font.family.as_deref(), Some("Fira \"x\" Code"));
         assert_eq!(config.font.size, 13.5);
         assert_eq!(config.shell, Some(shell));
-        assert!(!config.animations);
+        assert!(!config.animations && !config.restore);
         assert!(config.keys.contains(&(Action::NewTab, Some(chord))));
         assert!(config.keys.contains(&(Action::Paste, None)));
         assert_eq!(config.agents, [agent]);
@@ -291,6 +295,7 @@ mod tests {
             Change::FontSize(crate::DEFAULT_FONT_SIZE),
             Change::Shell(None),
             Change::Animations(true),
+            Change::Restore(true),
             Change::Key(Action::NewTab, Shortcut::Default),
             Change::Key(Action::Paste, Shortcut::Default),
             Change::Agents(None),

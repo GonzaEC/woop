@@ -8,6 +8,7 @@
 pub mod edit;
 mod keys;
 pub mod spec;
+pub mod state;
 mod theme;
 
 use std::path::{Path, PathBuf};
@@ -47,6 +48,8 @@ pub struct Config {
     pub theme: String,
     /// Whether the interface moves.
     pub animations: bool,
+    /// Whether the sessions of the last run are opened again.
+    pub restore: bool,
     /// The colours, from a theme and the user's overrides.
     pub colors: Colors,
     /// Shortcuts the user changed: an action's new shortcut, or `None` to
@@ -64,6 +67,7 @@ impl Default for Config {
             shell: None,
             theme: THEMES[0].to_owned(),
             animations: true,
+            restore: true,
             colors: Colors::dark(),
             keys: Vec::new(),
             agents: Agent::defaults(),
@@ -335,8 +339,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         config.colors = colors.resolve()?;
     }
 
-    if let Some(animations) = raw.interface.and_then(|interface| interface.animations) {
-        config.animations = animations;
+    if let Some(interface) = raw.interface {
+        config.animations = interface.animations.unwrap_or(config.animations);
+        config.restore = interface.restore.unwrap_or(config.restore);
     }
 
     if let Some(keys) = raw.keys {
@@ -485,6 +490,7 @@ struct RawAgent {
 #[serde(deny_unknown_fields)]
 struct RawInterface {
     animations: Option<bool>,
+    restore: Option<bool>,
 }
 
 /// A program's arguments: at most [`MAX_ARGS`], each bounded and printable.

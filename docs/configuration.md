@@ -22,6 +22,7 @@ args = ["-NoLogo"]
 
 [interface]
 animations = true          # short movements when menus open
+restore = true             # open the terminals of the last run
 
 [colors]
 theme = "dark"             # "dark" (default), "ink", "dusk", "light" or "paper"

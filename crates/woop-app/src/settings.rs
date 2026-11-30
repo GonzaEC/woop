@@ -387,25 +387,9 @@ fn small_button<'a>(name: &str, event: Event, style: Style) -> Element<'a, Messa
         .into()
 }
 
-fn appearance<'a>(
-    settings: &'a Settings,
-    config: &'a Config,
-    style: Style,
-) -> Element<'a, Message> {
-    let cards = Colors::all().map(|(name, colors)| {
-        theme_card(name, &Palette::from(&colors), config.theme == name, style)
-    });
-    let size = config.font.size;
-    let resize = |size: f32| Event::Change(Change::FontSize(size));
-    let sizes = row![
-        small_button("-", resize(size - 1.0), style),
-        ui::label(format!("{size}"), ui::TEXT, style.text),
-        small_button("+", resize(size + 1.0), style),
-    ]
-    .spacing(10)
-    .align_y(alignment::Vertical::Center);
-    let moves = toggler(config.animations)
-        .on_toggle(|on| send(Event::Change(Change::Animations(on))))
+fn toggle<'a>(on: bool, change: fn(bool) -> Change, style: Style) -> Element<'a, Message> {
+    toggler(on)
+        .on_toggle(move |on| send(Event::Change(change(on))))
         .size(18)
         .style(move |_theme, status| {
             let on = matches!(
@@ -424,7 +408,27 @@ fn appearance<'a>(
                 border_radius: None,
                 padding_ratio: 0.15,
             }
-        });
+        })
+        .into()
+}
+
+fn appearance<'a>(
+    settings: &'a Settings,
+    config: &'a Config,
+    style: Style,
+) -> Element<'a, Message> {
+    let cards = Colors::all().map(|(name, colors)| {
+        theme_card(name, &Palette::from(&colors), config.theme == name, style)
+    });
+    let size = config.font.size;
+    let resize = |size: f32| Event::Change(Change::FontSize(size));
+    let sizes = row![
+        small_button("-", resize(size - 1.0), style),
+        ui::label(format!("{size}"), ui::TEXT, style.text),
+        small_button("+", resize(size + 1.0), style),
+    ]
+    .spacing(10)
+    .align_y(alignment::Vertical::Center);
     column![
         ui::title("Theme", style.text),
         row(cards).spacing(12).wrap().vertical_spacing(12),
@@ -439,7 +443,13 @@ fn appearance<'a>(
             "Animations",
             "Short movements when menus open",
             style,
-            moves
+            toggle(config.animations, Change::Animations, style)
+        ),
+        setting(
+            "Open the last sessions",
+            "Terminals, with their folders and splits, when Woop starts",
+            style,
+            toggle(config.restore, Change::Restore, style)
         ),
     ]
     .spacing(18)
