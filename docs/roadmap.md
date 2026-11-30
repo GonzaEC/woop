@@ -86,7 +86,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Restoring opens every session at once on the interface thread (10 ms each measured); the shown one should open first. Remembering writes to disk on that thread (2 ms measured).
   - The folder picker looks at the current directory on the interface thread, which a dead drive holds up. A mapped network drive counts as local when sessions are restored.
   - `prompt_cells` trusts where the command started after output rewrote its row, so part of a command can look dimmed.
-  - With 32 sessions and a full redraw, a frame to pixels still costs 1 to 2 ms more than before the studio interface (measured).
+  - With 32 sessions and a full redraw, a frame to pixels still costs 0.9 to 2.4 ms more than before the studio interface (measured).
   - Reserved rows: at the bottom of the scrollback, the rows of the hidden prompt stay blank at the top instead of showing history.
   - Settings: fields do not follow a change made by hand, and the font size says nothing at its limits. Without a configuration directory, changes do nothing and say nothing. Ctrl+, inside a field may type a comma.
   - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
