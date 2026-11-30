@@ -25,6 +25,8 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - **Remembered sessions (ADR 0039):** security review of reading and writing the state file; start time with many sessions.
 
+- **Prompts (ADR 0040):** cost of reading the last command and of the prompt cells on each refresh, in release; the waiting prompt hidden with custom prompts of each shell.
+
 ## Pending manual tests
 
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.

@@ -142,6 +142,9 @@ pub struct ScreenBlock {
     pub id: u64,
     /// Screen row of the prompt, if it is in view.
     pub prompt_row: Option<usize>,
+    /// Where the command starts, after the prompt: its screen row and
+    /// column, if in view.
+    pub input: Option<(usize, usize)>,
     /// Screen rows the block covers, clipped to the view: from its prompt
     /// up to the row where the next prompt starts.
     pub rows: Range<usize>,
@@ -652,6 +655,10 @@ impl BlockList {
             visible.push(ScreenBlock {
                 id: block.id,
                 prompt_row,
+                input: block.input.and_then(|input| match locate(input) {
+                    InView::Row(row) => Some((row, input.offset % columns)),
+                    _ => None,
+                }),
                 rows: start..stop.min(view_rows),
                 state: block.state(),
                 exit_code: block.exit_code,

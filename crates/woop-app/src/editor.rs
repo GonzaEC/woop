@@ -257,7 +257,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
     let style = Style::from(palette);
     let (selection, foreground, muted) = (palette.selection, style.text, style.muted);
     let placeholder = match status {
-        GateStatus::Active | GateStatus::Confirm => "",
+        GateStatus::Active | GateStatus::Confirm => "Type a command",
         GateStatus::ShellLine => "Editing in the shell's own line until the next prompt",
         GateStatus::Running => "Running…",
     };
@@ -372,7 +372,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
     .clip(true);
     // The line around it says whether the keyboard is here.
     let line = if active {
-        crate::theme::mix(style.line, style.text, 0.3)
+        crate::theme::mix(style.line, style.text, 0.16)
     } else {
         style.line
     };

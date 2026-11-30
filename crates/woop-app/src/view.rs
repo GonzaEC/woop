@@ -48,7 +48,7 @@ impl Metrics {
             content: SAMPLE,
             bounds: Size::INFINITE,
             size: Pixels(font_size),
-            line_height: text::LineHeight::Relative(1.25),
+            line_height: text::LineHeight::Relative(1.35),
             font,
             align_x: text::Alignment::Left,
             align_y: Vertical::Top,
@@ -112,8 +112,6 @@ pub struct TerminalView<'a> {
     pub glyphs: &'a crate::glyphs::Glyphs,
     /// What is searched, to mark it.
     pub search: Option<&'a woop_term::Query>,
-    /// The command kept in view above its output.
-    pub strip: Option<&'a str>,
 }
 
 /// Rows the screen is drawn lower by (ADR 0026, 0029): its unused rows at
@@ -163,8 +161,6 @@ pub struct ViewState {
     clicks: u8,
     /// Keyboard modifiers currently held, for Alt+drag block selection.
     modifiers: keyboard::Modifiers,
-    /// The block under the pointer, and the action of it.
-    hovered: Option<(u64, Option<Icon>)>,
 }
 
 impl ViewState {
@@ -212,13 +208,6 @@ impl canvas::Program<Message> for TerminalView<'_> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
-                if self.strip.is_some() && position.y < self.strip_height() {
-                    let jump = Message::Key(keys::KeyAction::JumpBlock(-1));
-                    return Some(Action::publish(jump).and_capture());
-                }
-                if let Some((block, tool)) = self.tool_at(position, bounds.width) {
-                    return Some(Action::publish(tool_message(tool, block)).and_capture());
-                }
                 let point = self.selection_point(position);
                 // Above the first row drawn (the output sits low, ADR 0026)
                 // nothing is under the pointer: a click there only starts a
@@ -259,17 +248,6 @@ impl canvas::Program<Message> for TerminalView<'_> {
                     Action::publish(Message::SelectionExtended(point)).and_capture()
                 })
             }
-            // The block under the pointer shows its actions.
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let position = cursor.position_in(bounds);
-                let place = position.and_then(|at| self.tools(at, bounds.width));
-                let tool = position.and_then(|at| self.tool_at(at, bounds.width));
-                let hovered = place.map(|(block, _)| (block, tool.map(|(_, tool)| tool)));
-                (state.hovered != hovered).then(|| {
-                    state.hovered = hovered;
-                    Action::request_redraw()
-                })
-            }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.selecting => {
                 state.selecting = false;
                 state.drag_point = None;
@@ -300,12 +278,7 @@ impl canvas::Program<Message> for TerminalView<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        let tool = cursor
-            .position_in(bounds)
-            .and_then(|at| self.tool_at(at, bounds.width));
-        if tool.is_some() && !state.selecting {
-            mouse::Interaction::Pointer
-        } else if state.selecting || cursor.is_over(bounds) {
+        if state.selecting || cursor.is_over(bounds) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::default()
@@ -314,33 +287,24 @@ impl canvas::Program<Message> for TerminalView<'_> {
 
     fn draw(
         &self,
-        state: &ViewState,
+        _state: &ViewState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        cursor: mouse::Cursor,
+        _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let geometry = self.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, frame.size(), self.palette.background);
             self.draw_failures(frame);
-            for row in 0..self.screen.rows {
+            let hidden = hidden_prompt(self.screen, self.keys.editor_active);
+            for row in 0..hidden.unwrap_or(self.screen.rows) {
                 self.draw_row(frame, row);
             }
             self.draw_blocks(frame);
             self.draw_matches(frame);
             self.draw_cursor(frame);
-            self.draw_strip(frame);
         });
-        let mut layers = vec![geometry];
-        // Over the cached drawing, only while the pointer is on a block.
-        if state.hovered.is_some()
-            && let Some(position) = cursor.position_in(bounds)
-        {
-            let mut frame = Frame::new(renderer, bounds.size());
-            self.draw_tools(&mut frame, position);
-            layers.push(frame.into_geometry());
-        }
-        layers
+        vec![geometry]
     }
 }
 
@@ -403,6 +367,30 @@ impl TerminalView<'_> {
         Look { fg, bg, font }
     }
 
+    /// How many cells of `row` belong to a prompt, which stands back so that
+    /// the command after it stands out (ADR 0040).
+    fn prompt_cells(&self, row: usize) -> usize {
+        let prompt = self.screen.blocks.iter().find_map(|block| {
+            let (start, input) = (block.prompt_row?, block.input?);
+            (block.state != BlockState::Prompt && start <= row && row <= input.0).then_some(input)
+        });
+        match prompt {
+            Some((last, col)) if row == last => col,
+            Some(_) => self.screen.cols,
+            None => 0,
+        }
+    }
+
+    /// The look of the cell at `col`, of a row whose first `prompt` cells
+    /// are a prompt.
+    fn look_at(&self, cell: &Cell, col: usize, prompt: usize) -> Look {
+        let mut look = self.look(cell);
+        if col < prompt {
+            look.fg = theme::mix(look.fg, look.bg, 0.55);
+        }
+        look
+    }
+
     fn draw_row(&self, frame: &mut Frame, row: usize) {
         let cells = self.screen.row(row);
         let metrics = self.metrics;
@@ -436,11 +424,12 @@ impl TerminalView<'_> {
         let mut run = String::new();
         let mut run_start = 0;
         let mut run_look: Option<Look> = None;
+        let prompt = self.prompt_cells(row);
         for (col, cell) in cells.iter().enumerate() {
             if cell.spacer {
                 continue;
             }
-            let look = self.look(cell);
+            let look = self.look_at(cell, col, prompt);
             if !cell.ch.is_ascii() {
                 self.flush_text(frame, row, run_start, &mut run, run_look);
                 self.draw_glyph(frame, row, col, cell, look);
@@ -572,16 +561,27 @@ impl TerminalView<'_> {
     /// failed one, and writes its result and duration at the end of the
     /// prompt's row when it has room (ADR 0035).
     fn draw_blocks(&self, frame: &mut Frame) {
+        let hidden = hidden_prompt(self.screen, self.keys.editor_active);
         let metrics = self.metrics;
         let style = crate::ui::Style::from(self.palette);
         for block in &self.screen.blocks {
             let Some(row) = block.prompt_row else {
                 continue;
             };
+            if hidden == Some(row) {
+                continue;
+            }
             let top = self.origin(block.rows.start, 0).y;
             if row > 0 {
+                let above = self.screen.row(row - 1);
+                let blank = above.iter().all(|cell| cell.ch == ' ');
+                let gap = if blank {
+                    metrics.cell_height / 2.0
+                } else {
+                    0.0
+                };
                 frame.fill_rectangle(
-                    Point::new(PADDING, top),
+                    Point::new(PADDING, (top - gap).round()),
                     Size::new(frame.width() - 2.0 * PADDING, 1.0),
                     style.line,
                 );
@@ -643,38 +643,6 @@ impl TerminalView<'_> {
         }
     }
 
-    /// Height of the strip that keeps a command in view.
-    fn strip_height(&self) -> f32 {
-        self.metrics.cell_height + 12.0
-    }
-
-    /// Keeps the command of a block whose prompt is above the view on a
-    /// strip over its first rows (ADR 0037).
-    fn draw_strip(&self, frame: &mut Frame) {
-        let Some(command) = self.strip else {
-            return;
-        };
-        let style = crate::ui::Style::from(self.palette);
-        let height = self.strip_height();
-        let width = frame.width();
-        frame.fill_rectangle(Point::ORIGIN, Size::new(width, height), style.card);
-        frame.fill_rectangle(Point::new(0.0, height), Size::new(width, 1.0), style.line);
-        frame.fill_text(canvas::Text {
-            content: command.chars().take(self.screen.cols).collect(),
-            position: Point::new(PADDING, 6.0),
-            color: style.text,
-            size: Pixels(self.metrics.font_size),
-            line_height: text::LineHeight::Absolute(Pixels(self.metrics.cell_height)),
-            font: Font {
-                weight: iced::font::Weight::Bold,
-                ..self.metrics.font
-            },
-            align_y: Vertical::Top,
-            shaping: text::Shaping::Basic,
-            ..canvas::Text::default()
-        });
-    }
-
     /// Washes the prompt row of failed blocks, under the text.
     fn draw_failures(&self, frame: &mut Frame) {
         let tint = theme::mix(self.palette.background, self.palette.failure, 0.1);
@@ -682,11 +650,13 @@ impl TerminalView<'_> {
             if let Some(row) = block.prompt_row
                 && block.exit_code.is_some_and(|code| code != 0)
             {
-                frame.fill_rectangle(
-                    Point::new(0.0, self.origin(row, 0).y),
-                    Size::new(frame.width(), self.metrics.cell_height),
-                    tint,
+                let place = Point::new(PADDING - 8.0, self.origin(row, 0).y - 2.0);
+                let size = Size::new(
+                    frame.width() - 2.0 * (PADDING - 8.0),
+                    self.metrics.cell_height + 4.0,
                 );
+                let wash = canvas::Path::rounded_rectangle(place, size, 6.0.into());
+                frame.fill(&wash, tint);
             }
         }
     }
@@ -816,6 +786,115 @@ impl TerminalView<'_> {
     }
 }
 
+/// The actions of the block under the pointer, over the grid on a layer of
+/// their own: within one layer, text is drawn over every shape.
+pub struct BlockTools<'a>(pub TerminalView<'a>);
+
+impl canvas::Program<Message> for BlockTools<'_> {
+    /// The block under the pointer, and the action of it.
+    type State = Option<(u64, Option<Icon>)>;
+
+    fn update(
+        &self,
+        hovered: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        let position = cursor.position_in(bounds);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let (block, tool) = self.0.tool_at(position?, bounds.width)?;
+                Some(Action::publish(tool_message(tool, block)).and_capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let place = position.and_then(|at| self.0.tools(at, bounds.width));
+                let tool = position.and_then(|at| self.0.tool_at(at, bounds.width));
+                let now = place.map(|(block, _)| (block, tool.map(|(_, tool)| tool)));
+                (*hovered != now).then(|| {
+                    *hovered = now;
+                    Action::request_redraw()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _hovered: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        let tool = cursor
+            .position_in(bounds)
+            .and_then(|at| self.0.tool_at(at, bounds.width));
+        match tool {
+            Some(_) => mouse::Interaction::Pointer,
+            None => mouse::Interaction::default(),
+        }
+    }
+
+    fn draw(
+        &self,
+        hovered: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let Some(position) = cursor.position_in(bounds).filter(|_| hovered.is_some()) else {
+            return Vec::new();
+        };
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.0.draw_tools(&mut frame, position);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The command of the block whose prompt is above the view, kept over its
+/// first rows (ADR 0037). Clicking it goes to the prompt.
+pub fn strip<'a>(command: &str, palette: &Palette, metrics: Metrics) -> iced::Element<'a, Message> {
+    let style = crate::ui::Style::from(palette);
+    let command = iced::widget::text(command.to_owned())
+        .font(Font {
+            weight: iced::font::Weight::Bold,
+            ..metrics.font
+        })
+        .size(metrics.font_size)
+        .color(style.text)
+        .wrapping(text::Wrapping::None);
+    let jump = Message::Key(keys::KeyAction::JumpBlock(-1));
+    let line = iced::widget::container(command)
+        .width(iced::Length::Fill)
+        .padding([7.0, PADDING])
+        .clip(true)
+        .style(crate::ui::surface(style.card, style.line, 8.0));
+    iced::widget::mouse_area(line)
+        .interaction(mouse::Interaction::Pointer)
+        .on_press(jump)
+        .into()
+}
+
+/// Rows in use above `row`, without the blank ones that end them.
+pub fn used_rows_above(screen: &Screen, row: usize) -> usize {
+    (0..row.min(screen.rows))
+        .rev()
+        .find(|&row| screen.row(row).iter().any(|cell| cell.ch != ' '))
+        .map_or(0, |row| row + 1)
+}
+
+/// The row of the prompt that waits for the command written in the editor,
+/// which shows where it will run and stands for it (ADR 0040).
+pub fn hidden_prompt(screen: &Screen, editor_active: bool) -> Option<usize> {
+    let waiting = screen.awaiting_command.filter(|_| editor_active)?;
+    screen
+        .blocks
+        .iter()
+        .find(|block| block.id == waiting)
+        .and_then(|block| block.prompt_row)
+}
+
 /// Up to three rectangles in fractions of a cell, `[x0, y0, x1, y1]`.
 type BlockRects = [Option<[f32; 4]>; 3];
 
@@ -880,10 +959,10 @@ fn block_rects(ch: char) -> Option<(BlockRects, f32)> {
 fn block_label(block: &ScreenBlock) -> String {
     let duration = block.duration.map(format_duration);
     match (block.state, block.exit_code, duration) {
-        (BlockState::Running, ..) => " \u{25cf} running ".to_owned(),
-        (_, Some(code), Some(time)) if code != 0 => format!(" \u{2717} exit {code} · {time} "),
-        (_, Some(code), None) if code != 0 => format!(" \u{2717} exit {code} "),
-        (_, Some(_), Some(time)) => format!(" \u{2713} {time} "),
+        (BlockState::Running, ..) => "Running".to_owned(),
+        (_, Some(code), Some(time)) if code != 0 => format!("Exit code {code} · {time}"),
+        (_, Some(code), None) if code != 0 => format!("Exit code {code}"),
+        (_, Some(_), Some(time)) => time,
         (_, None, Some(time)) => time,
         _ => String::new(),
     }
@@ -961,6 +1040,7 @@ mod tests {
         let block = |state, exit_code, duration| ScreenBlock {
             id: 1,
             prompt_row: Some(0),
+            input: None,
             rows: 0..1,
             state,
             exit_code,
@@ -970,19 +1050,19 @@ mod tests {
         let second = Some(Duration::from_secs(1));
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(0), second)),
-            " \u{2713} 1.0 s "
+            "1.0 s"
         );
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(2), second)),
-            " \u{2717} exit 2 · 1.0 s "
+            "Exit code 2 · 1.0 s"
         );
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(2), None)),
-            " \u{2717} exit 2 "
+            "Exit code 2"
         );
         assert_eq!(
             block_label(&block(BlockState::Running, None, None)),
-            " \u{25cf} running "
+            "Running"
         );
         // Without an exit status, only the time, and nothing without either.
         assert_eq!(
@@ -1038,7 +1118,6 @@ mod tests {
             shift: 0,
             glyphs: &crate::glyphs::Glyphs::default(),
             search: None,
-            strip: None,
         };
 
         let inside = view.selection_point(Point::new(
@@ -1146,7 +1225,6 @@ mod tests {
             shift: 10,
             glyphs: &crate::glyphs::Glyphs::default(),
             search: None,
-            strip: None,
         };
         // Drawn 10 rows lower, rows 14 to 23 are out of view: a drag past
         // the bottom stops at row 13.

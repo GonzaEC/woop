@@ -27,7 +27,7 @@ use crate::keys::{self, EditorKey, KeyAction};
 use crate::lookup;
 use crate::specs::{self, Specs};
 use crate::theme::Palette;
-use crate::view::{Metrics, TerminalView};
+use crate::view::{BlockTools, Metrics, TerminalView};
 
 /// After this long, a listing opens the completion list instead of
 /// inserting its only match (ADR 0023).
@@ -187,6 +187,8 @@ pub struct Pane {
     strip: Option<(u64, String)>,
     /// The git branch of the directory, at the last prompt.
     branch: Option<String>,
+    /// The last block that was submitted, and its command.
+    last_command: Option<(u64, String)>,
     /// What the program is doing, for agent sessions only (ADR 0033).
     activity: Option<Activity>,
 }
@@ -267,6 +269,7 @@ impl Pane {
             suggested_for: None,
             strip: None,
             branch: None,
+            last_command: None,
             activity: None,
             specs,
         }
@@ -345,6 +348,12 @@ impl Pane {
     /// What the sessions sidebar shows for this pane (ADR 0030): whether a
     /// command runs, or how the last one ended. Read from the terminal's
     /// blocks, without any file system access.
+    /// The last command submitted, as it was displayed.
+    pub fn last_command(&self) -> Option<&str> {
+        let (_, command) = self.last_command.as_ref()?;
+        Some(command.as_str()).filter(|command| !command.is_empty())
+    }
+
     pub fn status(&self) -> crate::sidebar::Status {
         let terminal = self.session.terminal();
         if self.integration && terminal.command_running() {
@@ -355,7 +364,7 @@ impl Pane {
             .iter()
             .rfind(|block| block.state() == woop_term::BlockState::Finished);
         match last.and_then(woop_term::Block::exit_code) {
-            Some(code) if code != 0 => crate::sidebar::Status::Failed(code),
+            Some(code) if code != 0 => crate::sidebar::Status::Failed,
             _ => crate::sidebar::Status::Idle,
         }
     }
@@ -472,6 +481,7 @@ impl Pane {
         was_active: bool,
         clicked: bool,
     ) -> Task<Message> {
+        self.read_last_command();
         // Read from the terminal, not the snapshot, which a hidden pane does
         // not take.
         let terminal = self.session.terminal();
@@ -668,19 +678,19 @@ impl Pane {
             Some(list) if focused => editor::card_rows(list, self.metrics),
             _ => 0,
         };
-        let shift = crate::view::grid_shift(
-            self.screen.rows,
-            self.used_rows,
-            self.panel_visible(),
-            card_rows,
-        );
+        let used = match crate::view::hidden_prompt(&self.screen, keys.editor_active) {
+            Some(row) => crate::view::used_rows_above(&self.screen, row),
+            None => self.used_rows,
+        };
+        let shift =
+            crate::view::grid_shift(self.screen.rows, used, self.panel_visible(), card_rows);
         // The cached drawing depends on the shift and on the focus (the
         // waiting prompt's bar colour); draw again when either changes.
         if self.drawn.get() != Some((shift, focused)) {
             self.cache.clear();
             self.drawn.set(Some((shift, focused)));
         }
-        let grid = canvas(TerminalView {
+        let grid = || TerminalView {
             screen: &self.screen,
             palette,
             metrics: self.metrics,
@@ -690,15 +700,18 @@ impl Pane {
             shift,
             glyphs: &self.glyphs,
             search: self.search.as_ref(),
-            // Not while the output sits low, with room above it.
-            strip: self
-                .strip
-                .as_ref()
-                .filter(|(_, command)| shift == 0 && !command.is_empty())
-                .map(|(_, command)| command.as_str()),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
+        };
+        let tools = canvas(BlockTools(grid()))
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let grid = canvas(grid()).width(Length::Fill).height(Length::Fill);
+        // Over the first rows, or the room left above them.
+        let strip = self
+            .strip
+            .as_ref()
+            .filter(|(_, command)| !command.is_empty())
+            .map(|(_, command)| crate::view::strip(command, palette, self.metrics));
+        let grid = stack![grid, tools].push(strip);
 
         if !self.panel_visible() {
             return grid.into();
@@ -1430,6 +1443,30 @@ impl Pane {
         }
         // All of it or nothing: what is taken is what was shown.
         (rest.chars().count() <= room).then(|| (used, rest.to_owned()))
+    }
+
+    /// Reads the command of the last block submitted, once for each.
+    fn read_last_command(&mut self) {
+        let terminal = self.session.terminal();
+        let submitted = |block: &&woop_term::Block| block.state() != woop_term::BlockState::Prompt;
+        let Some(id) = terminal
+            .blocks()
+            .iter()
+            .rfind(submitted)
+            .map(woop_term::Block::id)
+        else {
+            return;
+        };
+        if self
+            .last_command
+            .as_ref()
+            .is_some_and(|(known, _)| *known == id)
+        {
+            return;
+        }
+        let command = terminal.block_command(id);
+        let first = command.as_deref().and_then(|text| text.lines().next());
+        self.last_command = Some((id, first.unwrap_or_default().to_owned()));
     }
 
     /// Looks for `text` in what the pane shows and kept, going to the

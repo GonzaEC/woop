@@ -193,12 +193,17 @@ pub struct Dots<M> {
 
 /// The three dots of row `index`, which send `message` with their place.
 pub fn dots<'a, M: 'a>(
+    faint: bool,
     style: Style,
     index: usize,
     message: fn(usize, Point) -> M,
 ) -> Element<'a, M> {
     canvas::Canvas::new(Dots {
-        color: style.muted,
+        color: if faint {
+            theme::mix(style.chrome, style.muted, 0.45)
+        } else {
+            style.muted
+        },
         lit: style.text,
         message,
         index,

@@ -1630,6 +1630,9 @@ impl Woop {
                 sidebar::Entry {
                     index,
                     name,
+                    command: pane
+                        .and_then(Pane::last_command)
+                        .map(|command| glyphs::drawable_text(command, font)),
                     project: project.map(|project| glyphs::drawable_name(project, font)),
                     status: pane.map_or(sidebar::Status::Idle, Pane::status),
                     active: index == self.active,

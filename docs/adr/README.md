@@ -58,3 +58,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0037](0037-search-and-sticky-commands.md) | Search the output and keep commands in view | Accepted |
 | [0038](0038-colours-and-suggestions-in-the-editor.md) | Colour the command and suggest the rest of it | Accepted |
 | [0039](0039-remember-sessions.md) | Remember the sessions | Accepted |
+| [0040](0040-prompts-stand-back.md) | Let prompts stand back | Accepted |

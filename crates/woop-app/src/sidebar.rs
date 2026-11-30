@@ -63,8 +63,8 @@ pub enum Status {
     Idle,
     /// A command is running.
     Running,
-    /// The last command failed with this exit code.
-    Failed(i32),
+    /// The last command failed.
+    Failed,
 }
 
 /// One session in the sidebar.
@@ -74,6 +74,8 @@ pub struct Entry {
     pub index: usize,
     /// Its name.
     pub name: String,
+    /// The last command submitted in it, as it may be drawn.
+    pub command: Option<String>,
     /// The project it belongs to: the directory it is in.
     pub project: Option<String>,
     /// What it is doing.
@@ -231,9 +233,17 @@ fn detail(entry: &Entry, style: Style) -> Option<(String, Color)> {
             };
             Some((format!("{state} · {}", card.time()), style.muted))
         }
-        (None, Status::Idle) => None,
-        (None, Status::Running) => Some(("Running".to_owned(), style.muted)),
-        (None, Status::Failed(code)) => Some((format!("Exit code {code}"), style.failure)),
+        (None, status) => {
+            let command = entry.command.clone();
+            match status {
+                // Not of the session the user is looking at.
+                Status::Failed if !entry.active => {
+                    Some((command.unwrap_or("Failed".to_owned()), style.failure))
+                }
+                Status::Running => Some((command.unwrap_or("Running".to_owned()), style.accent)),
+                _ => command.map(|command| (command, style.muted)),
+            }
+        }
     }
 }
 
@@ -281,13 +291,18 @@ pub fn view<'a>(
                 .padding([6.0, 9.0])
                 .style(ui::row_style(style, entry.active));
         // The dots lie over the row's end and open its menu.
-        let dots = container(ui::dots(style, entry.index, Message::SessionMenu))
-            .align_right(Length::Fill)
-            .padding(Padding {
-                top: 4.0,
-                right: 4.0,
-                ..Padding::ZERO
-            });
+        let dots = container(ui::dots(
+            !entry.active,
+            style,
+            entry.index,
+            Message::SessionMenu,
+        ))
+        .align_right(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 4.0,
+            ..Padding::ZERO
+        });
         iced::widget::stack![item, dots].into()
     };
     let mut list = column![].spacing(1);
@@ -388,6 +403,7 @@ mod tests {
         let entry = |index, project: &str| Entry {
             index,
             name: String::new(),
+            command: None,
             project: Some(project.to_owned()),
             status: Status::Idle,
             active: false,
@@ -416,6 +432,7 @@ mod tests {
         let entry = |index, project: Option<&str>| Entry {
             index,
             name: String::new(),
+            command: None,
             project: project.map(str::to_owned),
             status: Status::Idle,
             active: false,
