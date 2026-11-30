@@ -17,14 +17,8 @@ use crate::pane::Message;
 use crate::theme::{self, Palette};
 
 /// Space between the window edge and the grid, in logical pixels.
-const PADDING: f32 = 6.0;
+const PADDING: f32 = 14.0;
 
-/// Distance of the block bars from the left edge, in logical pixels; the
-/// command editor's panel draws its bar at the same place.
-pub const BAR_LEFT: f32 = 1.0;
-
-/// Width of the block bars.
-pub const BAR_WIDTH: f32 = 3.0;
 /// Lines scrolled per mouse wheel notch.
 const LINES_PER_NOTCH: f32 = 3.0;
 /// Maximum time between clicks for them to count as a double or triple click.
@@ -298,6 +292,7 @@ impl canvas::Program<Message> for TerminalView<'_> {
     ) -> Vec<Geometry> {
         let geometry = self.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, frame.size(), self.palette.background);
+            self.draw_failures(frame);
             for row in 0..self.screen.rows {
                 self.draw_row(frame, row);
             }
@@ -532,83 +527,70 @@ impl TerminalView<'_> {
             .find(|block| block.rows.contains(&row))
     }
 
-    /// Draws each block's bar in the left margin, a separator above its
-    /// prompt and, when the prompt row has room, its result and duration.
+    /// Draws a hairline above each block's prompt, washes the prompt of a
+    /// failed one, and writes its result and duration at the end of the
+    /// prompt's row when it has room (ADR 0035).
     fn draw_blocks(&self, frame: &mut Frame) {
         let metrics = self.metrics;
-        let width = self.screen.cols as f32 * metrics.cell_width;
+        let style = crate::ui::Style::from(self.palette);
         for block in &self.screen.blocks {
-            // The prompt the editor types into has the editor's colour, and
-            // its bar runs down to the editor's panel below the grid (ADR
-            // 0026).
-            let waiting = block.state == BlockState::Prompt;
-            let color = match (block.state, block.exit_code) {
-                (BlockState::Prompt, _) if !self.keys.editor_active => continue,
-                (BlockState::Prompt, _) if self.takes_keys => self.palette.cursor,
-                (BlockState::Prompt, _) => {
-                    theme::dim(self.palette.foreground, self.palette.background)
-                }
-                (BlockState::Running, _) => self.palette.cursor,
-                (BlockState::Finished, Some(0)) => self.palette.success,
-                (BlockState::Finished, Some(_)) => self.palette.failure,
-                (BlockState::Finished, None) => self.palette.separator,
-            };
-            let top = self.origin(block.rows.start, 0).y;
-            let height = if waiting {
-                frame.height() - top
-            } else {
-                block.rows.len() as f32 * metrics.cell_height
-            };
-            frame.fill_rectangle(
-                Point::new(BAR_LEFT, top),
-                Size::new(BAR_WIDTH, height),
-                color,
-            );
-
             let Some(row) = block.prompt_row else {
                 continue;
             };
+            let top = self.origin(block.rows.start, 0).y;
             if row > 0 {
                 frame.fill_rectangle(
                     Point::new(PADDING, top),
-                    Size::new(width, 1.0),
-                    self.palette.separator,
+                    Size::new(frame.width() - 2.0 * PADDING, 1.0),
+                    style.line,
                 );
             }
+            let failed = block.exit_code.is_some_and(|code| code != 0);
+            let color = match block.state {
+                _ if failed => style.failure,
+                BlockState::Running => style.accent,
+                _ => style.muted,
+            };
             let label = block_label(block);
             if label.is_empty() {
                 continue;
             }
-            let cols = label.chars().count();
-            let cells = self.screen.row(row);
             // Only where the prompt row is blank, so text is never hidden.
-            if cols + 1 < cells.len()
-                && cells[cells.len() - cols - 1..]
+            let cols = label.chars().count() + 2;
+            let cells = self.screen.row(row);
+            if cols < cells.len()
+                && cells[cells.len() - cols..]
                     .iter()
                     .all(|cell| cell.ch == ' ')
             {
-                // A chip tinted with the block's colour (ADR 0027).
-                let start = cells.len() - cols;
-                let tint = theme::tint(color, self.palette.background);
-                frame.fill_rectangle(
-                    self.origin(row, start),
-                    Size::new(cols as f32 * metrics.cell_width, metrics.cell_height),
-                    tint,
-                );
-                // Shaped with fallback fonts: the grid's font may lack ✓ ✗ ●,
-                // which basic shaping would draw as boxes. A few characters
-                // per block, so the cost does not matter.
+                let place = Point::new(frame.width() - PADDING, self.origin(row, 0).y);
                 frame.fill_text(canvas::Text {
                     content: label,
-                    position: self.origin(row, start),
+                    position: Point::new(place.x, place.y + metrics.cell_height / 2.0),
                     color,
-                    size: Pixels(metrics.font_size),
-                    line_height: text::LineHeight::Absolute(Pixels(metrics.cell_height)),
-                    font: metrics.font,
-                    align_y: Vertical::Top,
-                    shaping: text::Shaping::Advanced,
+                    size: Pixels(crate::ui::SMALL),
+                    font: crate::ui::font(),
+                    align_x: text::Alignment::Right,
+                    align_y: Vertical::Center,
+                    shaping: text::Shaping::Basic,
                     ..canvas::Text::default()
                 });
+            }
+        }
+    }
+
+    /// Washes the prompt row of failed blocks, under the text.
+    fn draw_failures(&self, frame: &mut Frame) {
+        let tint = theme::mix(self.palette.background, self.palette.failure, 0.1);
+        for block in &self.screen.blocks {
+            if let Some(row) = block.prompt_row
+                && block.exit_code.is_some_and(|code| code != 0)
+            {
+                frame.fill_rectangle(
+                    Point::new(0.0, self.origin(row, 0).y),
+                    Size::new(frame.width(), self.metrics.cell_height),
+                    tint,
+                );
             }
         }
     }
@@ -730,13 +712,12 @@ fn block_rects(ch: char) -> Option<(BlockRects, f32)> {
 /// command failed, and how long it ran.
 fn block_label(block: &ScreenBlock) -> String {
     let duration = block.duration.map(format_duration);
-    // Spaces on both sides pad the chip drawn behind the text (ADR 0027).
     match (block.state, block.exit_code, duration) {
         (BlockState::Running, ..) => " \u{25cf} running ".to_owned(),
         (_, Some(code), Some(time)) if code != 0 => format!(" \u{2717} exit {code} · {time} "),
         (_, Some(code), None) if code != 0 => format!(" \u{2717} exit {code} "),
         (_, Some(_), Some(time)) => format!(" \u{2713} {time} "),
-        (_, None, Some(time)) => format!(" {time} "),
+        (_, None, Some(time)) => time,
         _ => String::new(),
     }
 }
@@ -839,7 +820,7 @@ mod tests {
         // Without an exit status, only the time, and nothing without either.
         assert_eq!(
             block_label(&block(BlockState::Finished, None, second)),
-            " 1.0 s "
+            "1.0 s"
         );
         assert_eq!(block_label(&block(BlockState::Finished, Some(0), None)), "");
     }

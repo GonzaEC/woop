@@ -53,6 +53,7 @@ const NAME: f64 = 1.0;
 /// Set in the keys of cells with combining marks, and of names.
 const MARKED: u64 = 1 << 63;
 const NAMED: u64 = 1 << 62;
+const LETTER: u64 = 1 << 61;
 
 /// Hashes with a secret of this process, so output cannot make keys meet.
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
@@ -320,7 +321,8 @@ fn drawable_with(
             if ch.is_ascii() {
                 return ch;
             }
-            let key = u64::from(u32::from(ch));
+            // Drawn with another font than the grid, so known apart.
+            let key = u64::from(u32::from(ch)) | LETTER;
             match budget.cost(key, || try_it(ch.encode_utf8(&mut [0; 4]))) {
                 Some(Some(cost)) if cost <= NAME_CHARACTER => ch,
                 _ => '?',

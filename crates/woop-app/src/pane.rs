@@ -611,6 +611,9 @@ impl Pane {
             palette,
             metrics: self.metrics,
             completing: self.completion.is_some(),
+            directory: self
+                .directory_name()
+                .map(|name| crate::glyphs::drawable_name(name, crate::ui::font())),
         });
         match &self.completion {
             // Drawn over the bottom of the grid, so the grid keeps its size.
@@ -623,7 +626,7 @@ impl Pane {
                     .padding(iced::Padding {
                         // Where the editor's text starts: the bar, the marker
                         // and the editor's padding, less the card's own edge.
-                        left: 4.0 + self.metrics.cell_width,
+                        left: 12.0,
                         right: 8.0 * self.metrics.cell_width,
                         bottom: 4.0,
                         top: 0.0,

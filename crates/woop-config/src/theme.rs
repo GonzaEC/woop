@@ -49,33 +49,33 @@ pub struct Colors {
 pub const THEMES: [&str; 2] = ["dark", "light"];
 
 impl Colors {
-    /// The default dark theme: deep ink with a teal accent (ADR 0028).
+    /// The default dark theme: a neutral graphite (ADR 0035).
     pub const fn dark() -> Self {
         Self {
-            foreground: Rgb::hex(0xd8dee9),
-            background: Rgb::hex(0x0e1116),
-            cursor: Rgb::hex(0x3ddbd9),
-            selection: Rgb::hex(0x1d3b4a),
-            separator: Rgb::hex(0x232a33),
-            success: Rgb::hex(0x57d38c),
-            failure: Rgb::hex(0xff6b7a),
+            foreground: Rgb::hex(0xd9dadd),
+            background: Rgb::hex(0x1d1f22),
+            cursor: Rgb::hex(0x7fa7e0),
+            selection: Rgb::hex(0x34415a),
+            separator: Rgb::hex(0x2f3236),
+            success: Rgb::hex(0x62b58a),
+            failure: Rgb::hex(0xe0736b),
             ansi: [
-                Rgb::hex(0x161b22),
-                Rgb::hex(0xff6b7a),
-                Rgb::hex(0x57d38c),
-                Rgb::hex(0xf2cc60),
-                Rgb::hex(0x58a6ff),
-                Rgb::hex(0xd2a8ff),
-                Rgb::hex(0x3ddbd9),
-                Rgb::hex(0xc9d1d9),
-                Rgb::hex(0x6e7681),
-                Rgb::hex(0xff8f9b),
-                Rgb::hex(0x7ee2a8),
-                Rgb::hex(0xf7da84),
-                Rgb::hex(0x82bcff),
-                Rgb::hex(0xe2c5ff),
-                Rgb::hex(0x74e8e6),
-                Rgb::hex(0xf0f3f6),
+                Rgb::hex(0x2b2d31),
+                Rgb::hex(0xe0736b),
+                Rgb::hex(0x62b58a),
+                Rgb::hex(0xe5a35b),
+                Rgb::hex(0x7fa7e0),
+                Rgb::hex(0xb79ad6),
+                Rgb::hex(0x6fb8b8),
+                Rgb::hex(0xc8cacf),
+                Rgb::hex(0x85888f),
+                Rgb::hex(0xec9089),
+                Rgb::hex(0x84cba5),
+                Rgb::hex(0xefbd85),
+                Rgb::hex(0xa1bfec),
+                Rgb::hex(0xcdb7e4),
+                Rgb::hex(0x8fd0d0),
+                Rgb::hex(0xf2f3f5),
             ],
         }
     }

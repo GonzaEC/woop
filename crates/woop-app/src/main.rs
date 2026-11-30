@@ -16,6 +16,8 @@ mod shell_history;
 mod sidebar;
 mod specs;
 mod theme;
+mod titlebar;
+mod ui;
 mod view;
 
 #[cfg(test)]
@@ -50,8 +52,14 @@ fn main() -> iced::Result {
     iced::application(Woop::new, Woop::update, Woop::view)
         .title(Woop::title)
         .subscription(Woop::subscription)
-        .window_size((960.0, 600.0))
-        .centered()
+        .window(iced::window::Settings {
+            size: iced::Size::new(1100.0, 700.0),
+            min_size: Some(iced::Size::new(480.0, 320.0)),
+            position: iced::window::Position::Centered,
+            decorations: !titlebar::OWN_FRAME,
+            ..iced::window::Settings::default()
+        })
+        .default_font(ui::font())
         .run()
 }
 
@@ -90,6 +98,20 @@ pub enum Message {
     ToggleAgentMenu,
     /// Time passed while symbols wait to be shaped (ADR 0034).
     GlyphTick,
+    /// The title bar's search was clicked: open the command palette.
+    OpenPalette,
+    /// The title bar's sidebar button was clicked.
+    SidebarClicked,
+    /// The title bar was pressed: the window follows the mouse.
+    WindowDrag,
+    /// An edge of the window was pressed: it follows the mouse.
+    WindowResize(iced::window::Direction),
+    /// The window's minimize button was clicked.
+    WindowMinimize,
+    /// The window's maximize button, or the title bar, was clicked.
+    WindowMaximize,
+    /// The window's close button was clicked.
+    WindowClose,
     /// The window got or lost the focus.
     WindowFocused(bool),
     /// A session of the sidebar was clicked with the right button: rename it.
@@ -569,6 +591,32 @@ impl Woop {
             Message::NewAgent(search, _) if search != self.agent_searches => {}
             Message::NewAgent(_, index) => return self.new_agent(index),
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
+            Message::OpenPalette => {
+                if !self.takes_keys() {
+                    return self.workspace(WorkspaceAction::CommandPalette);
+                }
+            }
+            Message::SidebarClicked => {
+                self.sidebar_open = !self.sidebar_open;
+                return self.focus_current();
+            }
+            Message::WindowDrag => {
+                return iced::window::latest().and_then(iced::window::drag);
+            }
+            Message::WindowResize(direction) => {
+                return iced::window::latest()
+                    .and_then(move |window| iced::window::drag_resize(window, direction));
+            }
+            Message::WindowMinimize => {
+                return iced::window::latest()
+                    .and_then(|window| iced::window::minimize(window, true));
+            }
+            Message::WindowMaximize => {
+                return iced::window::latest().and_then(iced::window::toggle_maximize);
+            }
+            Message::WindowClose => {
+                return iced::window::latest().and_then(iced::window::close);
+            }
             Message::WindowFocused(focused) => self.window_focused = focused,
             Message::RenameTab(index) => self.rename(index),
             Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
@@ -655,46 +703,38 @@ impl Woop {
                 .map(|error| format!("Some command specifications were not used: {error}")),
             self.agent_error.clone(),
         ];
-        // Each notice is a slim banner on a raised surface, marked by a bar
-        // in the warning colour (ADR 0027).
-        let (warning, surface) = (
-            palette.warning,
-            theme::raised(palette.background, palette.foreground),
-        );
+        let style = ui::Style::from(palette);
         for notice in notices.into_iter().flatten() {
-            let bar = container(iced::widget::Space::new())
-                .width(view::BAR_WIDTH)
-                // One line of text and its padding; a filling height would
-                // let the banner take the whole window.
-                .height(Length::Fixed(self.metrics.cell_height + 8.0))
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(warning)),
-                    ..container::Style::default()
-                });
-            let message = container(
-                text(notice.replace('\n', "  "))
-                    .font(self.metrics.font)
-                    .size(self.metrics.font_size)
-                    .color(warning)
-                    // One line, as tall as its bar; a long message is cut at
-                    // the window's edge rather than wrapped under the bar.
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding([4.0, 10.0])
-            .clip(true);
-            layout = layout.push(container(row![bar, message]).width(Length::Fill).style(
-                move |_theme| container::Style {
-                    background: Some(Background::Color(surface)),
-                    ..container::Style::default()
-                },
-            ));
+            // One line; a long message is cut at the panel's edge.
+            let message = ui::label(notice.replace('\n', "  "), ui::TEXT, style.warning);
+            let banner = container(message)
+                .width(Length::Fill)
+                .padding([8.0, 12.0])
+                .clip(true)
+                .style(ui::surface(
+                    theme::tint(style.warning, style.panel),
+                    style.line,
+                    ui::RADIUS,
+                ));
+            layout = layout.push(container(banner).padding(4));
         }
-        let background = palette.background;
         // Keyed by the tab, so switching tabs gives each its own widget
         // state (grid sizes, editor focus) instead of reusing another's.
         let grid = keyed_column([(tab.id, Element::from(grid))]).height(Length::Fill);
+        // The terminal is a panel set into the window (ADR 0035). Its edge
+        // keeps the grid off the rounded corners.
+        let panel = container(layout.push(grid))
+            .padding(4)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ui::surface(style.panel, style.line, ui::PANEL_RADIUS));
+        let panel = container(panel).padding(iced::Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: if self.sidebar_open { 0.0 } else { 8.0 },
+        });
         // The sessions sidebar sits on the left, unless hidden (ADR 0030).
-        let content = layout.push(grid);
         let body: Element<'_, Message> = if self.sidebar_open {
             row![
                 sidebar::view(
@@ -703,19 +743,21 @@ impl Woop {
                     self.agent_searches,
                     self.agent_menu_open,
                     self.sidebar_width,
-                    palette,
-                    self.metrics,
+                    style,
                 ),
-                content
+                panel
             ]
             .into()
         } else {
-            content.into()
+            panel.into()
         };
-        let window = container(body).style(move |_theme| container::Style {
-            background: Some(Background::Color(background)),
-            ..container::Style::default()
-        });
+        let shortcut = palette::shortcut(
+            Command::CommandPalette,
+            keys::Shortcuts::platform(),
+            &self.bindings,
+        );
+        let window =
+            container(column![titlebar::view(style, shortcut), body]).style(ui::fill(style.chrome));
         // The same structure whether the palette is open or not, so opening
         // it does not rebuild the panes' widget state.
         let mut layers = stack![window];
@@ -736,6 +778,9 @@ impl Woop {
             );
         } else if self.renaming.is_some() {
             layers = layers.push(mouse_area(blank()).on_press(Message::RenameDone));
+        }
+        if titlebar::OWN_FRAME {
+            layers = layers.push(titlebar::edges());
         }
         if let Some(command_palette) = &self.command_palette {
             layers = layers.push(self.palette_view(command_palette));
@@ -882,56 +927,32 @@ impl Woop {
     fn palette_view<'a>(&'a self, command_palette: &'a CommandPalette) -> Element<'a, Message> {
         /// Commands shown at once; the list follows the chosen one.
         const VISIBLE: usize = 12;
-        let palette = &self.palette;
-        let metrics = self.metrics;
-        let muted = theme::dim(palette.foreground, palette.background);
+        let style = ui::Style::from(&self.palette);
         let shortcuts = keys::Shortcuts::platform();
         let matches = command_palette.matches();
         let selected = command_palette.selected();
         let first = selected.saturating_sub(VISIBLE - 1);
 
-        let line = |label: String, color: iced::Color| {
-            text(label)
-                .font(metrics.font)
-                .size(metrics.font_size)
-                .color(color)
-                .wrapping(iced::widget::text::Wrapping::None)
-        };
-        // A card on a raised surface over the dimmed window (ADR 0027).
-        let surface = theme::raised(palette.background, palette.foreground);
-        let (accent, border, selection) = (palette.cursor, palette.separator, palette.selection);
-        let hover = theme::raised(surface, palette.foreground);
         let query = if command_palette.query().is_empty() {
-            line("Type a command".to_owned(), muted)
+            ui::label("Search commands", 15.0, style.muted)
         } else {
-            line(
-                format!("{}\u{2502}", command_palette.query()),
-                palette.foreground,
-            )
+            let query = format!("{}\u{2502}", command_palette.query());
+            ui::label(query, 15.0, style.text)
         };
-        let search = container(row![line("\u{276f}".to_owned(), accent), query].spacing(8))
-            .width(Length::Fill)
-            .padding([8.0, 12.0]);
+        let search = row![ui::Icon::Search.view(16.0, style.muted), query]
+            .spacing(10)
+            .align_y(iced::alignment::Vertical::Center);
+        let search = container(search).width(Length::Fill).padding([13.0, 16.0]);
         let divider = container(iced::widget::Space::new())
             .width(Length::Fill)
             .height(1)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(border)),
-                ..container::Style::default()
-            });
+            .style(ui::fill(style.line));
         // A shortcut as keycaps, one per key: `Ctrl` `Shift` `P`.
         let keycaps = |shortcut: String| {
             row(shortcut_keys(&shortcut).into_iter().map(|key| {
-                container(line(key, muted))
-                    .padding([0.0, 5.0])
-                    .style(move |_theme| container::Style {
-                        border: Border {
-                            color: border,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..container::Style::default()
-                    })
+                container(ui::label(key, ui::SMALL, style.muted))
+                    .padding([1.0, 6.0])
+                    .style(ui::surface(style.card, style.line, 4.0))
                     .into()
             }))
             .spacing(3)
@@ -943,69 +964,30 @@ impl Woop {
                 .skip(first)
                 .take(VISIBLE)
                 .map(|(index, &command)| {
-                    let chosen = index == selected;
                     let shortcut =
                         palette::shortcut(command, shortcuts, &self.bindings).unwrap_or_default();
-                    let entry = button(
-                        row![
-                            line(palette::label(command).to_owned(), palette.foreground)
-                                .width(Length::Fill),
-                            keycaps(shortcut),
-                        ]
-                        .spacing(16),
-                    )
-                    .on_press(Message::PaletteRun(command))
-                    .width(Length::Fill)
-                    .padding([3.0, 12.0])
-                    .style(move |_theme, status| button::Style {
-                        background: Some(Background::Color(
-                            // Hover is lighter than the choice, so the mouse
-                            // resting on the list never marks a second entry.
-                            if chosen {
-                                selection
-                            } else if matches!(status, button::Status::Hovered) {
-                                hover
-                            } else {
-                                surface
-                            },
-                        )),
-                        ..button::Style::default()
-                    });
-                    // The chosen entry is marked by an accent edge.
-                    let edge = container(iced::widget::Space::new())
-                        .width(2)
-                        .height(Length::Fixed(metrics.cell_height + 6.0))
-                        .style(move |_theme| container::Style {
-                            background: Some(Background::Color(if chosen {
-                                accent
-                            } else {
-                                surface
-                            })),
-                            ..container::Style::default()
-                        });
-                    row![edge, entry].into()
+                    let name = ui::label(palette::label(command), ui::TEXT, style.text);
+                    let line = row![container(name).width(Length::Fill), keycaps(shortcut)]
+                        .spacing(16)
+                        .align_y(iced::alignment::Vertical::Center);
+                    button(line)
+                        .on_press(Message::PaletteRun(command))
+                        .width(Length::Fill)
+                        .padding([6.0, 10.0])
+                        .style(ui::row_style(style, index == selected))
+                        .into()
                 });
-        let mut list = column![search, divider];
+        let mut list = column![].spacing(1);
         if matches.is_empty() {
-            list = list
-                .push(container(line("No command matches".to_owned(), muted)).padding([6.0, 12.0]));
+            let none = ui::label("No command matches", ui::TEXT, style.muted);
+            list = list.push(container(none).padding([6.0, 10.0]));
         }
-        let list = list
-            .extend(items)
-            .push(iced::widget::Space::new().height(4));
+        let list = container(list.extend(items)).padding(6);
 
-        let panel = container(list)
+        let panel = container(column![search, divider, list])
             .width(Length::Fixed(560.0))
             .clip(true)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(surface)),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..container::Style::default()
-            });
+            .style(ui::surface(style.card, style.line, ui::PANEL_RADIUS));
         let overlay = container(iced::widget::opaque(panel))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1035,11 +1017,12 @@ impl Woop {
             .map(|(index, tab)| {
                 let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
                 // Programs choose these texts (ADR 0034).
-                let font = self.metrics.font;
+                let font = ui::font();
                 // The agent runs in the tab's first pane. Once it exits, what
                 // is left of the tab (a split) is a terminal.
                 let activity = self.panes.get(&tab.id).and_then(Pane::activity);
-                let (name, agent) = match (&tab.kind, activity) {
+                let place = pane.and_then(Pane::directory_name);
+                let (name, project, agent) = match (&tab.kind, activity) {
                     (
                         SessionKind::Agent {
                             name,
@@ -1049,11 +1032,9 @@ impl Woop {
                         Some(activity),
                     ) => (
                         name.clone(),
+                        directory.as_deref(),
                         Some(sidebar::AgentCard {
                             minutes: started.elapsed().as_secs() / 60,
-                            directory: directory
-                                .as_deref()
-                                .map(|directory| glyphs::drawable_name(directory, font)),
                             state: activity.state(now),
                             attention: activity.needs_attention(now),
                             notice: activity
@@ -1061,14 +1042,14 @@ impl Woop {
                                 .map(|notice| glyphs::drawable_text(notice, font)),
                         }),
                     ),
+                    // Its project already says where it is.
+                    _ if place.is_some() => ("Terminal".to_owned(), place, None),
                     _ => (
                         glyphs::drawable_name(
-                            &sidebar::session_name(
-                                pane.and_then(Pane::directory_name),
-                                pane.and_then(Pane::title),
-                            ),
+                            &sidebar::session_name(None, pane.and_then(Pane::title)),
                             font,
                         ),
+                        None,
                         None,
                     ),
                 };
@@ -1087,6 +1068,7 @@ impl Woop {
                 sidebar::Entry {
                     index,
                     name,
+                    project: project.map(|project| glyphs::drawable_name(project, font)),
                     status: pane.map_or(sidebar::Status::Idle, Pane::status),
                     active: index == self.active,
                     agent,

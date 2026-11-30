@@ -23,19 +23,19 @@ args = ["-NoLogo"]
 [colors]
 theme = "dark"             # "dark" (default) or "light"
 # Any of these replace the theme's colour, written as #rrggbb.
-foreground = "#d8dee9"
-background = "#0e1116"
-cursor = "#3ddbd9"
-selection = "#1d3b4a"
+foreground = "#d9dadd"
+background = "#1d1f22"
+cursor = "#7fa7e0"
+selection = "#34415a"
 # The 16 ANSI colours: black, red, green, yellow, blue, magenta, cyan,
 # white, then their bright variants in the same order.
 ansi = [
-  "#161b22", "#ff6b7a", "#57d38c", "#f2cc60", "#58a6ff", "#d2a8ff", "#3ddbd9", "#c9d1d9",
-  "#6e7681", "#ff8f9b", "#7ee2a8", "#f7da84", "#82bcff", "#e2c5ff", "#74e8e6", "#f0f3f6",
+  "#2b2d31", "#e0736b", "#62b58a", "#e5a35b", "#7fa7e0", "#b79ad6", "#6fb8b8", "#c8cacf",
+  "#85888f", "#ec9089", "#84cba5", "#efbd85", "#a1bfec", "#cdb7e4", "#8fd0d0", "#f2f3f5",
 ]
 ```
 
-`cursor` is also the interface's accent: the command editor, the shown tab and the chosen entry of a list. The yellow of `ansi` (the fourth colour) marks notices. The raised surfaces of the tabs, the editor and the panels are derived from `background` and `foreground`. The colours of successful and failed commands come from the theme.
+`cursor` is also the interface's accent: the focused pane and the chosen completion. The yellow of `ansi` (the fourth colour) marks notices. The raised surfaces of the tabs, the editor and the panels are derived from `background` and `foreground`. The colours of successful and failed commands come from the theme.
 
 Unknown settings are reported as mistakes, so a misspelt name does not go unnoticed.
 

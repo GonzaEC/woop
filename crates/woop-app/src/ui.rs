@@ -1,0 +1,302 @@
+//! The interface's own look, apart from the terminal's grid (ADR 0035): its
+//! typeface and sizes, its surfaces, its icons and the few widgets every
+//! part is made of, so that they all share one scale.
+
+use iced::widget::canvas::{self, Path, Stroke, path};
+use iced::widget::{button, container, text};
+use iced::{Background, Border, Color, Element, Font, Length, Point, Rectangle, Renderer, Theme};
+
+use crate::theme::{self, Palette};
+
+/// Text of the interface.
+pub const TEXT: f32 = 13.0;
+
+/// Secondary text: details, hints, shortcuts.
+pub const SMALL: f32 = 11.5;
+
+/// Corner radius of rows and buttons.
+pub const RADIUS: f32 = 6.0;
+
+/// Corner radius of panels and cards.
+pub const PANEL_RADIUS: f32 = 10.0;
+
+/// The interface's typeface.
+pub const fn font() -> Font {
+    if cfg!(windows) {
+        Font::with_name("Segoe UI")
+    } else if cfg!(target_os = "macos") {
+        Font::with_name("Helvetica Neue")
+    } else {
+        Font::DEFAULT
+    }
+}
+
+/// The interface's typeface, for what stands out.
+pub const fn strong() -> Font {
+    Font {
+        weight: iced::font::Weight::Semibold,
+        ..font()
+    }
+}
+
+/// The colours of the interface, derived from the theme's.
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    /// Text.
+    pub text: Color,
+    /// Secondary text and icons.
+    pub muted: Color,
+    /// Behind the sidebar and the title bar.
+    pub chrome: Color,
+    /// A row under the pointer.
+    pub hover: Color,
+    /// The chosen row.
+    pub chosen: Color,
+    /// The terminal's panel.
+    pub panel: Color,
+    /// A card over the panel: menus, the palette, the command editor.
+    pub card: Color,
+    /// Hairlines.
+    pub line: Color,
+    /// What the keyboard acts on.
+    pub accent: Color,
+    /// Failed.
+    pub failure: Color,
+    /// Waits for the user.
+    pub warning: Color,
+}
+
+impl From<&Palette> for Style {
+    fn from(palette: &Palette) -> Self {
+        let (fg, bg) = (palette.foreground, palette.background);
+        let chrome = theme::mix(
+            bg,
+            Color::BLACK,
+            if theme::is_dark(bg) { 0.2 } else { 0.04 },
+        );
+        Self {
+            text: fg,
+            muted: theme::mix(fg, bg, 0.4),
+            chrome,
+            hover: theme::mix(chrome, fg, 0.05),
+            chosen: theme::mix(chrome, fg, 0.1),
+            panel: bg,
+            card: theme::mix(bg, fg, 0.04),
+            line: palette.separator,
+            accent: palette.cursor,
+            failure: palette.failure,
+            warning: palette.warning,
+        }
+    }
+}
+
+/// One line of interface text.
+pub fn label<'a, M: 'a>(value: impl Into<String>, size: f32, color: Color) -> Element<'a, M> {
+    label_in(value, size, color, font())
+}
+
+/// One line of interface text that stands out.
+pub fn title<'a, M: 'a>(value: impl Into<String>, color: Color) -> Element<'a, M> {
+    label_in(value, TEXT, color, strong())
+}
+
+fn label_in<'a, M: 'a>(
+    value: impl Into<String>,
+    size: f32,
+    color: Color,
+    font: Font,
+) -> Element<'a, M> {
+    text(value.into())
+        .font(font)
+        .size(size)
+        .color(color)
+        .wrapping(text::Wrapping::None)
+        .into()
+}
+
+/// A button without a frame, lit under the pointer.
+pub fn row_style(
+    style: Style,
+    chosen: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style + Clone {
+    move |_theme, status| button::Style {
+        background: if chosen {
+            Some(Background::Color(style.chosen))
+        } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            Some(Background::Color(style.hover))
+        } else {
+            None
+        },
+        text_color: style.text,
+        border: Border {
+            radius: RADIUS.into(),
+            ..Border::default()
+        },
+        ..button::Style::default()
+    }
+}
+
+/// A square button with an icon.
+pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, style: Style, message: M) -> Element<'a, M> {
+    button(container(icon.view(16.0, style.muted)).center(Length::Fill))
+        .on_press(message)
+        .padding(0)
+        .width(28)
+        .height(28)
+        .style(row_style(style, false))
+        .into()
+}
+
+/// A panel or card: a surface with a hairline around it.
+pub fn surface(
+    background: Color,
+    line: Color,
+    radius: f32,
+) -> impl Fn(&Theme) -> container::Style + Clone {
+    move |_theme| container::Style {
+        background: Some(Background::Color(background)),
+        border: Border {
+            color: line,
+            width: 1.0,
+            radius: radius.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A plain coloured area.
+pub fn fill(color: Color) -> impl Fn(&Theme) -> container::Style + Clone {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        ..container::Style::default()
+    }
+}
+
+/// The icons, drawn with lines on a 16 by 16 grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    /// The sidebar.
+    Sidebar,
+    /// Searching.
+    Search,
+    /// Minimize the window.
+    Minimize,
+    /// Maximize or restore the window.
+    Maximize,
+    /// Close.
+    Close,
+    /// Something new.
+    Plus,
+    /// A terminal.
+    Terminal,
+    /// An agent.
+    Agent,
+    /// A directory.
+    Folder,
+}
+
+impl Icon {
+    /// The icon, `size` pixels wide.
+    pub fn view<'a, M: 'a>(self, size: f32, color: Color) -> Element<'a, M> {
+        canvas::Canvas::new(Drawing { icon: self, color })
+            .width(size)
+            .height(size)
+            .into()
+    }
+
+    /// Its lines: each a list of points joined in order.
+    fn lines(self) -> &'static [&'static [(f32, f32)]] {
+        match self {
+            Self::Sidebar => &[
+                &[
+                    (2.5, 3.5),
+                    (13.5, 3.5),
+                    (13.5, 12.5),
+                    (2.5, 12.5),
+                    (2.5, 3.5),
+                ],
+                &[(6.5, 3.5), (6.5, 12.5)],
+            ],
+            Self::Search => &[&[(10.3, 10.3), (13.5, 13.5)]],
+            Self::Minimize => &[&[(3.5, 8.5), (12.5, 8.5)]],
+            Self::Maximize => &[&[
+                (4.0, 4.0),
+                (12.0, 4.0),
+                (12.0, 12.0),
+                (4.0, 12.0),
+                (4.0, 4.0),
+            ]],
+            Self::Close => &[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]],
+            Self::Plus => &[&[(8.0, 3.5), (8.0, 12.5)], &[(3.5, 8.0), (12.5, 8.0)]],
+            Self::Terminal => &[
+                &[(3.5, 4.5), (7.0, 8.0), (3.5, 11.5)],
+                &[(8.5, 11.5), (12.5, 11.5)],
+            ],
+            Self::Agent => &[&[
+                (8.0, 2.0),
+                (9.6, 6.4),
+                (14.0, 8.0),
+                (9.6, 9.6),
+                (8.0, 14.0),
+                (6.4, 9.6),
+                (2.0, 8.0),
+                (6.4, 6.4),
+                (8.0, 2.0),
+            ]],
+            Self::Folder => &[&[
+                (2.5, 12.5),
+                (2.5, 4.0),
+                (6.5, 4.0),
+                (8.0, 5.5),
+                (13.5, 5.5),
+                (13.5, 12.5),
+                (2.5, 12.5),
+            ]],
+        }
+    }
+}
+
+struct Drawing {
+    icon: Icon,
+    color: Color,
+}
+
+impl<M> canvas::Program<M> for Drawing {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let scale = bounds.width / 16.0;
+        let stroke = || {
+            Stroke::default()
+                .with_color(self.color)
+                .with_width(1.3 * scale)
+                .with_line_cap(canvas::LineCap::Round)
+                .with_line_join(canvas::LineJoin::Round)
+        };
+        let point = |(x, y): (f32, f32)| Point::new(x * scale, y * scale);
+        for line in self.icon.lines() {
+            let path = Path::new(|builder: &mut path::Builder| {
+                for (index, &to) in line.iter().enumerate() {
+                    if index == 0 {
+                        builder.move_to(point(to));
+                    } else {
+                        builder.line_to(point(to));
+                    }
+                }
+            });
+            frame.stroke(&path, stroke());
+        }
+        if self.icon == Icon::Search {
+            frame.stroke(&Path::circle(point((7.0, 7.0)), 4.3 * scale), stroke());
+        }
+        vec![frame.into_geometry()]
+    }
+}

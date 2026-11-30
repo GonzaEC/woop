@@ -1,8 +1,8 @@
 //! The command editor's panel under the grid (ADR 0016).
 
 use iced::widget::text_editor::{self, Binding, Content, KeyPress, Status};
-use iced::widget::{Id, Space, column, container, mouse_area, operation, row, stack, text};
-use iced::{Background, Border, Element, Length, Padding, Task};
+use iced::widget::{Id, Space, column, container, mouse_area, operation, row, text};
+use iced::{Background, Border, Element, Length, Padding, Task, alignment};
 
 use crate::completion::{Kind, List};
 use crate::gate::Status as GateStatus;
@@ -10,16 +10,20 @@ use crate::keys::{self, EditorContext, EditorKey, KeyContext};
 use crate::pane::Message;
 use crate::pane::PaneId;
 use crate::theme::{self, Palette};
-use crate::view::{BAR_LEFT, BAR_WIDTH, Metrics};
+use crate::ui::{self, Icon, Style};
+use crate::view::Metrics;
 
 /// Most lines of text the panel grows to; longer text scrolls inside it.
 const MAX_LINES: usize = 8;
 
 /// Space around the text inside the panel, in logical pixels.
-const PADDING: f32 = 6.0;
+const PADDING: f32 = 8.0;
 
-/// Shown in front of the editor's text.
-const MARKER: &str = "\u{276f}";
+/// Space around the panel's card.
+const MARGIN: f32 = 6.0;
+
+/// Height of the line under the text.
+const FOOTER: f32 = 22.0;
 
 /// What the panel shows.
 pub struct Panel<'a> {
@@ -44,6 +48,8 @@ pub struct Panel<'a> {
     pub metrics: Metrics,
     /// The completion list is open, so its keys go to it.
     pub completing: bool,
+    /// The directory the shell reported, as it may be drawn.
+    pub directory: Option<String>,
 }
 
 /// Most entries of the completion list shown at once.
@@ -233,18 +239,13 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         palette,
         metrics,
         completing,
+        directory,
     } = panel;
     let active = takes_keys && matches!(status, GateStatus::Active | GateStatus::Confirm);
     let context = context(content, keys, completing);
     let height = lines as f32 * metrics.cell_height + 2.0 * PADDING;
-    let (foreground, background, selection) =
-        (palette.foreground, palette.background, palette.selection);
-    // The panel is a raised surface under the current prompt, so that it
-    // reads as that block's input (ADR 0026).
-    let surface = theme::raised(background, foreground);
-    // Notices are drawn in the warning colour, as in the window (ADR 0027).
-    let warning = palette.warning;
-    let muted = theme::dim(foreground, background);
+    let style = Style::from(palette);
+    let (selection, foreground, muted) = (palette.selection, style.text, style.muted);
     let placeholder = match status {
         GateStatus::Active | GateStatus::Confirm => "",
         GateStatus::ShellLine => "Editing in the shell's own line until the next prompt",
@@ -261,7 +262,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         .height(Length::Fixed(height))
         .wrapping(text::Wrapping::WordOrGlyph)
         .style(move |_theme, status| text_editor::Style {
-            background: Background::Color(surface),
+            background: Background::Color(style.card),
             border: Border::default(),
             placeholder: muted,
             value: if matches!(status, Status::Disabled) {
@@ -282,65 +283,39 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         }
         (_, notice) => notice,
     };
-    let accent = match status {
-        _ if message.is_some() => warning,
-        // Only the focused pane's editor is highlighted.
-        _ if !takes_keys => muted,
-        GateStatus::Active | GateStatus::Confirm => palette.cursor,
-        GateStatus::ShellLine | GateStatus::Running => muted,
-    };
-    let mut layers = stack![editor];
-    if let Some(message) = message {
-        // Drawn over the editor, so the grid keeps its size.
-        layers = layers.push(
-            container(
-                text(message)
-                    .font(metrics.font)
-                    .size(metrics.font_size)
-                    .color(warning),
-            )
-            .padding(PADDING)
-            .align_right(Length::Fill),
-        );
+    // Under the text: where the command will run, and what Enter does or a
+    // message, so nothing is drawn over the text (ADR 0035).
+    let mut footer = row![].spacing(6).align_y(alignment::Vertical::Center);
+    if let Some(directory) = directory {
+        footer = footer
+            .push(Icon::Folder.view(14.0, style.muted))
+            .push(ui::label(directory, ui::SMALL, style.muted));
     }
-    // A marker in front of the text shows where typing goes, and the bar
-    // of the prompt's block runs on down the panel's left edge, at the
-    // same place as the grid's block bars, so the panel reads as part of
-    // the current block (ADR 0026).
-    let marker = container(
-        text(MARKER)
-            .font(metrics.font)
-            .size(metrics.font_size)
-            .line_height(text::LineHeight::Absolute(metrics.cell_height.into()))
-            .color(accent),
-    )
-    .padding(Padding {
-        left: PADDING - BAR_LEFT - BAR_WIDTH,
-        top: PADDING,
-        ..Padding::ZERO
-    });
-    let bar = container(
-        container(Space::new())
-            .width(BAR_WIDTH)
-            .height(Length::Fixed(height))
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(accent)),
-                ..container::Style::default()
-            }),
-    )
-    .padding(Padding {
-        left: BAR_LEFT,
-        ..Padding::ZERO
-    });
+    let hint = match (message, status) {
+        (Some(message), _) => ui::label(message, ui::SMALL, style.warning),
+        (None, GateStatus::Active) if takes_keys => {
+            ui::label("Enter to run", ui::SMALL, style.muted)
+        }
+        _ => ui::label("", ui::SMALL, style.muted),
+    };
+    let footer = container(footer.push(Space::new().width(Length::Fill)).push(hint))
+        .height(Length::Fixed(FOOTER))
+        .padding(Padding::from([0.0, 8.0]))
+        .clip(true);
+    // The line around it says whether the keyboard is here.
+    let line = if active {
+        crate::theme::mix(style.line, style.text, 0.3)
+    } else {
+        style.line
+    };
+    let card = container(column![editor, footer])
+        .width(Length::Fill)
+        .padding(Padding::from([4.0, 6.0]))
+        .style(ui::surface(style.card, line, 8.0));
+    let panel = container(card).padding(MARGIN);
     // Any click on the panel, also outside the text, keeps the keyboard on
     // the editor. A right click pastes, as on the grid: into the editor
     // while it is active, into the shell otherwise.
-    let panel = container(row![bar, marker, layers])
-        .width(Length::Fill)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(surface)),
-            ..container::Style::default()
-        });
     mouse_area(panel)
         .on_press(Message::FocusEditor)
         .on_right_press(Message::PasteClicked)
