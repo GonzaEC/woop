@@ -1,6 +1,9 @@
 //! Woop application entry point: the window, its tabs and their panes
 //! (ADR 0019).
 
+// The optimized version opens without a console of its own behind it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod activity;
 mod bindings;
 mod completion;
@@ -62,6 +65,7 @@ fn main() -> iced::Result {
                 .map_or(iced::Size::new(1100.0, 700.0), iced::Size::from),
             min_size: Some(iced::Size::new(480.0, 320.0)),
             position: iced::window::Position::Centered,
+            icon: ui::window_icon(),
             decorations: !titlebar::OWN_FRAME,
             exit_on_close_request: false,
             ..iced::window::Settings::default()

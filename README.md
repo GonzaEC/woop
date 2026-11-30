@@ -34,6 +34,10 @@
 | Settings | Themes, fonts, shortcuts and agents from a settings view, kept in plain TOML with live reload. |
 | Rich blocks and input | Block cards with actions and search; a coloured input with suggestions as you type. |
 
+## Installing
+
+On Windows, a script builds Woop and installs it for your user, with its shortcut in the Start menu: see [installer](installer/README.md).
+
 ## Building from source
 
 Requirements:

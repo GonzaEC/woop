@@ -58,6 +58,12 @@ pub fn load_fonts() {
     }
 }
 
+/// The window's icon (`installer/make-icon.ps1`): 64 by 64 pixels.
+pub fn window_icon() -> Option<iced::window::Icon> {
+    const PIXELS: &[u8] = include_bytes!("../icons/woop-64.rgba");
+    iced::window::icon::from_rgba(PIXELS.to_vec(), 64, 64).ok()
+}
+
 /// The colours of the interface, derived from the theme's.
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
@@ -650,5 +656,10 @@ mod tests {
         let (strong, inter) = ink(strong());
         assert!(inter, "the strong weight is another typeface");
         assert!(strong * 10 > regular * 11, "{strong} against {regular}");
+    }
+
+    #[test]
+    fn the_window_has_an_icon() {
+        assert!(window_icon().is_some());
     }
 }

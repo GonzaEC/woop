@@ -123,3 +123,4 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
 - [ ] **11. Advanced input editor.** The command is coloured as it is read (command, subcommand, option, path, string), with ghost suggestions from the history and specifications while typing.
 - **12. AI providers and assistant.** Set aside: Woop works with the command-line agents people already use and brings no model of its own for now. The `woop-ai` crate stays empty.
 - [ ] **13. Distribution.** Signed installers and packages for each platform, published from CI.
+  - [x] Windows: a script builds and installs Woop for the user, with its icon, shortcut and uninstaller.

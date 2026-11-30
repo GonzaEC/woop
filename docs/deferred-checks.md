@@ -27,6 +27,8 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - **Prompts (ADR 0040):** cost of reading the last command and of the prompt cells on each refresh, in release; the waiting prompt hidden with custom prompts of each shell.
 
+- **Installer:** security review of the scripts.
+
 ## Pending manual tests
 
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
@@ -40,3 +42,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The colours and the grey suggestion while typing: its place next to the cursor, Right and Ctrl+Right, long and wrapped lines, changing theme.
 - Remembered sessions: names, folders, splits, the sidebar and the window; closing with the button, Alt+F4 and from the taskbar; a folder that was deleted; the option off.
 - The tooltips of the buttons and the names of a block's actions, which need the pointer.
+- The Windows installer: the shortcut, the icon in the taskbar, the list of installed programs, updating, and uninstalling from that list. It was tried in a folder of its own, without registering.
