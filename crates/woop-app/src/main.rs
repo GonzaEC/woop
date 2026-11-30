@@ -5,6 +5,7 @@ mod bindings;
 mod completion;
 mod editor;
 mod gate;
+mod glyphs;
 mod history;
 mod keys;
 mod lookup;
@@ -86,6 +87,8 @@ pub enum Message {
     NewAgent(u64, usize),
     /// The sidebar's + Agent was clicked: show or hide the agents.
     ToggleAgentMenu,
+    /// Time passed while symbols wait to be shaped (ADR 0034).
+    GlyphTick,
     /// A shell's history file was read (ADR 0023).
     ShellHistory(shell_integration::Shell, Arc<[String]>),
     /// The command specifications were read (ADR 0024), with the reasons
@@ -244,6 +247,7 @@ impl Woop {
             .and_then(|family| self.font_name(family))
             .map_or_else(view::default_font, iced::Font::with_name);
         self.metrics = Metrics::measure(font, config.font.size);
+        glyphs::forget();
         for pane in self.panes.values_mut() {
             pane.restyle(self.metrics, Arc::clone(&self.bindings));
         }
@@ -288,6 +292,23 @@ impl Woop {
             }
         }
         task
+    }
+
+    /// The panes of the shown tab.
+    fn shown_panes(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.tab()
+            .into_iter()
+            .flat_map(|tab| tab.grid.iter().map(|(_, &id)| id))
+    }
+
+    /// Shapes some more of the symbols that wait in the shown panes.
+    fn shape_more_glyphs(&mut self) {
+        let shown: Vec<_> = self.shown_panes().collect();
+        for id in shown {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.shape_more_glyphs();
+            }
+        }
     }
 
     /// Whether pane `id` is in the shown tab.
@@ -415,6 +436,7 @@ impl Woop {
             Message::NewAgent(search, _) if search != self.agent_searches => {}
             Message::NewAgent(_, index) => return self.new_agent(index),
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
+            Message::GlyphTick => self.shape_more_glyphs(),
             Message::ShellHistory(shell, commands) => self.history.set_file(shell, commands),
             // An older read that finished late is dropped.
             Message::SpecsLoaded(load, _, _) if load != self.spec_loads => {}
@@ -562,6 +584,13 @@ impl Woop {
         // take none meanwhile, so none is captured before it.
         if self.command_palette.is_some() {
             subscriptions.push(keyboard::listen().filter_map(palette_key));
+        }
+        // Only while the shown panes have symbols to shape.
+        if self
+            .shown_panes()
+            .any(|id| self.panes.get(&id).is_some_and(Pane::glyphs_pending))
+        {
+            subscriptions.push(Subscription::run(glyph_ticker));
         }
         Subscription::batch(subscriptions)
     }
@@ -817,9 +846,12 @@ impl Woop {
                 let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
                 let (name, agent) = match &tab.kind {
                     SessionKind::Terminal => (
-                        sidebar::session_name(
-                            pane.and_then(Pane::directory_name),
-                            pane.and_then(Pane::title),
+                        glyphs::drawable_name(
+                            &sidebar::session_name(
+                                pane.and_then(Pane::directory_name),
+                                pane.and_then(Pane::title),
+                            ),
+                            self.metrics.font,
                         ),
                         None,
                     ),
@@ -1364,6 +1396,31 @@ fn config_listener() -> impl Stream<Item = Message> {
             if output.send(Message::ConfigChanged).await.is_err() {
                 break;
             }
+        }
+    })
+}
+
+/// Wakes the window while symbols wait to be shaped (ADR 0034). The thread
+/// ends once the subscription is dropped.
+fn glyph_ticker() -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async |mut output| {
+        let (sender, mut ticks) = mpsc::unbounded();
+        let started = std::thread::Builder::new()
+            .name("woop-glyphs".to_owned())
+            .spawn(move || {
+                while sender.unbounded_send(()).is_ok() {
+                    std::thread::sleep(glyphs::INTERVAL);
+                }
+            });
+        if started.is_err() {
+            return;
+        }
+        while ticks.next().await.is_some() {
+            if output.send(Message::GlyphTick).await.is_err() {
+                break;
+            }
+            // A slow frame must not leave ticks to catch up with.
+            while ticks.try_recv().is_ok() {}
         }
     })
 }
