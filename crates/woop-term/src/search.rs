@@ -9,49 +9,69 @@ pub const MAX_QUERY_CHARS: usize = 200;
 
 /// Text to look for, whatever its case.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Query(Vec<char>);
+pub struct Query {
+    chars: Vec<char>,
+    /// For each prefix, the length of its longest proper prefix that also
+    /// ends it, so that a row is read once whatever it holds.
+    back: Vec<usize>,
+}
 
 impl Query {
     /// A search for `text`, or `None` if there is nothing to look for.
     pub fn new(text: &str) -> Option<Self> {
         let chars: Vec<char> = text.chars().take(MAX_QUERY_CHARS).map(fold).collect();
-        (!chars.is_empty()).then_some(Self(chars))
+        if chars.is_empty() {
+            return None;
+        }
+        let mut back = vec![0; chars.len()];
+        let mut length = 0;
+        for index in 1..chars.len() {
+            while length > 0 && chars[index] != chars[length] {
+                length = back[length - 1];
+            }
+            if chars[index] == chars[length] {
+                length += 1;
+            }
+            back[index] = length;
+        }
+        Some(Self { chars, back })
     }
 
     /// Where a row of the screen holds the text, as columns, from left to
-    /// right and without overlaps.
+    /// right and without overlaps. Hidden text is not shown, so not found.
     pub fn columns(&self, row: &[Cell]) -> Vec<Range<usize>> {
-        let mut text = Vec::with_capacity(row.len());
         let drawn = row.iter().enumerate().filter(|(_, cell)| !cell.spacer);
-        text.extend(drawn.map(|(col, cell)| (col, cell.ch)));
+        let char_of = |cell: &Cell| if cell.style.hidden { ' ' } else { cell.ch };
+        let text: Vec<_> = drawn.map(|(col, cell)| (col, char_of(cell))).collect();
         let mut found = Vec::new();
-        self.find(&mut text, row.len(), &mut found);
+        self.find(&text, row.len(), |columns| found.push(columns));
         found
     }
 
-    /// Adds to `found` where `text`, characters with their columns, holds
-    /// the text searched for. `text` is folded in place.
+    /// Calls `found` with where `text`, characters with their columns, holds
+    /// the text searched for. Reads each character a bounded number of
+    /// times.
     pub(crate) fn find(
         &self,
-        text: &mut [(usize, char)],
+        text: &[(usize, char)],
         width: usize,
-        found: &mut Vec<Range<usize>>,
+        mut found: impl FnMut(Range<usize>),
     ) {
-        for (_, ch) in text.iter_mut() {
-            *ch = fold(*ch);
-        }
-        let mut at = 0;
-        while at + self.0.len() <= text.len() {
-            let end = at + self.0.len();
-            let same = text[at..end].iter().map(|(_, ch)| ch).eq(&self.0);
-            if same {
+        let mut matched = 0;
+        for (index, &(col, ch)) in text.iter().enumerate() {
+            let ch = fold(ch);
+            while matched > 0 && ch != self.chars[matched] {
+                matched = self.back[matched - 1];
+            }
+            if ch == self.chars[matched] {
+                matched += 1;
+            }
+            if matched == self.chars.len() {
+                let start = text[index + 1 - matched].0;
                 // Up to the next character, to cover a wide one whole.
-                let next = text.get(end).map_or(width, |(col, _)| *col);
-                let last = text[end - 1].0;
-                found.push(text[at].0..next.clamp(last + 1, last + 2));
-                at = end;
-            } else {
-                at += 1;
+                let next = text.get(index + 1).map_or(width, |(col, _)| *col);
+                found(start..next.clamp(col + 1, col + 2));
+                matched = 0;
             }
         }
     }
@@ -186,5 +206,72 @@ mod tests {
         assert!(!terminal.jump_to_failed(-1));
         assert!(terminal.jump_to_failed(1));
         assert!(terminal.screen_text_shown().contains("worse"));
+    }
+
+    #[test]
+    fn a_crafted_row_is_searched_in_one_pass() {
+        // Each place almost matches: comparing at each of them would read
+        // the row two hundred times over.
+        let row: Vec<_> = (0..60_000).map(|col| (col, 'a')).collect();
+        let query = query(&("a".repeat(199) + "b"));
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            query.find(&row, row.len(), |_| panic!("found"));
+        }
+        // About 10 ms in a debug build, against seconds.
+        assert!(start.elapsed().as_millis() < 1_500, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn hidden_text_is_not_found() {
+        let mut terminal = terminal("a\x1b[8msecret\x1b[0mb");
+        assert!(query("secret").columns(terminal.screen().row(0)).is_empty());
+        assert_eq!(terminal.find(&query("secret"), -1), Found::default());
+    }
+
+    #[test]
+    fn a_partial_match_does_not_hide_the_one_inside_it() {
+        let screen = terminal("ababac aabaab").screen();
+        assert_eq!(query("abac").columns(screen.row(0)).len(), 1);
+        assert_eq!(query("aab").columns(screen.row(0)), [7..10, 10..13]);
+    }
+
+    #[test]
+    fn a_jump_shows_the_prompt_also_above_a_fold() {
+        let mut terminal = Terminal::new(TerminalSize::new(8, 40));
+        for name in ["one", "two", "three"] {
+            let output = "line\r\n".repeat(9);
+            let run = format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07{name}\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07"
+            );
+            terminal.advance(run.as_bytes());
+        }
+        terminal.advance(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let third = terminal.blocks()[2].id();
+        assert_eq!(terminal.toggle_collapsed(third), Some(true));
+        assert!(!terminal.screen_text_shown().contains("$ two"));
+        assert!(terminal.jump_to_block(-1));
+        assert!(terminal.screen_text_shown().contains("$ two"));
+    }
+
+    #[test]
+    fn only_what_is_selected_is_copied_next_to_a_wide_character_that_did_not_fit() {
+        use crate::{SelectionKind, SelectionPoint};
+        let copy = |text: &str, row: usize| {
+            let mut terminal = Terminal::new(TerminalSize::new(4, 3));
+            terminal.advance(text.as_bytes());
+            terminal.start_selection(SelectionKind::Simple, SelectionPoint::new(row, 0));
+            terminal.extend_selection(SelectionPoint {
+                row,
+                col: 2,
+                right_half: true,
+            });
+            terminal.selection_text().unwrap_or_default()
+        };
+        // It copied the X of the row above, and in the top row it read
+        // outside the grid.
+        assert!(!copy("Xyz\r\nab漢", 1).contains('X'));
+        assert!(copy("ab漢", 0).starts_with("ab"));
+        assert_eq!(copy("a漢b", 0).trim_end(), "a漢b");
     }
 }

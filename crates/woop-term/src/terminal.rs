@@ -574,7 +574,11 @@ impl Terminal {
         let grid = self.term.grid();
         let history = grid.history_size();
         let offset = grid.display_offset();
-        let view_top = history - offset;
+        // The first line in view, which folds put above the offset.
+        let top = self.view().iter().find_map(|entry| entry.line());
+        let view_top = top.map_or(history - offset, |line| {
+            usize::try_from(line + history as i32).unwrap_or(0)
+        });
         let prompts = self.blocks.prompt_rows(&self.term, wanted);
         let target = if direction < 0 {
             prompts.iter().rev().find(|&&row| row < view_top)
@@ -705,9 +709,75 @@ impl Terminal {
         if !self.has_selection() {
             return None;
         }
-        self.term
-            .selection_to_string()
-            .filter(|text| !text.is_empty())
+        // Woop's own walk: the emulator's reads the row above when the last
+        // one selected ends in the spacer of a wide character that did not
+        // fit, which puts in the clipboard text that was not selected.
+        let selection = self.term.selection.as_ref()?;
+        let range = selection.to_range(&self.term)?;
+        let grid = self.term.grid();
+        let last_column = grid.columns().saturating_sub(1);
+        let mut text = String::new();
+        for line in range.start.line.0..=range.end.line.0 {
+            let (first, last) = (line == range.start.line.0, line == range.end.line.0);
+            let start = if first || range.is_block {
+                range.start.column.0
+            } else {
+                0
+            };
+            let end = if last || range.is_block {
+                range.end.column.0.min(last_column)
+            } else {
+                last_column
+            };
+            let wrapped = self.push_cells(&mut text, Line(line), start, end);
+            if range.is_block {
+                text.truncate(text.trim_end_matches(' ').len());
+            }
+            if !last && (range.is_block || !wrapped) {
+                text.push('\n');
+            }
+        }
+        if selection.ty == SelectionType::Lines {
+            text.push('\n');
+        }
+        Some(text).filter(|text| !text.is_empty())
+    }
+
+    /// Adds the text of columns `start` to `end` of `line`, without the
+    /// blanks that end it. Returns whether the next row continues it.
+    fn push_cells(&self, text: &mut String, line: Line, start: usize, end: usize) -> bool {
+        let grid = self.term.grid();
+        let row = &grid[line];
+        let spacer = |col: usize| row[Column(col)].flags.contains(Flags::WIDE_CHAR_SPACER);
+        // The right half of a wide character selects all of it.
+        let start = if start > 0 && spacer(start) {
+            start - 1
+        } else {
+            start
+        };
+        let used = (0..grid.columns())
+            .rev()
+            .find(|&col| row[Column(col)].c != ' ' || row[Column(col)].zerowidth().is_some())
+            .map_or(0, |col| col + 1);
+        let wrapped = row[Column(grid.columns() - 1)]
+            .flags
+            .contains(Flags::WRAPLINE);
+        let used = if wrapped { grid.columns() } else { used };
+        let mut tab = false;
+        for col in start..used.min(end + 1) {
+            let cell = &row[Column(col)];
+            // A tab is followed by blanks up to the next stop.
+            if tab && cell.c == ' ' && col % 8 != 0 {
+                continue;
+            }
+            tab = cell.c == '\t';
+            let spacers = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+            if !cell.flags.intersects(spacers) {
+                text.push(cell.c);
+                text.extend(cell.zerowidth().into_iter().flatten());
+            }
+        }
+        wrapped
     }
 
     /// Goes to the previous (negative) or next match of `query` in the
@@ -716,12 +786,23 @@ impl Terminal {
     /// expanding the block that hides it. Walks everything kept, so it is
     /// only for the user to ask for, never for output.
     pub fn find(&mut self, query: &Query, direction: i32) -> Found {
+        let from = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term))
+            .map(|range| (range.start.line, range.start.column.0));
+        // Only the matches that may be the answer are kept: output decides
+        // how many there are.
+        type Place = (usize, Line, std::ops::Range<usize>);
+        let (mut first, mut last, mut before, mut after) =
+            (None::<Place>, None::<Place>, None::<Place>, None::<Place>);
+        let mut total = 0;
         let grid = self.term.grid();
-        let mut matches: Vec<(Line, std::ops::Range<usize>)> = Vec::new();
         let mut text = Vec::with_capacity(grid.columns());
-        let mut columns = Vec::new();
         for line in grid.topmost_line().0..=grid.bottommost_line().0 {
-            let row = &grid[Line(line)];
+            let line = Line(line);
+            let row = &grid[line];
             text.clear();
             for col in 0..grid.columns() {
                 let cell = &row[Column(col)];
@@ -733,35 +814,32 @@ impl Terminal {
                 let hidden = cell.flags.contains(Flags::HIDDEN);
                 text.push((col, if hidden { ' ' } else { cell.c }));
             }
-            columns.clear();
-            query.find(&mut text, grid.columns(), &mut columns);
-            matches.extend(columns.drain(..).map(|columns| (Line(line), columns)));
+            query.find(&text, grid.columns(), |columns| {
+                let place = (total, line, columns);
+                total += 1;
+                if let Some(from) = from {
+                    if (line, place.2.start) < from {
+                        before = Some(place.clone());
+                    } else if (line, place.2.start) > from && after.is_none() {
+                        after = Some(place.clone());
+                    }
+                }
+                if first.is_none() {
+                    first = Some(place.clone());
+                }
+                last = Some(place);
+            });
         }
-        let total = matches.len();
-        let from = self
-            .term
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.to_range(&self.term))
-            .map(|range| (range.start.line, range.start.column.0));
         self.term.selection = None;
-        let place = |(line, columns): &(Line, std::ops::Range<usize>)| (*line, columns.start);
-        let index = match from {
-            None if direction < 0 => total.checked_sub(1),
-            None => (total > 0).then_some(0),
-            Some(from) if direction < 0 => matches
-                .iter()
-                .rposition(|found| place(found) < from)
-                .or(total.checked_sub(1)),
-            Some(from) => matches
-                .iter()
-                .position(|found| place(found) > from)
-                .or((total > 0).then_some(0)),
+        let found = match (from, direction < 0) {
+            (None, true) => last,
+            (None, false) => first,
+            (Some(_), true) => before.or(last),
+            (Some(_), false) => after.or(first),
         };
-        let Some(index) = index else {
+        let Some((index, line, columns)) = found else {
             return Found::default();
         };
-        let (line, columns) = matches.swap_remove(index);
         let mut selection = Selection::new(
             SelectionType::Simple,
             Point::new(line, Column(columns.start)),
@@ -769,7 +847,9 @@ impl Terminal {
         );
         selection.update(Point::new(line, Column(columns.end - 1)), Side::Right);
         self.term.selection = Some(selection);
-        self.blocks.expand_at(&self.term, line.0);
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.blocks.expand_at(&self.term, line.0);
+        }
         self.show_line(line.0);
         Found {
             index: index + 1,
