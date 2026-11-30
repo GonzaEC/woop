@@ -42,7 +42,7 @@ On Windows, a script builds Woop and installs it for your user, with its shortcu
 
 Requirements:
 
-- [Rust](https://rustup.rs) (stable, 1.85 or later)
+- [Rust](https://rustup.rs) (stable, 1.92 or later)
 - **Windows:** Microsoft C++ Build Tools with the "Desktop development with C++" workload
 - **macOS:** Xcode Command Line Tools
 - **Linux:** a C toolchain plus the development packages for your graphics stack (documented as rendering lands)
