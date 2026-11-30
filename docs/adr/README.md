@@ -50,4 +50,5 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0029](0029-interface-refinements-from-the-milestone-7-audit.md) | Refine the interface after the milestone 7 audit | Accepted |
 | [0030](0030-sessions-sidebar.md) | Show sessions in a sidebar | Accepted |
 | [0031](0031-agent-sessions.md) | Run command-line agents in sessions of their own | Accepted |
-| [0032](0032-draw-symbols-and-block-elements.md) | Draw symbols with fallback fonts and block elements as shapes | Accepted |
+| [0032](0032-draw-symbols-and-block-elements.md) | Draw symbols with fallback fonts and block elements as shapes | Accepted; refined by 0034 |
+| [0034](0034-bound-the-shaping-of-symbols.md) | Bound the shaping of symbols | Accepted |

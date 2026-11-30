@@ -113,6 +113,8 @@ pub struct TerminalView<'a> {
     /// just above the command editor (ADR 0026). Clicks are read back
     /// through the same shift.
     pub shift: usize,
+    /// The symbols that may be shaped with fallback fonts (ADR 0034).
+    pub glyphs: &'a crate::glyphs::Glyphs,
 }
 
 /// Rows the screen is drawn lower by (ADR 0026, 0029): its unused rows at
@@ -361,13 +363,7 @@ impl TerminalView<'_> {
         if style.hidden {
             fg = bg;
         }
-        let mut font = self.metrics.font;
-        if style.bold {
-            font.weight = iced::font::Weight::Bold;
-        }
-        if style.italic {
-            font.style = iced::font::Style::Italic;
-        }
+        let font = crate::glyphs::variant(self.metrics.font, cell);
         Look { fg, bg, font }
     }
 
@@ -435,6 +431,16 @@ impl TerminalView<'_> {
         self.flush_text(frame, row, run_start, &mut run, run_look);
     }
 
+    /// How a symbol is shaped: with fallback fonts if it may be, and
+    /// cheaply until its turn (ADR 0034).
+    fn shaping(&self, cell: &Cell) -> text::Shaping {
+        if self.glyphs.allows(cell) {
+            text::Shaping::Advanced
+        } else {
+            text::Shaping::Basic
+        }
+    }
+
     /// Draws one non-ASCII cell: a block element as rectangles filling the
     /// cell, anything else shaped with fallback fonts at the cell's place.
     fn draw_glyph(&self, frame: &mut Frame, row: usize, col: usize, cell: &Cell, look: Look) {
@@ -446,7 +452,7 @@ impl TerminalView<'_> {
                 a: look.fg.a * alpha,
                 ..look.fg
             };
-            for [x0, y0, x1, y1] in rects {
+            for [x0, y0, x1, y1] in rects.into_iter().flatten() {
                 frame.fill_rectangle(
                     Point::new(origin.x + x0 * width, origin.y + y0 * height),
                     Size::new((x1 - x0) * width, (y1 - y0) * height),
@@ -455,7 +461,11 @@ impl TerminalView<'_> {
             }
             return;
         }
-        if cell.ch == ' ' || look.fg == look.bg {
+        // Symbols in the background's colour are drawn all the same: those
+        // allowed must stay in the text cache, or output could hide and
+        // reveal them to have them all shaped again at once (ADR 0034).
+        let shaping = self.shaping(cell);
+        if cell.ch == ' ' || (look.fg == look.bg && shaping == text::Shaping::Basic) {
             return;
         }
         let mut content = String::with_capacity(4);
@@ -469,7 +479,7 @@ impl TerminalView<'_> {
             line_height: text::LineHeight::Absolute(Pixels(height)),
             font: look.font,
             align_y: Vertical::Top,
-            shaping: text::Shaping::Advanced,
+            shaping,
             ..canvas::Text::default()
         });
     }
@@ -657,11 +667,15 @@ impl TerminalView<'_> {
     }
 }
 
+/// Up to three rectangles in fractions of a cell, `[x0, y0, x1, y1]`.
+type BlockRects = [Option<[f32; 4]>; 3];
+
 /// The rectangles a block element (U+2580 to U+259F) fills in its cell, as
 /// fractions of the cell `[x0, y0, x1, y1]`, and the opacity they are drawn
 /// with (below 1 for the shades). `None` for other characters.
-fn block_rects(ch: char) -> Option<(Vec<[f32; 4]>, f32)> {
-    let full = |rects: Vec<[f32; 4]>| Some((rects, 1.0));
+fn block_rects(ch: char) -> Option<(BlockRects, f32)> {
+    let one = |rect: [f32; 4]| [Some(rect), None, None];
+    let full = |rect: [f32; 4]| Some((one(rect), 1.0));
     let eighth = |n: u32| n as f32 / 8.0;
     // Quadrants: upper left, upper right, lower left, lower right.
     let quadrants = |bits: u8| {
@@ -671,31 +685,33 @@ fn block_rects(ch: char) -> Option<(Vec<[f32; 4]>, f32)> {
             [0.0, 0.5, 0.5, 1.0],
             [0.5, 0.5, 1.0, 1.0],
         ];
-        full(
-            (0..4)
-                .filter(|bit| bits & (1 << bit) != 0)
-                .map(|bit| all[bit])
-                .collect(),
-        )
+        let mut rects: BlockRects = [None; 3];
+        let set = (0..4)
+            .filter(|bit| bits & (1 << bit) != 0)
+            .map(|bit| all[bit]);
+        for (slot, rect) in rects.iter_mut().zip(set) {
+            *slot = Some(rect);
+        }
+        Some((rects, 1.0))
     };
     match ch {
-        '\u{2580}' => full(vec![[0.0, 0.0, 1.0, 0.5]]),
+        '\u{2580}' => full([0.0, 0.0, 1.0, 0.5]),
         // Lower one to seven eighths, then the full block.
         '\u{2581}'..='\u{2588}' => {
             let n = ch as u32 - 0x2580;
-            full(vec![[0.0, 1.0 - eighth(n), 1.0, 1.0]])
+            full([0.0, 1.0 - eighth(n), 1.0, 1.0])
         }
         // Left seven eighths down to one eighth.
         '\u{2589}'..='\u{258f}' => {
             let n = 8 - (ch as u32 - 0x2588);
-            full(vec![[0.0, 0.0, eighth(n), 1.0]])
+            full([0.0, 0.0, eighth(n), 1.0])
         }
-        '\u{2590}' => full(vec![[0.5, 0.0, 1.0, 1.0]]),
-        '\u{2591}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.25)),
-        '\u{2592}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.5)),
-        '\u{2593}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.75)),
-        '\u{2594}' => full(vec![[0.0, 0.0, 1.0, eighth(1)]]),
-        '\u{2595}' => full(vec![[1.0 - eighth(1), 0.0, 1.0, 1.0]]),
+        '\u{2590}' => full([0.5, 0.0, 1.0, 1.0]),
+        '\u{2591}' => Some((one([0.0, 0.0, 1.0, 1.0]), 0.25)),
+        '\u{2592}' => Some((one([0.0, 0.0, 1.0, 1.0]), 0.5)),
+        '\u{2593}' => Some((one([0.0, 0.0, 1.0, 1.0]), 0.75)),
+        '\u{2594}' => full([0.0, 0.0, 1.0, eighth(1)]),
+        '\u{2595}' => full([1.0 - eighth(1), 0.0, 1.0, 1.0]),
         '\u{2596}' => quadrants(0b0100),
         '\u{2597}' => quadrants(0b1000),
         '\u{2598}' => quadrants(0b0001),
@@ -747,6 +763,7 @@ mod tests {
         let (rects, _) = block_rects(ch).expect("a block element");
         rects
             .iter()
+            .flatten()
             .map(|[x0, y0, x1, y1]| (x1 - x0) * (y1 - y0))
             .sum()
     }
@@ -767,10 +784,10 @@ mod tests {
         assert_eq!(coverage('\u{259b}'), 0.75);
         assert_eq!(
             block_rects('\u{259b}').expect("block").0,
-            vec![
-                [0.0, 0.0, 0.5, 0.5],
-                [0.5, 0.0, 1.0, 0.5],
-                [0.0, 0.5, 0.5, 1.0],
+            [
+                Some([0.0, 0.0, 0.5, 0.5]),
+                Some([0.5, 0.0, 1.0, 0.5]),
+                Some([0.0, 0.5, 0.5, 1.0]),
             ]
         );
         // Shades cover the cell, faintly.
@@ -871,6 +888,7 @@ mod tests {
             takes_keys: true,
             cache: &cache,
             shift: 0,
+            glyphs: &crate::glyphs::Glyphs::default(),
         };
 
         let inside = view.selection_point(Point::new(
@@ -898,6 +916,13 @@ mod tests {
                 right_half: true
             }
         );
+
+        // A symbol waits for its turn to be shaped with fallback fonts.
+        let symbol = Cell {
+            ch: '\u{e0b0}',
+            ..Cell::default()
+        };
+        assert_eq!(view.shaping(&symbol), text::Shaping::Basic);
 
         // Drawn 10 rows lower, the same pixel is 10 rows higher on the
         // screen, and the space above the first row selects row 0.
@@ -969,6 +994,7 @@ mod tests {
             takes_keys: true,
             cache: &cache,
             shift: 10,
+            glyphs: &crate::glyphs::Glyphs::default(),
         };
         // Drawn 10 rows lower, rows 14 to 23 are out of view: a drag past
         // the bottom stops at row 13.

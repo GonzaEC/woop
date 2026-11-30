@@ -18,6 +18,7 @@ use woop_config::spec::Arg;
 use crate::completion;
 use crate::editor;
 use crate::gate::{self, Consumed, Gate};
+use crate::glyphs::Glyphs;
 use crate::history::History;
 use crate::keys::{self, EditorKey, KeyAction};
 use crate::lookup;
@@ -156,6 +157,8 @@ pub struct Pane {
     used_rows: usize,
     /// The shift and focus the cached drawing was made with.
     drawn: std::cell::Cell<Option<(usize, bool)>>,
+    /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
+    glyphs: Glyphs,
 }
 
 /// A completion waiting for its directory listing.
@@ -228,6 +231,7 @@ impl Pane {
             listing: false,
             used_rows: 0,
             drawn: std::cell::Cell::new(None),
+            glyphs: Glyphs::default(),
             specs,
         }
     }
@@ -245,6 +249,18 @@ impl Pane {
         }
     }
 
+    /// Whether symbols on the screen wait to be shaped (ADR 0034).
+    pub fn glyphs_pending(&self) -> bool {
+        self.glyphs.pending()
+    }
+
+    /// Shapes some more of the symbols that wait.
+    pub fn shape_more_glyphs(&mut self) {
+        if self.glyphs.step(&self.screen, self.metrics.font) {
+            self.cache.clear();
+        }
+    }
+
     /// The title the running program set, if any.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref().filter(|title| !title.is_empty())
@@ -257,6 +273,9 @@ impl Pane {
     pub fn restyle(&mut self, metrics: Metrics, bindings: Arc<Bindings>) {
         self.bindings = bindings;
         self.metrics = metrics;
+        // With another font every symbol is shaped again.
+        self.glyphs.clear();
+        self.glyphs.step(&self.screen, self.metrics.font);
         self.cache.clear();
     }
 
@@ -527,6 +546,7 @@ impl Pane {
             takes_keys: focused,
             cache: &self.cache,
             shift,
+            glyphs: &self.glyphs,
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -1171,6 +1191,7 @@ impl Pane {
         self.stale = false;
         self.screen = Terminal::screen(self.session.terminal());
         self.used_rows = crate::view::used_rows(&self.screen);
+        self.glyphs.step(&self.screen, self.metrics.font);
         self.cache.clear();
     }
 }
