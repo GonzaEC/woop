@@ -43,6 +43,10 @@ pub fn git_names(start: &Path, which: GitNames) -> Vec<String> {
     };
     let mut names = Vec::new();
     let mut budget = MAX_VISITS;
+    // Not through a link, as with the repository itself.
+    if !may_follow(&git.join("refs")) {
+        return Vec::new();
+    }
     let branches = matches!(which, GitNames::Branches | GitNames::Refs);
     let tags = matches!(which, GitNames::Tags | GitNames::Refs);
     if branches {
@@ -351,6 +355,24 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[cfg(windows)]
+    #[test]
+    fn refs_behind_a_junction_are_not_listed() {
+        let root = temp("refs-junction");
+        let far = root.join("far");
+        std::fs::create_dir_all(far.join("heads")).expect("create");
+        std::fs::write(far.join("heads/secret"), "x").expect("write");
+        std::fs::create_dir_all(root.join(".git")).expect("create");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(root.join(".git").join("refs"))
+            .arg(&far)
+            .output()
+            .expect("mklink");
+        assert!(made.status.success(), "{made:?}");
+        assert!(git_names(&root, GitNames::Refs).is_empty());
+    }
+
     #[test]
     fn a_junction_on_the_way_to_the_repository_is_not_followed() {
         let root = temp("junction");

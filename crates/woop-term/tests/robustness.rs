@@ -237,8 +237,8 @@ proptest! {
                     }
                 }
                 Op::Select(kind, r1, c1, r2, c2) => {
-                    term.start_selection(kind, SelectionPoint::new(r1, c1));
-                    term.extend_selection(SelectionPoint::new(r2, c2));
+                    term.start_selection(kind, half(r1, c1));
+                    term.extend_selection(half(r2, c2));
                 }
             }
             check_invariants(&term);
@@ -268,8 +268,8 @@ proptest! {
                     }
                 }
                 Op::Select(kind, r1, c1, r2, c2) => {
-                    term.start_selection(kind, SelectionPoint::new(r1, c1));
-                    term.extend_selection(SelectionPoint::new(r2, c2));
+                    term.start_selection(kind, half(r1, c1));
+                    term.extend_selection(half(r2, c2));
                 }
             }
         }
@@ -472,5 +472,14 @@ proptest! {
         if let Some(bytes) = input::encode_key(key, modifiers, mode) {
             prop_assert!(!bytes.is_empty());
         }
+    }
+}
+
+/// A point on either half of a cell.
+fn half(row: usize, col: usize) -> SelectionPoint {
+    SelectionPoint {
+        row,
+        col,
+        right_half: (row + col) % 2 == 1,
     }
 }

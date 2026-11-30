@@ -92,6 +92,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
   - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
   - Batch files as agents or shell receive their arguments through `cmd.exe` (also in the agent sessions review).
+  - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
 
 
 ## Milestones

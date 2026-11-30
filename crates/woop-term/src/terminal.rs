@@ -737,6 +737,11 @@ impl Terminal {
                 text.push('\n');
             }
         }
+        // A drag that ends on a blank row takes no line break with it, which
+        // would run a command when pasted.
+        if !range.is_block && text.ends_with('\n') {
+            text.pop();
+        }
         if selection.ty == SelectionType::Lines {
             text.push('\n');
         }
@@ -748,6 +753,10 @@ impl Terminal {
     fn push_cells(&self, text: &mut String, line: Line, start: usize, end: usize) -> bool {
         let grid = self.term.grid();
         let row = &grid[line];
+        // A block selection can start past the last column.
+        if start > end || start >= grid.columns() {
+            return false;
+        }
         let spacer = |col: usize| row[Column(col)].flags.contains(Flags::WIDE_CHAR_SPACER);
         // The right half of a wide character selects all of it.
         let start = if start > 0 && spacer(start) {

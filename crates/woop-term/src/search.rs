@@ -274,4 +274,42 @@ mod tests {
         assert!(copy("ab漢", 0).starts_with("ab"));
         assert_eq!(copy("a漢b", 0).trim_end(), "a漢");
     }
+
+    #[test]
+    fn a_block_selection_past_the_last_column_is_copied_without_a_panic() {
+        use crate::{SelectionKind, SelectionPoint};
+        for (from, to) in [(true, false), (false, true), (true, true), (false, false)] {
+            let mut terminal = Terminal::new(TerminalSize::new(4, 10));
+            terminal.advance(b"0123456789\r\n0123456789");
+            let point = |row, right_half| SelectionPoint {
+                row,
+                col: 9,
+                right_half,
+            };
+            terminal.start_selection(SelectionKind::Block, point(0, from));
+            terminal.extend_selection(point(1, to));
+            let _ = terminal.selection_text();
+        }
+    }
+
+    #[test]
+    fn dragging_past_the_text_copies_no_line_break() {
+        use crate::{SelectionKind, SelectionPoint};
+        let mut terminal = Terminal::new(TerminalSize::new(4, 10));
+        terminal.advance(b"xy\r\nab");
+        let copy = |terminal: &mut Terminal, kind, row| {
+            terminal.start_selection(kind, SelectionPoint::new(0, 0));
+            terminal.extend_selection(SelectionPoint {
+                row,
+                col: 5,
+                right_half: true,
+            });
+            terminal.selection_text().unwrap_or_default()
+        };
+        let simple = SelectionKind::Simple;
+        assert_eq!(copy(&mut terminal, simple, 1), "xy\nab");
+        assert_eq!(copy(&mut terminal, simple, 2), "xy\nab");
+        terminal.advance(b"\x1b[2J\x1b[Hxy");
+        assert_eq!(copy(&mut terminal, simple, 1), "xy");
+    }
 }

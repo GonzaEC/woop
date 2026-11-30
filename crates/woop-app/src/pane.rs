@@ -518,12 +518,7 @@ impl Pane {
             self.branch_reads += 1;
         }
         let task = if turned_on && !self.reading_branch {
-            self.reading_branch = true;
-            let read = self.branch_reads;
-            let directory = self.session.terminal().current_directory();
-            let reading = read_branch(directory.map(native_path));
-            let reading = Task::perform(reading, move |branch| Message::Branch(read, branch));
-            Task::batch([task, reading])
+            Task::batch([task, self.start_branch_read()])
         } else {
             task
         };
@@ -619,6 +614,11 @@ impl Pane {
             }
             Message::Branch(read, branch) => {
                 self.reading_branch = false;
+                if read != self.branch_reads {
+                    // The directory may be another one by now.
+                    self.branch = None;
+                    return self.start_branch_read();
+                }
                 if read == self.branch_reads {
                     self.branch = branch;
                 }
@@ -1521,6 +1521,15 @@ impl Pane {
         i32::try_from(low.min(self.session.terminal().history_size())).unwrap_or(0)
     }
 
+    /// Reads the branch of the directory the shell is in now.
+    fn start_branch_read(&mut self) -> Task<Message> {
+        self.reading_branch = true;
+        let read = self.branch_reads;
+        let directory = self.session.terminal().current_directory();
+        let reading = read_branch(directory.map(native_path));
+        Task::perform(reading, move |branch| Message::Branch(read, branch))
+    }
+
     /// Looks for `text` in what the pane shows and kept, going to the
     /// previous (negative) or next match; nothing is marked without it.
     pub fn search(&mut self, text: &str, direction: i32) -> Found {
@@ -1617,7 +1626,9 @@ fn completes_paths(line: &str, path: &completion::PathRequest) -> bool {
 
 /// Whether a command read from the screen is what it looks like.
 fn is_plain(command: &str) -> bool {
-    let hidden = |ch: char| ch != '\n' && (ch.is_control() || completion::is_deceptive(ch));
+    let hidden = |ch: char| {
+        ch == '\u{a0}' || ch != '\n' && (ch.is_control() || completion::is_deceptive(ch))
+    };
     !command.chars().any(hidden)
 }
 

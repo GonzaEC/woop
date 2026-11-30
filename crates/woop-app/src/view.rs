@@ -949,9 +949,13 @@ pub fn hidden_prompt(screen: &Screen, editor_active: bool) -> Option<usize> {
     let waiting = screen.awaiting_command.filter(|_| editor_active)?;
     let block = screen.blocks.iter().find(|block| block.id == waiting)?;
     let (prompt, (row, col)) = (block.prompt_row?, block.input?);
+    // On one row, and from its start: what else is there is output.
+    if prompt != row || block.prompt_col != 0 {
+        return None;
+    }
     let rest = screen.row(row).get(col..)?.iter().all(is_blank);
     let below = (row + 1..screen.rows).all(|row| screen.row(row).iter().all(is_blank));
-    (prompt <= row && rest && below).then_some(prompt)
+    (rest && below).then_some(prompt)
 }
 
 /// Up to three rectangles in fractions of a cell, `[x0, y0, x1, y1]`.
@@ -1120,6 +1124,19 @@ mod tests {
     }
 
     #[test]
+    fn output_on_the_row_of_the_prompt_is_never_hidden() {
+        // Without a final line break, the prompt follows the output.
+        let screen = at_prompt("no newline");
+        assert_eq!(hidden_prompt(&screen, true), None);
+        // A prompt of two rows, over text that was there.
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(8, 30));
+        let first = "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\ntwo\x1b[2;1H";
+        terminal.advance(first.as_bytes());
+        terminal.advance(b"\x1b]133;D;0\x07\x1b]133;A\x07~\r\n$ \x1b[K\x1b]133;B\x07");
+        assert_eq!(hidden_prompt(&terminal.screen(), true), None);
+    }
+
+    #[test]
     fn coloured_blank_rows_are_in_use() {
         let screen = at_prompt("one\r\n\x1b[41m    \x1b[0m\r\n");
         let prompt = hidden_prompt(&screen, true).expect("hidden");
@@ -1134,6 +1151,7 @@ mod tests {
         let block = |state, exit_code, duration| ScreenBlock {
             id: 1,
             prompt_row: Some(0),
+            prompt_col: 0,
             input: None,
             rows: 0..1,
             state,

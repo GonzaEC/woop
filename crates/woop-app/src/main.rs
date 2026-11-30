@@ -2115,32 +2115,35 @@ fn start_shell<S, E: std::fmt::Display>(
     }
 }
 
-/// Those of `directories` that are still there. Looked at on a thread of
+/// Those of `directories` that are still there. Looked at on threads of
 /// their own and for a limited time: a drive that does not answer must not
 /// keep the window from opening. On Windows, none reached through a link,
 /// which could lead to a network share.
 fn still_there(directories: Vec<std::path::PathBuf>) -> HashSet<std::path::PathBuf> {
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
     let (sender, receiver) = std::sync::mpsc::channel();
-    let started = std::thread::Builder::new()
-        .name("woop-restore".to_owned())
-        .spawn(move || {
-            for directory in directories {
-                if !behind_link(&directory) && directory.is_dir() && sender.send(directory).is_err()
-                {
-                    break;
-                }
-            }
-        });
-    let mut found = HashSet::new();
-    if started.is_err() {
-        return found;
+    // A thread for each, so one that does not answer holds up no other.
+    let different: HashSet<_> = directories.into_iter().collect();
+    let mut waiting = 0;
+    for directory in different {
+        let sender = sender.clone();
+        let started = std::thread::Builder::new()
+            .name("woop-restore".to_owned())
+            .spawn(move || {
+                let there = !behind_link(&directory) && directory.is_dir();
+                let _ = sender.send(there.then_some(directory));
+            });
+        waiting += usize::from(started.is_ok());
     }
+    let mut found = HashSet::new();
     let deadline = std::time::Instant::now() + LIMIT;
-    while let Ok(directory) =
-        receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-    {
-        found.insert(directory);
+    while waiting > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(there) = receiver.recv_timeout(left) else {
+            break;
+        };
+        waiting -= 1;
+        found.extend(there);
     }
     found
 }

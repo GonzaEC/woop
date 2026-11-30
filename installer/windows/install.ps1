@@ -16,7 +16,8 @@ $Destination = [System.IO.Path]::GetFullPath($Destination)
 # Never over a folder that holds something else.
 $marker = Join-Path $Destination 'woop.exe'
 $own = 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'uninstall.ps1'
-$foreign = Get-ChildItem -LiteralPath $Destination -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $own }
+$foreign = if (Test-Path -LiteralPath $Destination) { Get-ChildItem -LiteralPath $Destination -Force } else { @() }
+$foreign = $foreign | Where-Object { $_.Name -notin $own }
 if ($foreign) {
     throw "$Destination holds files that are not of Woop."
 }
@@ -30,6 +31,9 @@ if (-not (Test-Path $cargo)) { throw "Rust is needed to build Woop; cargo was no
 # current folder, which could be anyone's. The result goes where it is
 # copied from, whatever is configured.
 $target = Join-Path $root 'target\installer'
+$built = Join-Path $target 'release\woop.exe'
+# Never an older one, should the build leave its result elsewhere.
+if (Test-Path -LiteralPath $built) { Remove-Item -LiteralPath $built -Confirm:$false }
 Push-Location -LiteralPath $root
 $stack = $env:RUST_MIN_STACK
 $env:RUST_MIN_STACK = '67108864'
@@ -37,6 +41,7 @@ try {
     Write-Output 'Building Woop. The first time takes several minutes.'
     & $cargo build --release --locked -p woop-app --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+    if (-not (Test-Path -LiteralPath $built)) { throw "The build left nothing in $built." }
 } finally {
     $env:RUST_MIN_STACK = $stack
     Pop-Location
@@ -44,7 +49,7 @@ try {
 
 [System.IO.Directory]::CreateDirectory($Destination) | Out-Null
 $files = [ordered]@{
-    'woop.exe'          = Join-Path $target 'release\woop.exe'
+    'woop.exe'          = $built
     'woop.ico'          = Join-Path $root 'crates\woop-app\icons\woop.ico'
     'LICENSE.txt'       = Join-Path $root 'LICENSE'
     'Inter-LICENSE.txt' = Join-Path $root 'crates\woop-app\fonts\Inter-LICENSE.txt'
