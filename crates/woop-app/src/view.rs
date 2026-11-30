@@ -110,6 +110,10 @@ pub struct TerminalView<'a> {
     pub shift: usize,
     /// The symbols that may be shaped with fallback fonts (ADR 0034).
     pub glyphs: &'a crate::glyphs::Glyphs,
+    /// What is searched, to mark it.
+    pub search: Option<&'a woop_term::Query>,
+    /// The command kept in view above its output.
+    pub strip: Option<&'a str>,
 }
 
 /// Rows the screen is drawn lower by (ADR 0026, 0029): its unused rows at
@@ -208,6 +212,10 @@ impl canvas::Program<Message> for TerminalView<'_> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
+                if self.strip.is_some() && position.y < self.strip_height() {
+                    let jump = Message::Key(keys::KeyAction::JumpBlock(-1));
+                    return Some(Action::publish(jump).and_capture());
+                }
                 if let Some((block, tool)) = self.tool_at(position, bounds.width) {
                     return Some(Action::publish(tool_message(tool, block)).and_capture());
                 }
@@ -319,7 +327,9 @@ impl canvas::Program<Message> for TerminalView<'_> {
                 self.draw_row(frame, row);
             }
             self.draw_blocks(frame);
+            self.draw_matches(frame);
             self.draw_cursor(frame);
+            self.draw_strip(frame);
         });
         let mut layers = vec![geometry];
         // Over the cached drawing, only while the pointer is on a block.
@@ -608,6 +618,61 @@ impl TerminalView<'_> {
                 });
             }
         }
+    }
+
+    /// Washes what the search finds on the screen, over the text.
+    fn draw_matches(&self, frame: &mut Frame) {
+        let Some(query) = self.search else {
+            return;
+        };
+        let wash = Color {
+            a: 0.28,
+            ..self.palette.warning
+        };
+        for row in 0..self.screen.rows {
+            for columns in query.columns(self.screen.row(row)) {
+                frame.fill_rectangle(
+                    self.origin(row, columns.start),
+                    Size::new(
+                        columns.len() as f32 * self.metrics.cell_width,
+                        self.metrics.cell_height,
+                    ),
+                    wash,
+                );
+            }
+        }
+    }
+
+    /// Height of the strip that keeps a command in view.
+    fn strip_height(&self) -> f32 {
+        self.metrics.cell_height + 12.0
+    }
+
+    /// Keeps the command of a block whose prompt is above the view on a
+    /// strip over its first rows (ADR 0037).
+    fn draw_strip(&self, frame: &mut Frame) {
+        let Some(command) = self.strip else {
+            return;
+        };
+        let style = crate::ui::Style::from(self.palette);
+        let height = self.strip_height();
+        let width = frame.width();
+        frame.fill_rectangle(Point::ORIGIN, Size::new(width, height), style.card);
+        frame.fill_rectangle(Point::new(0.0, height), Size::new(width, 1.0), style.line);
+        frame.fill_text(canvas::Text {
+            content: command.chars().take(self.screen.cols).collect(),
+            position: Point::new(PADDING, 6.0),
+            color: style.text,
+            size: Pixels(self.metrics.font_size),
+            line_height: text::LineHeight::Absolute(Pixels(self.metrics.cell_height)),
+            font: Font {
+                weight: iced::font::Weight::Bold,
+                ..self.metrics.font
+            },
+            align_y: Vertical::Top,
+            shaping: text::Shaping::Basic,
+            ..canvas::Text::default()
+        });
     }
 
     /// Washes the prompt row of failed blocks, under the text.
@@ -972,6 +1037,8 @@ mod tests {
             cache: &cache,
             shift: 0,
             glyphs: &crate::glyphs::Glyphs::default(),
+            search: None,
+            strip: None,
         };
 
         let inside = view.selection_point(Point::new(
@@ -1078,6 +1145,8 @@ mod tests {
             cache: &cache,
             shift: 10,
             glyphs: &crate::glyphs::Glyphs::default(),
+            search: None,
+            strip: None,
         };
         // Drawn 10 rows lower, rows 14 to 23 are out of view: a drag past
         // the bottom stops at row 13.

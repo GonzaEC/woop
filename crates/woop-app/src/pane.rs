@@ -8,7 +8,8 @@ use iced::widget::text_editor::{self, Content};
 use iced::widget::{canvas, column, container, stack};
 use iced::{Element, Length, Task, clipboard};
 use woop_term::{
-    Screen, SelectionKind, SelectionPoint, Session, Terminal, TerminalEvent, TerminalSize, input,
+    Found, Query, Screen, SelectionKind, SelectionPoint, Session, Terminal, TerminalEvent,
+    TerminalSize, input,
 };
 
 use woop_term::shell_integration::Shell;
@@ -177,6 +178,10 @@ pub struct Pane {
     drawn: std::cell::Cell<Option<(usize, bool)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
     glyphs: Glyphs,
+    /// What is searched in the pane.
+    search: Option<Query>,
+    /// The block whose prompt is above the view, and its command.
+    strip: Option<(u64, String)>,
     /// The git branch of the directory, at the last prompt.
     branch: Option<String>,
     /// What the program is doing, for agent sessions only (ADR 0033).
@@ -254,6 +259,8 @@ impl Pane {
             used_rows: 0,
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
+            search: None,
+            strip: None,
             branch: None,
             activity: None,
             specs,
@@ -669,6 +676,13 @@ impl Pane {
             cache: &self.cache,
             shift,
             glyphs: &self.glyphs,
+            search: self.search.as_ref(),
+            // Not while the output sits low, with room above it.
+            strip: self
+                .strip
+                .as_ref()
+                .filter(|(_, command)| shift == 0 && !command.is_empty())
+                .map(|(_, command)| command.as_str()),
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -1319,10 +1333,55 @@ impl Pane {
         }
     }
 
+    /// Looks for `text` in what the pane shows and kept, going to the
+    /// previous (negative) or next match; nothing is marked without it.
+    pub fn search(&mut self, text: &str, direction: i32) -> Found {
+        self.search = Query::new(text);
+        let terminal = self.session.terminal_mut();
+        let found = match &self.search {
+            Some(query) => terminal.find(query, direction),
+            None => {
+                terminal.clear_selection();
+                Found::default()
+            }
+        };
+        self.refresh();
+        found
+    }
+
+    /// Goes to the previous (negative) or next command that failed.
+    pub fn jump_to_failed(&mut self, direction: i32) {
+        if self.session.terminal_mut().jump_to_failed(direction) {
+            self.refresh();
+        }
+    }
+
+    /// The command of the first block in view, if its prompt is above. Its
+    /// text is read once for each block.
+    fn read_strip(&mut self) {
+        let above = self
+            .screen
+            .blocks
+            .first()
+            .filter(|block| block.prompt_row.is_none() && block.rows.start == 0)
+            .map(|block| block.id);
+        let Some(id) = above else {
+            self.strip = None;
+            return;
+        };
+        if self.strip.as_ref().is_some_and(|(known, _)| *known == id) {
+            return;
+        }
+        let command = self.session.terminal().block_command(id);
+        let first = command.as_deref().and_then(|text| text.lines().next());
+        self.strip = Some((id, first.unwrap_or_default().to_owned()));
+    }
+
     fn refresh(&mut self) {
         self.stale = false;
         self.screen = Terminal::screen(self.session.terminal());
         self.used_rows = crate::view::used_rows(&self.screen);
+        self.read_strip();
         self.glyphs.step(&self.screen, self.metrics.font);
         self.cache.clear();
     }

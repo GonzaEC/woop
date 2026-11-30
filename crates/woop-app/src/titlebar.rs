@@ -9,7 +9,7 @@ use crate::Message;
 use crate::ui::{self, Icon, Style};
 
 /// Height of the bar.
-const HEIGHT: f32 = 44.0;
+pub const HEIGHT: f32 = 44.0;
 
 /// Room kept for the buttons on each side of the search.
 const SIDES: f32 = 120.0;

@@ -19,6 +19,8 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - **Settings (ADR 0036):** security review of writing the configuration file and of what a program on the line of an agent or shell can be; contrast of the new themes.
 
+- **Search (ADR 0037):** the cost of one search over a full scrollback, and of marking matches and reading the strip on each refresh, in release; robustness properties for `Terminal::find`.
+
 ## Pending manual tests
 
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
@@ -28,3 +30,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The studio interface (ADR 0035): moving, resizing, maximizing (the taskbar must stay visible) and closing the window on Windows and Linux; the native title bar on macOS; both themes; splits; the completion card; several scale factors.
 - The session menu (rename, split, move, close, its place when the list is scrolled), the folder picker on Windows and macOS, and the button that runs the command.
 - The settings: every control, shortcut recording on each platform, editing the file by hand meanwhile, and the animations on and off.
+- The search, the strip with the command, and going to failed commands.

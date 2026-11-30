@@ -53,6 +53,9 @@ pub fn label(command: Command) -> &'static str {
         Command::NextAttention => "Go to the next session that needs you",
         Command::RenameSession => "Rename session",
         Command::Settings => "Open settings",
+        Command::Search => "Search in the output",
+        Command::PreviousFailed => "Go to previous failed command",
+        Command::NextFailed => "Go to next failed command",
     }
 }
 

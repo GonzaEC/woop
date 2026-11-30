@@ -56,11 +56,17 @@ pub enum Action {
     RenameSession,
     /// Open the settings.
     Settings,
+    /// Search in the output.
+    Search,
+    /// Move the view to the previous command that failed.
+    PreviousFailed,
+    /// Move the view to the next command that failed.
+    NextFailed,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 28] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -86,6 +92,9 @@ impl Action {
         Self::NextAttention,
         Self::RenameSession,
         Self::Settings,
+        Self::Search,
+        Self::PreviousFailed,
+        Self::NextFailed,
     ];
 
     /// The name used in the configuration file.
@@ -116,6 +125,9 @@ impl Action {
             Self::NextAttention => "next-attention",
             Self::RenameSession => "rename-session",
             Self::Settings => "settings",
+            Self::Search => "search",
+            Self::PreviousFailed => "previous-failed",
+            Self::NextFailed => "next-failed",
         }
     }
 

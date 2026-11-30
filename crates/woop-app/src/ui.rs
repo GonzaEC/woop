@@ -297,6 +297,10 @@ pub enum Icon {
     Enter,
     /// The settings.
     Settings,
+    /// The previous one.
+    Up,
+    /// The next one.
+    Down,
     /// A directory.
     Folder,
 }
@@ -431,6 +435,8 @@ impl Icon {
                 &[(10.0, 3.0), (10.0, 7.0)],
                 &[(6.0, 9.0), (6.0, 13.0)],
             ],
+            Self::Up => &[&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]],
+            Self::Down => &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]],
             Self::Folder => &[&[
                 (2.5, 12.5),
                 (2.5, 4.0),

@@ -114,6 +114,12 @@ pub enum Message {
     WindowMaximize,
     /// The window's close button was clicked.
     WindowClose,
+    /// A key was pressed while the search is open.
+    SearchKey(keyboard::Key, keyboard::Modifiers, Option<String>),
+    /// Go to the previous (negative) or next match.
+    SearchGo(i32),
+    /// The search's close button was clicked.
+    SearchClose,
     /// The title bar's settings button was clicked.
     SettingsClicked,
     /// Something happened in the settings.
@@ -186,6 +192,16 @@ enum SessionKind {
     },
 }
 
+/// An open search.
+struct Search {
+    /// The pane searched.
+    pane: PaneId,
+    /// The text looked for.
+    text: String,
+    /// What was found last.
+    found: woop_term::Found,
+}
+
 /// An open session menu.
 struct SessionMenu {
     /// The session, by its tab's id.
@@ -246,6 +262,8 @@ struct Woop {
     window_focused: bool,
     /// The settings, while they are open in place of the panes.
     settings: Option<settings::Settings>,
+    /// The search, while it is open. It then takes every key.
+    search: Option<Search>,
     /// When the palette or menu that is open was opened.
     opened: Option<std::time::Instant>,
     window_size: iced::Size,
@@ -299,6 +317,7 @@ impl Woop {
             window_focused: true,
             settings: None,
             opened: None,
+            search: None,
             window_size: iced::Size::new(1100.0, 700.0),
             sidebar_scrolled: 0.0,
             session_menu: None,
@@ -392,7 +411,10 @@ impl Woop {
 
     /// Whether something takes every key, so none may reach a pane.
     fn takes_keys(&self) -> bool {
-        self.overlay_open() || self.renaming.is_some() || self.settings.is_some()
+        self.overlay_open()
+            || self.renaming.is_some()
+            || self.settings.is_some()
+            || self.search.is_some()
     }
 
     /// Whether the agent of tab `tab` waits for the user, who has not seen
@@ -408,6 +430,12 @@ impl Woop {
     /// one came to need the user while the window is in the background, the
     /// system marks the window.
     fn follow_attention(&mut self) -> Task<Message> {
+        // The search ends with its pane, or once another one is used.
+        if let Some(search) = &self.search
+            && self.focused() != Some(search.pane)
+        {
+            self.close_search();
+        }
         let tabs = &self.tabs;
         let gone = |id: u64| !tabs.iter().any(|tab| tab.id == id);
         if !self.sidebar_open || self.renaming.as_ref().is_some_and(|(id, _)| gone(*id)) {
@@ -454,11 +482,136 @@ impl Woop {
         }
     }
 
+    /// Opens the search of the focused pane, or goes back to the one open.
+    fn open_search(&mut self) -> Task<Message> {
+        if let Some(pane) = self.focused()
+            && self.settings.is_none()
+        {
+            self.close_search();
+            self.search = Some(Search {
+                pane,
+                text: String::new(),
+                found: woop_term::Found::default(),
+            });
+        }
+        Task::none()
+    }
+
+    fn close_search(&mut self) {
+        if let Some(search) = self.search.take()
+            && let Some(pane) = self.panes.get_mut(&search.pane)
+        {
+            pane.search("", -1);
+        }
+    }
+
+    /// Goes to the previous (negative) or next match.
+    fn search_go(&mut self, direction: i32) {
+        if let Some(search) = &mut self.search
+            && let Some(pane) = self.panes.get_mut(&search.pane)
+        {
+            search.found = pane.search(&search.text, direction);
+        }
+    }
+
+    /// A key pressed while the search is open.
+    fn search_key(
+        &mut self,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+        typed: Option<&str>,
+    ) -> Task<Message> {
+        use keyboard::key::Named;
+        let Some(search) = &mut self.search else {
+            return Task::none();
+        };
+        match key {
+            keyboard::Key::Named(Named::Escape) => {
+                self.close_search();
+                return self.focus_current();
+            }
+            keyboard::Key::Named(Named::Enter) => {
+                self.search_go(if modifiers.shift() { 1 } else { -1 });
+            }
+            keyboard::Key::Named(Named::ArrowUp) => self.search_go(-1),
+            keyboard::Key::Named(Named::ArrowDown) => self.search_go(1),
+            keyboard::Key::Named(Named::Backspace) => {
+                search.text.pop();
+                self.search_again();
+            }
+            _ if modifiers.control() || modifiers.logo() => {}
+            _ => {
+                let before = search.text.len();
+                for ch in typed.unwrap_or_default().chars() {
+                    let room = search.text.chars().count() < woop_term::MAX_QUERY_CHARS;
+                    if room && !ch.is_control() && !completion::is_deceptive(ch) {
+                        search.text.push(ch);
+                    }
+                }
+                if search.text.len() != before {
+                    self.search_again();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// The text changed: searched again from the latest output.
+    fn search_again(&mut self) {
+        if let Some(search) = &self.search
+            && let Some(pane) = self.panes.get_mut(&search.pane)
+        {
+            pane.search("", -1);
+        }
+        self.search_go(-1);
+    }
+
+    /// The search's bar, over the top right of the panel.
+    fn search_bar<'a>(&self, search: &Search, style: ui::Style) -> Element<'a, Message> {
+        let text = if search.text.is_empty() {
+            ui::label("Search in the output", ui::TEXT, style.muted)
+        } else {
+            let text = format!(
+                "{}\u{2502}",
+                glyphs::drawable_text(&search.text, ui::font())
+            );
+            ui::label(text, ui::TEXT, style.text)
+        };
+        let count = match (search.text.is_empty(), search.found.total) {
+            (true, _) => String::new(),
+            (false, 0) => "No matches".to_owned(),
+            (false, total) => format!("{} of {total}", search.found.index),
+        };
+        let bar = row![
+            ui::Icon::Search.view(15.0, style.muted),
+            container(text).width(Length::Fixed(190.0)).clip(true),
+            ui::label(count, ui::SMALL, style.muted),
+            ui::icon_button(ui::Icon::Up, style, Message::SearchGo(-1)),
+            ui::icon_button(ui::Icon::Down, style, Message::SearchGo(1)),
+            ui::icon_button(ui::Icon::Close, style, Message::SearchClose),
+        ]
+        .spacing(6)
+        .align_y(iced::alignment::Vertical::Center);
+        let card = container(bar)
+            .padding([4.0, 10.0])
+            .style(ui::surface(style.card, style.line, 8.0));
+        container(iced::widget::opaque(card))
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .padding(iced::Padding {
+                top: titlebar::HEIGHT + 8.0,
+                right: 20.0,
+                ..iced::Padding::ZERO
+            })
+            .into()
+    }
+
     /// Opens the settings, or closes them.
     fn toggle_settings(&mut self) -> Task<Message> {
         self.command_palette = None;
         self.session_menu = None;
         self.renaming = None;
+        self.close_search();
         self.settings = match self.settings {
             Some(_) => None,
             None => Some(settings::Settings::new(&self.config)),
@@ -779,6 +932,14 @@ impl Woop {
             Message::WindowClose => {
                 return iced::window::latest().and_then(iced::window::close);
             }
+            Message::SearchKey(key, modifiers, text) => {
+                return self.search_key(&key, modifiers, text.as_deref());
+            }
+            Message::SearchGo(direction) => self.search_go(direction),
+            Message::SearchClose => {
+                self.close_search();
+                return self.focus_current();
+            }
             Message::SettingsClicked => return self.toggle_settings(),
             Message::Settings(event) => return self.settings_event(event),
             Message::Frame => {}
@@ -949,6 +1110,9 @@ impl Woop {
         // The same structure whether the palette is open or not, so opening
         // it does not rebuild the panes' widget state.
         let mut layers = stack![window];
+        if let Some(search) = &self.search {
+            layers = layers.push(self.search_bar(search, style));
+        }
         // While the sidebar's edge is held, the mouse belongs to it; while a
         // session is renamed, a click keeps the name.
         let blank = || {
@@ -991,6 +1155,10 @@ impl Woop {
             Subscription::run(config_listener),
             iced::window::events().filter_map(window_focus),
         ];
+        // Not while the palette is open over it.
+        if self.search.is_some() && !self.overlay_open() {
+            subscriptions.push(keyboard::listen().filter_map(search_key_press));
+        }
         if self.settings.is_some() {
             subscriptions.push(keyboard::listen().filter_map(settings_key_press));
         }
@@ -1103,6 +1271,18 @@ impl Woop {
             }
             Command::NextAttention => self.next_attention(),
             Command::Settings => self.toggle_settings(),
+            Command::Search => self.open_search(),
+            Command::PreviousFailed | Command::NextFailed => {
+                let direction = if command == Command::NextFailed {
+                    1
+                } else {
+                    -1
+                };
+                if let Some(pane) = self.focused().and_then(|id| self.panes.get_mut(&id)) {
+                    pane.jump_to_failed(direction);
+                }
+                Task::none()
+            }
             Command::RenameSession => {
                 self.rename(self.active);
                 Task::none()
@@ -1700,6 +1880,23 @@ fn menu_key_press(event: keyboard::Event) -> Option<Message> {
     }
 }
 
+/// A key press while the search is open.
+fn search_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            text,
+            ..
+        } => Some(Message::SearchKey(
+            key,
+            modifiers,
+            text.map(|text| text.to_string()),
+        )),
+        _ => None,
+    }
+}
+
 /// A key press while the settings are open.
 fn settings_key_press(event: keyboard::Event) -> Option<Message> {
     match event {
@@ -1754,6 +1951,7 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::NextAttention
         | Command::RenameSession
         | Command::Settings
+        | Command::Search
         | Command::ToggleSidebar => false,
         Command::ClosePane
         | Command::SplitRight
@@ -1768,6 +1966,8 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::ScrollToBottom
         | Command::PreviousBlock
         | Command::NextBlock
+        | Command::PreviousFailed
+        | Command::NextFailed
         | Command::CopySelection
         | Command::Paste => true,
     }

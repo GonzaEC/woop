@@ -424,6 +424,27 @@ impl BlockList {
         Some(block.collapsed)
     }
 
+    /// Expands the collapsed block that hides grid line `line`, if any.
+    pub(crate) fn expand_at<T>(&mut self, term: &Term<T>, line: i32) {
+        if fold_containing(&self.folds(term), line).is_none() {
+            return;
+        }
+        let row = line + term.grid().history_size() as i32;
+        let hides = |block: &Block| {
+            self.rows(term, block).is_some_and(|rows| {
+                let after = rows.output.is_some_and(|output| output as i32 <= row);
+                after && rows.end.is_some_and(|end| row < end as i32)
+            })
+        };
+        let index = self
+            .blocks
+            .iter()
+            .position(|block| block.collapsed && hides(block));
+        if let Some(index) = index {
+            self.blocks[index].collapsed = false;
+        }
+    }
+
     /// Grid lines hidden by collapsed blocks, as sorted, non-overlapping
     /// `[first, end)` ranges, found in one walk over the grid.
     pub(crate) fn folds<T>(&self, term: &Term<T>) -> Vec<(i32, i32)> {
@@ -642,13 +663,22 @@ impl BlockList {
         visible
     }
 
-    /// Returns the row of every block's prompt, counted from the top of the
+    /// Returns the row of the prompt of every wanted block, counted from the top of the
     /// scrollback, in one walk over the grid.
-    pub(crate) fn prompt_rows<T>(&self, term: &Term<T>) -> Vec<usize> {
+    pub(crate) fn prompt_rows<T>(
+        &self,
+        term: &Term<T>,
+        wanted: impl Fn(&Block) -> bool,
+    ) -> Vec<usize> {
         let grid = term.grid();
         let top = grid.topmost_line().0;
         let mut rows = Vec::with_capacity(self.blocks.len());
-        let mut prompts = self.blocks.iter().map(|block| block.prompt.line).peekable();
+        let mut prompts = self
+            .blocks
+            .iter()
+            .filter(|block| wanted(block))
+            .map(|block| block.prompt.line)
+            .peekable();
         let mut line = 0;
         for (absolute, row) in (top..=grid.bottommost_line().0).enumerate() {
             while prompts.peek().is_some_and(|&prompt| prompt == line) {
