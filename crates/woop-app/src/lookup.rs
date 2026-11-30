@@ -92,6 +92,25 @@ pub fn git_names(start: &Path, which: GitNames) -> Vec<String> {
 /// contains `start`: `.git`, or the directory a `.git` file names (linked
 /// working trees and submodules), or its common directory.
 fn git_dir(start: &Path) -> Option<PathBuf> {
+    let git = worktree_dir(start)?;
+    // A linked working tree keeps its refs in the common directory.
+    match read_bounded(&git.join("commondir")) {
+        Some(common) => local_join(&git, common.trim()),
+        None => Some(git),
+    }
+}
+
+/// The branch checked out in the working tree that contains `start`.
+pub fn git_branch(start: &Path) -> Option<String> {
+    let head = read_bounded(&worktree_dir(start)?.join("HEAD"))?;
+    let branch = head.lines().next()?.strip_prefix("ref: refs/heads/")?;
+    let hidden = |ch: char| ch.is_control() || crate::completion::is_deceptive(ch);
+    (is_ref_name(branch) && !branch.chars().any(hidden)).then(|| branch.to_owned())
+}
+
+/// The directory of the working tree that contains `start`: `.git`, or the
+/// directory a `.git` file names.
+fn worktree_dir(start: &Path) -> Option<PathBuf> {
     for dir in start.ancestors().take(MAX_PARENTS) {
         let dot_git = dir.join(".git");
         if !may_follow(&dot_git) {
@@ -107,11 +126,7 @@ fn git_dir(start: &Path) -> Option<PathBuf> {
             let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
             local_join(dir, target)?
         };
-        // A linked working tree keeps its refs in the common directory.
-        return match read_bounded(&git.join("commondir")) {
-            Some(common) => local_join(&git, common.trim()),
-            None => Some(git),
-        };
+        return Some(git);
     }
     None
 }
@@ -313,6 +328,24 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create");
         std::fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn the_branch_is_read_from_the_working_tree() {
+        let root = temp("branch");
+        let git = root.join(".git");
+        std::fs::create_dir_all(&git).expect("create");
+        let read = |head: &str| {
+            std::fs::write(git.join("HEAD"), head).expect("write");
+            git_branch(&root)
+        };
+        assert_eq!(
+            read("ref: refs/heads/feat/studio\n").as_deref(),
+            Some("feat/studio")
+        );
+        assert_eq!(read("0123456789abcdef\n"), None);
+        assert_eq!(read("ref: refs/heads/\u{1b}]0;x\n"), None);
+        assert_eq!(read(""), None);
     }
 
     #[test]

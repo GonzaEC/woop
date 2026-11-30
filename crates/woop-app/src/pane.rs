@@ -56,6 +56,12 @@ pub enum Message {
     ToggleCollapse(u64),
     /// A block's bar was Alt+clicked: copy its command.
     CopyBlockCommand(u64),
+    /// A block's action: copy its output.
+    CopyBlockOutput(u64),
+    /// A block's action: bring its command to the editor.
+    EditBlockCommand(u64),
+    /// The git branch of the directory was read.
+    Branch(Option<String>),
     /// The command editor's text or cursor changed through the mouse or an
     /// input method.
     EditorAction(text_editor::Action),
@@ -97,6 +103,8 @@ impl Message {
                 | Self::SelectBlockOutput(_)
                 | Self::ToggleCollapse(_)
                 | Self::CopyBlockCommand(_)
+                | Self::CopyBlockOutput(_)
+                | Self::EditBlockCommand(_)
                 | Self::FocusEditor
                 | Self::PasteClicked
                 | Self::CompletionClicked(_)
@@ -161,6 +169,8 @@ pub struct Pane {
     drawn: std::cell::Cell<Option<(usize, bool)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
     glyphs: Glyphs,
+    /// The git branch of the directory, at the last prompt.
+    branch: Option<String>,
     /// What the program is doing, for agent sessions only (ADR 0033).
     activity: Option<Activity>,
 }
@@ -236,6 +246,7 @@ impl Pane {
             used_rows: 0,
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
+            branch: None,
             activity: None,
             specs,
         }
@@ -449,6 +460,14 @@ impl Pane {
             // The grid's cursor is hidden while the editor is active.
             self.cache.clear();
         }
+        // Read at each prompt, off the interface thread.
+        let task = if turned_on {
+            let directory = self.session.terminal().current_directory();
+            let directory = directory.map(std::path::PathBuf::from);
+            Task::batch([task, Task::perform(read_branch(directory), Message::Branch)])
+        } else {
+            task
+        };
         if self.editor_active() && (clicked || turned_on) {
             Task::batch([task, editor::focus(self.id)])
         } else {
@@ -482,6 +501,29 @@ impl Pane {
                     self.refresh();
                 }
             }
+            Message::CopyBlockOutput(id) => {
+                // Selected first, so the user sees what was copied.
+                if self.session.terminal_mut().select_block_output(id) {
+                    let copy = self.copy_grid_selection();
+                    self.refresh();
+                    return copy;
+                }
+            }
+            // The command goes to the editor, for the user to run it. What
+            // they are writing is never replaced.
+            Message::EditBlockCommand(id) => {
+                let command = self.session.terminal().block_command(id);
+                if let Some(command) = command
+                    && self.editor_active()
+                    && self.editor.is_empty()
+                    && editor::holds(&command)
+                {
+                    let clean = |ch: &char| !ch.is_control() || *ch == '\n';
+                    let command: String = command.chars().filter(clean).collect();
+                    self.set_editor_text(&command);
+                }
+            }
+            Message::Branch(branch) => self.branch = branch,
             Message::CopyBlockCommand(id) => {
                 // Read now, from what is displayed, not from what the line
                 // held when the command was submitted.
@@ -611,6 +653,10 @@ impl Pane {
             palette,
             metrics: self.metrics,
             completing: self.completion.is_some(),
+            branch: self
+                .branch
+                .as_deref()
+                .map(|name| crate::glyphs::drawable_name(name, crate::ui::font())),
             directory: self
                 .directory_name()
                 .map(|name| crate::glyphs::drawable_name(name, crate::ui::font())),
@@ -1258,6 +1304,20 @@ fn completes_paths(line: &str, path: &completion::PathRequest) -> bool {
         || path.word.tilde
         || value.starts_with('.')
         || value.contains(|ch| ch == '/' || (ch == '\\' && path.shell == Shell::PowerShell))
+}
+
+/// The git branch of `directory`, read on a thread of its own as completion
+/// does (ADR 0024).
+async fn read_branch(directory: Option<std::path::PathBuf>) -> Option<String> {
+    let directory = directory.filter(|directory| directory.is_absolute())?;
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("woop-branch".to_owned())
+        .spawn(move || {
+            let _ = sender.send(lookup::git_branch(&directory));
+        })
+        .ok()?;
+    receiver.await.ok().flatten()
 }
 
 /// The user's home directory, for `~`.

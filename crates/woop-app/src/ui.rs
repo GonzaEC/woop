@@ -20,15 +20,12 @@ pub const RADIUS: f32 = 6.0;
 /// Corner radius of panels and cards.
 pub const PANEL_RADIUS: f32 = 10.0;
 
+/// The typeface bundled with Woop (`fonts/README.md`).
+pub const INTER: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+
 /// The interface's typeface.
 pub const fn font() -> Font {
-    if cfg!(windows) {
-        Font::with_name("Segoe UI")
-    } else if cfg!(target_os = "macos") {
-        Font::with_name("Helvetica Neue")
-    } else {
-        Font::DEFAULT
-    }
+    Font::with_name("Inter Variable")
 }
 
 /// The interface's typeface, for what stands out.
@@ -191,6 +188,16 @@ pub enum Icon {
     Terminal,
     /// An agent.
     Agent,
+    /// Copy a command.
+    Copy,
+    /// Copy an output.
+    Output,
+    /// Bring a command back.
+    Rerun,
+    /// Collapse or expand.
+    Fold,
+    /// A git branch.
+    Branch,
     /// A directory.
     Folder,
 }
@@ -202,6 +209,34 @@ impl Icon {
             .width(size)
             .height(size)
             .into()
+    }
+
+    /// Draws the icon with its top left corner at `corner`.
+    pub fn draw(self, frame: &mut canvas::Frame, corner: Point, size: f32, color: Color) {
+        let scale = size / 16.0;
+        let stroke = || {
+            Stroke::default()
+                .with_color(color)
+                .with_width(1.3 * scale)
+                .with_line_cap(canvas::LineCap::Round)
+                .with_line_join(canvas::LineJoin::Round)
+        };
+        let point = |(x, y): (f32, f32)| Point::new(corner.x + x * scale, corner.y + y * scale);
+        for line in self.lines() {
+            let path = Path::new(|builder: &mut path::Builder| {
+                for (index, &to) in line.iter().enumerate() {
+                    if index == 0 {
+                        builder.move_to(point(to));
+                    } else {
+                        builder.line_to(point(to));
+                    }
+                }
+            });
+            frame.stroke(&path, stroke());
+        }
+        if self == Self::Search {
+            frame.stroke(&Path::circle(point((7.0, 7.0)), 4.3 * scale), stroke());
+        }
     }
 
     /// Its lines: each a list of points joined in order.
@@ -243,6 +278,50 @@ impl Icon {
                 (6.4, 6.4),
                 (8.0, 2.0),
             ]],
+            Self::Copy => &[
+                &[
+                    (5.5, 5.5),
+                    (13.0, 5.5),
+                    (13.0, 13.0),
+                    (5.5, 13.0),
+                    (5.5, 5.5),
+                ],
+                &[(3.0, 10.5), (3.0, 3.0), (10.5, 3.0)],
+            ],
+            Self::Output => &[
+                &[(3.0, 4.5), (13.0, 4.5)],
+                &[(3.0, 8.0), (13.0, 8.0)],
+                &[(3.0, 11.5), (9.0, 11.5)],
+            ],
+            Self::Rerun => &[
+                &[
+                    (12.5, 5.5),
+                    (10.5, 3.8),
+                    (8.0, 3.2),
+                    (5.2, 4.1),
+                    (3.5, 6.5),
+                    (3.4, 9.4),
+                    (5.0, 11.9),
+                    (8.0, 12.8),
+                    (10.8, 11.9),
+                    (12.5, 9.5),
+                ],
+                &[(12.8, 2.5), (12.5, 5.6), (9.5, 5.4)],
+            ],
+            Self::Fold => &[
+                &[(4.5, 6.5), (8.0, 3.0), (11.5, 6.5)],
+                &[(4.5, 9.5), (8.0, 13.0), (11.5, 9.5)],
+            ],
+            Self::Branch => &[
+                &[(5.0, 3.0), (5.0, 13.0)],
+                &[
+                    (11.0, 3.0),
+                    (11.0, 5.5),
+                    (9.5, 7.5),
+                    (6.5, 8.5),
+                    (5.0, 10.0),
+                ],
+            ],
             Self::Folder => &[&[
                 (2.5, 12.5),
                 (2.5, 4.0),
@@ -273,30 +352,8 @@ impl<M> canvas::Program<M> for Drawing {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let scale = bounds.width / 16.0;
-        let stroke = || {
-            Stroke::default()
-                .with_color(self.color)
-                .with_width(1.3 * scale)
-                .with_line_cap(canvas::LineCap::Round)
-                .with_line_join(canvas::LineJoin::Round)
-        };
-        let point = |(x, y): (f32, f32)| Point::new(x * scale, y * scale);
-        for line in self.icon.lines() {
-            let path = Path::new(|builder: &mut path::Builder| {
-                for (index, &to) in line.iter().enumerate() {
-                    if index == 0 {
-                        builder.move_to(point(to));
-                    } else {
-                        builder.line_to(point(to));
-                    }
-                }
-            });
-            frame.stroke(&path, stroke());
-        }
-        if self.icon == Icon::Search {
-            frame.stroke(&Path::circle(point((7.0, 7.0)), 4.3 * scale), stroke());
-        }
+        self.icon
+            .draw(&mut frame, Point::ORIGIN, bounds.width, self.color);
         vec![frame.into_geometry()]
     }
 }

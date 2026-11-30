@@ -50,6 +50,8 @@ pub struct Panel<'a> {
     pub completing: bool,
     /// The directory the shell reported, as it may be drawn.
     pub directory: Option<String>,
+    /// The git branch there, as it may be drawn.
+    pub branch: Option<String>,
 }
 
 /// Most entries of the completion list shown at once.
@@ -240,6 +242,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         metrics,
         completing,
         directory,
+        branch,
     } = panel;
     let active = takes_keys && matches!(status, GateStatus::Active | GateStatus::Confirm);
     let context = context(content, keys, completing);
@@ -290,6 +293,11 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         footer = footer
             .push(Icon::Folder.view(14.0, style.muted))
             .push(ui::label(directory, ui::SMALL, style.muted));
+    }
+    if let Some(branch) = branch {
+        footer = footer
+            .push(Icon::Branch.view(14.0, style.muted))
+            .push(ui::label(branch, ui::SMALL, style.muted));
     }
     let hint = match (message, status) {
         (Some(message), _) => ui::label(message, ui::SMALL, style.warning),

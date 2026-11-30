@@ -59,6 +59,7 @@ fn main() -> iced::Result {
             decorations: !titlebar::OWN_FRAME,
             ..iced::window::Settings::default()
         })
+        .font(ui::INTER)
         .default_font(ui::font())
         .run()
 }

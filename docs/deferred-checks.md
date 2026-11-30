@@ -12,7 +12,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - **Agent state (ADR 0033):** notices and directories through the shaping budget were not reviewed; scanner throughput after the review fixes was not measured.
 - **Attention, names and width of the sidebar:** security review (keys while renaming must not reach a pane; attention derived from output), and the cost of `follow_attention`, which runs on every message, output included.
 
-- **Studio interface (ADR 0035):** draw cost of the new block drawing and icons; contrast of secondary text in both themes; the block label is now drawn without fallback fonts.
+- **Studio interface (ADR 0035):** reading the git branch at each prompt; block actions (a command brought back to the editor comes from the screen); draw cost of the new block drawing and icons; contrast of secondary text in both themes; the block label is now drawn without fallback fonts.
 
 ## Pending manual tests
 

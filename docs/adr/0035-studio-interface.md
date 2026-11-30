@@ -26,5 +26,5 @@ We will follow the "studio" design, chosen by the user among three drawn directi
 ## Consequences
 
 - Moving, resizing and maximizing the window are now Woop's to get right on Windows and Linux. System gestures tied to the native title bar, such as the layouts shown over the maximize button, are lost.
-- The typeface is the system's until one is bundled.
+- Inter is bundled (`crates/woop-app/fonts`), which adds about 860 KB to the program.
 - Themes keep their settings; colours set by the user still apply.

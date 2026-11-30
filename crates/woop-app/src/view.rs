@@ -15,6 +15,7 @@ use woop_term::{
 use crate::keys;
 use crate::pane::Message;
 use crate::theme::{self, Palette};
+use crate::ui::Icon;
 
 /// Space between the window edge and the grid, in logical pixels.
 const PADDING: f32 = 14.0;
@@ -158,6 +159,8 @@ pub struct ViewState {
     clicks: u8,
     /// Keyboard modifiers currently held, for Alt+drag block selection.
     modifiers: keyboard::Modifiers,
+    /// The block under the pointer, and the action of it.
+    hovered: Option<(u64, Option<Icon>)>,
 }
 
 impl ViewState {
@@ -205,6 +208,9 @@ impl canvas::Program<Message> for TerminalView<'_> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
+                if let Some((block, tool)) = self.tool_at(position, bounds.width) {
+                    return Some(Action::publish(tool_message(tool, block)).and_capture());
+                }
                 let point = self.selection_point(position);
                 // Above the first row drawn (the output sits low, ADR 0026)
                 // nothing is under the pointer: a click there only starts a
@@ -245,6 +251,17 @@ impl canvas::Program<Message> for TerminalView<'_> {
                     Action::publish(Message::SelectionExtended(point)).and_capture()
                 })
             }
+            // The block under the pointer shows its actions.
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let position = cursor.position_in(bounds);
+                let place = position.and_then(|at| self.tools(at, bounds.width));
+                let tool = position.and_then(|at| self.tool_at(at, bounds.width));
+                let hovered = place.map(|(block, _)| (block, tool.map(|(_, tool)| tool)));
+                (state.hovered != hovered).then(|| {
+                    state.hovered = hovered;
+                    Action::request_redraw()
+                })
+            }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.selecting => {
                 state.selecting = false;
                 state.drag_point = None;
@@ -275,7 +292,12 @@ impl canvas::Program<Message> for TerminalView<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if state.selecting || cursor.is_over(bounds) {
+        let tool = cursor
+            .position_in(bounds)
+            .and_then(|at| self.tool_at(at, bounds.width));
+        if tool.is_some() && !state.selecting {
+            mouse::Interaction::Pointer
+        } else if state.selecting || cursor.is_over(bounds) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::default()
@@ -284,11 +306,11 @@ impl canvas::Program<Message> for TerminalView<'_> {
 
     fn draw(
         &self,
-        _state: &ViewState,
+        state: &ViewState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let geometry = self.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, frame.size(), self.palette.background);
@@ -299,7 +321,16 @@ impl canvas::Program<Message> for TerminalView<'_> {
             self.draw_blocks(frame);
             self.draw_cursor(frame);
         });
-        vec![geometry]
+        let mut layers = vec![geometry];
+        // Over the cached drawing, only while the pointer is on a block.
+        if state.hovered.is_some()
+            && let Some(position) = cursor.position_in(bounds)
+        {
+            let mut frame = Frame::new(renderer, bounds.size());
+            self.draw_tools(&mut frame, position);
+            layers.push(frame.into_geometry());
+        }
+        layers
     }
 }
 
@@ -645,6 +676,77 @@ impl TerminalView<'_> {
                 color,
             ),
             CursorShape::Beam => frame.fill_rectangle(origin, Size::new(thickness, height), color),
+        }
+    }
+}
+
+/// The actions of a block, shown on its prompt's row under the pointer, from
+/// left to right.
+const TOOLS: [Icon; 4] = [Icon::Copy, Icon::Output, Icon::Rerun, Icon::Fold];
+
+/// Width of one action.
+const TOOL_WIDTH: f32 = 28.0;
+
+/// The message an action of a block sends.
+fn tool_message(tool: Icon, block: u64) -> Message {
+    match tool {
+        Icon::Output => Message::CopyBlockOutput(block),
+        Icon::Rerun => Message::EditBlockCommand(block),
+        Icon::Fold => Message::ToggleCollapse(block),
+        _ => Message::CopyBlockCommand(block),
+    }
+}
+
+impl TerminalView<'_> {
+    /// The finished block under `position` whose prompt is in view, and the
+    /// place of its actions.
+    fn tools(&self, position: Point, width: f32) -> Option<(u64, Rectangle)> {
+        let row = (position.y - PADDING) / self.metrics.cell_height - self.shift as f32;
+        if row < 0.0 {
+            return None;
+        }
+        let block = self.block_at_row(row as usize)?;
+        let prompt = block.prompt_row?;
+        if block.state != BlockState::Finished {
+            return None;
+        }
+        let size = Size::new(
+            TOOLS.len() as f32 * TOOL_WIDTH,
+            self.metrics.cell_height + 4.0,
+        );
+        let place = Point::new(width - PADDING - size.width, self.origin(prompt, 0).y - 2.0);
+        Some((block.id, Rectangle::new(place, size)))
+    }
+
+    /// The action under `position`, and its block.
+    fn tool_at(&self, position: Point, width: f32) -> Option<(u64, Icon)> {
+        let (block, place) = self.tools(position, width)?;
+        if !place.contains(position) {
+            return None;
+        }
+        let index = ((position.x - place.x) / TOOL_WIDTH) as usize;
+        TOOLS.get(index).map(|&tool| (block, tool))
+    }
+
+    fn draw_tools(&self, frame: &mut Frame, position: Point) {
+        let style = crate::ui::Style::from(self.palette);
+        let Some((_, place)) = self.tools(position, frame.width()) else {
+            return;
+        };
+        let under = self.tool_at(position, frame.width());
+        let card = canvas::Path::rounded_rectangle(place.position(), place.size(), 5.0.into());
+        frame.fill(&card, theme::mix(style.panel, style.text, 0.06));
+        for (index, icon) in TOOLS.into_iter().enumerate() {
+            let left = place.x + index as f32 * TOOL_WIDTH;
+            let color = match under {
+                Some((_, tool)) if tool == icon => style.text,
+                _ => style.muted,
+            };
+            let corner = Point::new(
+                left + (TOOL_WIDTH - 14.0) / 2.0,
+                place.y + (place.height - 14.0) / 2.0,
+            );
+            icon.draw(frame, corner, 14.0, color);
         }
     }
 }
