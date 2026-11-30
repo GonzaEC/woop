@@ -1,7 +1,7 @@
 //! The command editor's panel under the grid (ADR 0016).
 
 use iced::widget::text_editor::{self, Binding, Content, KeyPress, Status};
-use iced::widget::{Id, Space, column, container, mouse_area, operation, row, text};
+use iced::widget::{Id, Space, button, column, container, mouse_area, operation, row, text};
 use iced::{Background, Border, Element, Length, Padding, Task, alignment};
 
 use crate::completion::{Kind, List};
@@ -23,7 +23,7 @@ const PADDING: f32 = 8.0;
 const MARGIN: f32 = 6.0;
 
 /// Height of the line under the text.
-const FOOTER: f32 = 22.0;
+const FOOTER: f32 = 30.0;
 
 /// What the panel shows.
 pub struct Panel<'a> {
@@ -286,30 +286,59 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         }
         (_, notice) => notice,
     };
-    // Under the text: where the command will run, and what Enter does or a
-    // message, so nothing is drawn over the text (ADR 0035).
-    let mut footer = row![].spacing(6).align_y(alignment::Vertical::Center);
+    // Under the text: where the command will run, which can be changed by
+    // clicking it, a message if any, and the button that runs the command
+    // (ADR 0035).
+    let chip = |icon: Icon, name: String| {
+        row![
+            icon.view(14.0, style.muted),
+            ui::label(name, ui::SMALL, style.muted)
+        ]
+        .spacing(6)
+        .align_y(alignment::Vertical::Center)
+    };
+    let mut footer = row![].spacing(4).align_y(alignment::Vertical::Center);
     if let Some(directory) = directory {
-        footer = footer
-            .push(Icon::Folder.view(14.0, style.muted))
-            .push(ui::label(directory, ui::SMALL, style.muted));
+        footer = footer.push(
+            button(chip(Icon::Folder, directory))
+                .on_press_maybe(active.then_some(Message::PickFolder))
+                .padding([3.0, 6.0])
+                .style(ui::row_style(style, false)),
+        );
     }
     if let Some(branch) = branch {
-        footer = footer
-            .push(Icon::Branch.view(14.0, style.muted))
-            .push(ui::label(branch, ui::SMALL, style.muted));
+        footer = footer.push(container(chip(Icon::Branch, branch)).padding([3.0, 6.0]));
     }
-    let hint = match (message, status) {
-        (Some(message), _) => ui::label(message, ui::SMALL, style.warning),
-        (None, GateStatus::Active) if takes_keys => {
-            ui::label("Enter to run", ui::SMALL, style.muted)
-        }
-        _ => ui::label("", ui::SMALL, style.muted),
+    let message = ui::label(message.unwrap_or_default(), ui::SMALL, style.warning);
+    let ready = active && !content.is_empty();
+    let (fill, ink) = if ready {
+        (style.text, style.card)
+    } else {
+        (crate::theme::mix(style.card, style.text, 0.08), style.muted)
     };
-    let footer = container(footer.push(Space::new().width(Length::Fill)).push(hint))
-        .height(Length::Fixed(FOOTER))
-        .padding(Padding::from([0.0, 8.0]))
-        .clip(true);
+    let run = button(container(Icon::Enter.view(15.0, ink)).center(Length::Fill))
+        .on_press_maybe(ready.then_some(Message::RunClicked))
+        .width(26)
+        .height(26)
+        .padding(0)
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(Background::Color(fill)),
+            border: Border {
+                radius: ui::RADIUS.into(),
+                ..Border::default()
+            },
+            ..iced::widget::button::Style::default()
+        });
+    let footer = container(
+        footer
+            .push(Space::new().width(Length::Fill))
+            .push(message)
+            .push(Space::new().width(8))
+            .push(run),
+    )
+    .height(Length::Fixed(FOOTER))
+    .padding(Padding::from([0.0, 2.0]))
+    .clip(true);
     // The line around it says whether the keyboard is here.
     let line = if active {
         crate::theme::mix(style.line, style.text, 0.3)

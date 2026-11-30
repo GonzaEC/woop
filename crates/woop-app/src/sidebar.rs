@@ -126,6 +126,87 @@ pub fn session_name(directory: Option<&str>, title: Option<&str>) -> String {
         .unwrap_or_else(|| "Terminal".to_owned())
 }
 
+/// What can be done with a session from its menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAction {
+    /// Give it a name.
+    Rename,
+    /// Open a terminal in the same directory.
+    NewHere,
+    /// Split its focused pane to the right.
+    SplitRight,
+    /// Split its focused pane down.
+    SplitDown,
+    /// Move it before the previous session of its project.
+    MoveUp,
+    /// Move it after the next session of its project.
+    MoveDown,
+    /// End it.
+    Close,
+}
+
+/// Width and height of the menu, for it to stay within the window.
+const MENU: (f32, f32) = (210.0, 272.0);
+
+/// Where the menu of a session goes, for dots at `place` in a window of
+/// `size`, with the list scrolled by `scrolled`.
+pub fn menu_place(place: iced::Point, scrolled: f32, size: iced::Size) -> iced::Point {
+    let within = |value: f32, space: f32| value.min(space - 8.0).max(8.0);
+    iced::Point::new(
+        within(place.x, size.width - MENU.0),
+        within(place.y - scrolled, size.height - MENU.1),
+    )
+}
+
+/// The menu of a session. With `confirm`, something still runs in it, and
+/// closing it has to be chosen again.
+pub fn menu<'a>(style: Style, confirm: bool) -> Element<'a, Message> {
+    let item = |name: &str, action: SessionAction, color: Color| {
+        button(ui::label(name.to_owned(), ui::TEXT, color))
+            .on_press(Message::SessionAction(action))
+            .width(Length::Fill)
+            .padding([6.0, 10.0])
+            .style(ui::row_style(style, false))
+    };
+    let line = || container(Space::new().width(Length::Fill).height(1)).style(ui::fill(style.line));
+    let close = if confirm {
+        "Still running: close anyway"
+    } else {
+        "Close session"
+    };
+    use SessionAction as A;
+    let items = column![
+        item("Rename", A::Rename, style.text),
+        item("New terminal here", A::NewHere, style.text),
+        line(),
+        item("Split right", A::SplitRight, style.text),
+        item("Split down", A::SplitDown, style.text),
+        line(),
+        item("Move up", A::MoveUp, style.text),
+        item("Move down", A::MoveDown, style.text),
+        line(),
+        item(close, A::Close, style.failure),
+    ]
+    .spacing(2);
+    container(items)
+        .width(Length::Fixed(MENU.0))
+        .padding(5)
+        .style(ui::surface(style.card, style.line, 8.0))
+        .into()
+}
+
+/// The tab that takes the place of tab `index` when its session moves by
+/// one within its project.
+pub fn neighbour(entries: &[Entry], index: usize, down: bool) -> Option<usize> {
+    let project = &entries.iter().find(|entry| entry.index == index)?.project;
+    let mut same = entries.iter().filter(|entry| entry.project == *project);
+    if down {
+        same.find(|entry| entry.index > index).map(|e| e.index)
+    } else {
+        same.rfind(|entry| entry.index < index).map(|e| e.index)
+    }
+}
+
 /// The sessions by project, each project where its first session is.
 fn by_project(entries: &[Entry]) -> Vec<(Option<&str>, Vec<&Entry>)> {
     let mut groups: Vec<(Option<&str>, Vec<&Entry>)> = Vec::new();
@@ -199,10 +280,15 @@ pub fn view<'a>(
                 .width(Length::Fill)
                 .padding([6.0, 9.0])
                 .style(ui::row_style(style, entry.active));
-        // A click with the right button renames it.
-        mouse_area(item)
-            .on_right_press(Message::RenameTab(entry.index))
-            .into()
+        // The dots lie over the row's end and open its menu.
+        let dots = container(ui::dots(style, entry.index, Message::SessionMenu))
+            .align_right(Length::Fill)
+            .padding(Padding {
+                top: 4.0,
+                right: 4.0,
+                ..Padding::ZERO
+            });
+        iced::widget::stack![item, dots].into()
     };
     let mut list = column![].spacing(1);
     for (project, sessions) in by_project(entries) {
@@ -267,7 +353,13 @@ pub fn view<'a>(
             false,
         ));
     // Only the sessions scroll; the buttons stay in view.
-    let content = column![scrollable(list).height(Length::Fill), bottom].spacing(8);
+    let content = column![
+        scrollable(list)
+            .height(Length::Fill)
+            .on_scroll(|view| Message::SidebarScrolled(view.absolute_offset().y)),
+        bottom
+    ]
+    .spacing(8);
     // The space between the sidebar and the panel is the edge to drag.
     let edge = mouse_area(Space::new().width(8).height(Length::Fill))
         .interaction(iced::mouse::Interaction::ResizingHorizontally)
@@ -290,6 +382,34 @@ pub fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_move_within_their_project() {
+        let entry = |index, project: &str| Entry {
+            index,
+            name: String::new(),
+            project: Some(project.to_owned()),
+            status: Status::Idle,
+            active: false,
+            agent: None,
+        };
+        let entries = [entry(0, "a"), entry(1, "b"), entry(2, "a")];
+        assert_eq!(neighbour(&entries, 0, true), Some(2));
+        assert_eq!(neighbour(&entries, 2, false), Some(0));
+        assert_eq!(neighbour(&entries, 0, false), None);
+        assert_eq!(neighbour(&entries, 1, true), None);
+        assert_eq!(neighbour(&entries, 9, true), None);
+    }
+
+    #[test]
+    fn the_menu_stays_within_the_window() {
+        let size = iced::Size::new(800.0, 600.0);
+        let at = |x, y, scrolled| menu_place(iced::Point::new(x, y), scrolled, size);
+        assert_eq!(at(200.0, 100.0, 40.0), iced::Point::new(200.0, 60.0));
+        let corner = at(790.0, 590.0, 0.0);
+        assert!(corner.x + MENU.0 <= 800.0 && corner.y + MENU.1 <= 600.0);
+        assert_eq!(at(200.0, 100.0, 900.0).y, 8.0);
+    }
 
     #[test]
     fn sessions_are_grouped_by_project_in_order_of_appearance() {

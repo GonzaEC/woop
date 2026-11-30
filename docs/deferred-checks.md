@@ -14,6 +14,9 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - **Studio interface (ADR 0035):** reading the git branch at each prompt; block actions (a command brought back to the editor comes from the screen); draw cost of the new block drawing and icons; contrast of secondary text in both themes; the block label is now drawn without fallback fonts.
 
+- **`rfd` 0.18:** evaluated by reading its source and with `cargo deny`; the security review agent was not run. Release binary size was not measured.
+- **Folder picker:** a chosen folder runs a quoted command in the shell: security review.
+
 ## Pending manual tests
 
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
@@ -21,3 +24,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - A sidebar with more sessions than fit.
 - Dragging the sidebar's edge, also letting go outside the window.
 - The studio interface (ADR 0035): moving, resizing, maximizing (the taskbar must stay visible) and closing the window on Windows and Linux; the native title bar on macOS; both themes; splits; the completion card; several scale factors.
+- The session menu (rename, split, move, close, its place when the list is scrolled), the folder picker on Windows and macOS, and the button that runs the command.

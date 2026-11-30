@@ -2,6 +2,7 @@
 //! typeface and sizes, its surfaces, its icons and the few widgets every
 //! part is made of, so that they all share one scale.
 
+use iced::mouse;
 use iced::widget::canvas::{self, Path, Stroke, path};
 use iced::widget::{button, container, text};
 use iced::{Background, Border, Color, Element, Font, Length, Point, Rectangle, Renderer, Theme};
@@ -169,6 +170,88 @@ pub fn fill(color: Color) -> impl Fn(&Theme) -> container::Style + Clone {
     }
 }
 
+/// A small button with three dots that opens a menu under itself: it says
+/// where on the window it is, which other buttons do not.
+pub struct Dots<M> {
+    color: Color,
+    lit: Color,
+    message: fn(usize, Point) -> M,
+    index: usize,
+}
+
+/// The three dots of row `index`, which send `message` with their place.
+pub fn dots<'a, M: 'a>(
+    style: Style,
+    index: usize,
+    message: fn(usize, Point) -> M,
+) -> Element<'a, M> {
+    canvas::Canvas::new(Dots {
+        color: style.muted,
+        lit: style.text,
+        message,
+        index,
+    })
+    .width(24)
+    .height(24)
+    .into()
+}
+
+impl<M> canvas::Program<M> for Dots<M> {
+    type State = bool;
+
+    fn update(
+        &self,
+        lit: &mut bool,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<M>> {
+        let over = cursor.is_over(bounds);
+        match event {
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
+                let place = Point::new(bounds.x, bounds.y + bounds.height);
+                let message = (self.message)(self.index, place);
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. }) if *lit != over => {
+                *lit = over;
+                Some(canvas::Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _lit: &bool,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor.is_over(bounds) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        lit: &bool,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let color = if *lit { self.lit } else { self.color };
+        for step in [-5.0, 0.0, 5.0] {
+            let center = Point::new(bounds.width / 2.0 + step, bounds.height / 2.0);
+            frame.fill(&Path::circle(center, 1.4), color);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 /// The icons, drawn with lines on a 16 by 16 grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -198,6 +281,8 @@ pub enum Icon {
     Fold,
     /// A git branch.
     Branch,
+    /// Run a command.
+    Enter,
     /// A directory.
     Folder,
 }
@@ -321,6 +406,10 @@ impl Icon {
                     (6.5, 8.5),
                     (5.0, 10.0),
                 ],
+            ],
+            Self::Enter => &[
+                &[(13.0, 3.5), (13.0, 9.0), (3.5, 9.0)],
+                &[(6.8, 5.5), (3.3, 9.0), (6.8, 12.5)],
             ],
             Self::Folder => &[&[
                 (2.5, 12.5),

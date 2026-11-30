@@ -223,13 +223,12 @@ pub(crate) fn packed_refs(text: &str, branches: bool, tags: bool) -> Vec<String>
         .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
         .filter_map(|line| line.split_once(' ').map(|(_, name)| name.trim()))
         .filter_map(|name| {
-            if branches {
-                if let Some(branch) = name
+            if branches
+                && let Some(branch) = name
                     .strip_prefix("refs/heads/")
                     .or_else(|| name.strip_prefix("refs/remotes/"))
-                {
-                    return Some(branch.to_owned());
-                }
+            {
+                return Some(branch.to_owned());
             }
             if tags {
                 return name.strip_prefix("refs/tags/").map(str::to_owned);

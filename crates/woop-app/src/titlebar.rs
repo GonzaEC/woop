@@ -11,6 +11,9 @@ use crate::ui::{self, Icon, Style};
 /// Height of the bar.
 const HEIGHT: f32 = 44.0;
 
+/// Room kept for the buttons on each side of the search.
+const SIDES: f32 = 120.0;
+
 /// Width of the edges that resize the window.
 const EDGE: f32 = 5.0;
 
@@ -30,7 +33,7 @@ pub fn view<'a>(style: Style, palette_shortcut: Option<String>) -> Element<'a, M
         .align_y(alignment::Vertical::Center),
     )
     .on_press(Message::OpenPalette)
-    .width(Length::Fixed(320.0))
+    .width(Length::Fill)
     .padding([5.0, 10.0])
     .style(move |theme, status| button::Style {
         border: iced::Border {
@@ -40,16 +43,14 @@ pub fn view<'a>(style: Style, palette_shortcut: Option<String>) -> Element<'a, M
         },
         ..ui::row_style(style, false)(theme, status)
     });
-    let mut bar = row![
+    let mut buttons = row![
         ui::icon_button(Icon::Sidebar, style, Message::SidebarClicked),
-        Space::new().width(Length::Fill),
-        search,
         Space::new().width(Length::Fill),
     ]
     .spacing(4)
     .align_y(alignment::Vertical::Center);
     if OWN_FRAME {
-        bar = bar
+        buttons = buttons
             .push(ui::icon_button(
                 Icon::Minimize,
                 style,
@@ -62,10 +63,18 @@ pub fn view<'a>(style: Style, palette_shortcut: Option<String>) -> Element<'a, M
             ))
             .push(ui::icon_button(Icon::Close, style, Message::WindowClose));
     }
-    let bar = container(bar)
+    let buttons = container(buttons)
         .height(HEIGHT)
         .padding([0.0, 10.0])
         .align_y(alignment::Vertical::Center);
+    // In the middle of the window, whatever is on each side, and narrower
+    // before it could reach the buttons.
+    let search = container(container(search).max_width(360.0))
+        .height(HEIGHT)
+        .padding([0.0, SIDES])
+        .center_x(Length::Fill)
+        .align_y(alignment::Vertical::Center);
+    let bar = iced::widget::stack![buttons, search].height(HEIGHT);
     if !OWN_FRAME {
         return bar.into();
     }

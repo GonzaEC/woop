@@ -115,8 +115,16 @@ pub enum Message {
     WindowClose,
     /// The window got or lost the focus.
     WindowFocused(bool),
-    /// A session of the sidebar was clicked with the right button: rename it.
-    RenameTab(usize),
+    /// The dots of a tab's session, at this place, were clicked.
+    SessionMenu(usize, iced::Point),
+    /// A click outside the session's menu.
+    SessionMenuClose,
+    /// Something was chosen in the session's menu.
+    SessionAction(sidebar::SessionAction),
+    /// The list of sessions was scrolled to here.
+    SidebarScrolled(f32),
+    /// The window has this size now.
+    WindowSized(iced::Size),
     /// A key was pressed while a session is renamed.
     RenameKey(keyboard::Key, Option<String>),
     /// A click outside: keep the name typed.
@@ -171,6 +179,16 @@ enum SessionKind {
     },
 }
 
+/// An open session menu.
+struct SessionMenu {
+    /// The session, by its tab's id.
+    tab: u64,
+    /// Where its dots are.
+    place: iced::Point,
+    /// Closing was chosen while something runs: it has to be chosen again.
+    confirm: bool,
+}
+
 struct Woop {
     /// Sends a pane's id when its session has output; set once the
     /// listener runs.
@@ -219,6 +237,11 @@ struct Woop {
     /// then takes every key.
     renaming: Option<(u64, String)>,
     window_focused: bool,
+    window_size: iced::Size,
+    /// How far the list of sessions is scrolled.
+    sidebar_scrolled: f32,
+    /// The session menu that is open. It then takes every key.
+    session_menu: Option<SessionMenu>,
     /// How many sessions needed the user when the window last asked for it.
     asking: usize,
     /// The configured agents found installed (ADR 0031).
@@ -263,6 +286,9 @@ impl Woop {
             sidebar_grabbed: false,
             renaming: None,
             window_focused: true,
+            window_size: iced::Size::new(1100.0, 700.0),
+            sidebar_scrolled: 0.0,
+            session_menu: None,
             asking: 0,
             agents: Vec::new(),
             agent_searches: 0,
@@ -353,7 +379,7 @@ impl Woop {
 
     /// Whether something takes every key, so none may reach a pane.
     fn takes_keys(&self) -> bool {
-        self.command_palette.is_some() || self.renaming.is_some()
+        self.command_palette.is_some() || self.renaming.is_some() || self.session_menu.is_some()
     }
 
     /// Whether the agent of tab `tab` waits for the user, who has not seen
@@ -412,6 +438,60 @@ impl Woop {
         match next_asking(&asks, self.active) {
             Some(index) => self.handle(Message::SelectTab(index)),
             None => Task::none(),
+        }
+    }
+
+    /// What was chosen in a session's menu.
+    fn session_action(&mut self, action: sidebar::SessionAction) -> Task<Message> {
+        use sidebar::SessionAction as A;
+        let Some(menu) = self.session_menu.take() else {
+            return Task::none();
+        };
+        // The session may have ended, or moved, while its menu was open.
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == menu.tab) else {
+            return self.focus_current();
+        };
+        self.pending_close = None;
+        match action {
+            A::Rename => {
+                self.rename(index);
+                Task::none()
+            }
+            A::NewHere | A::SplitRight | A::SplitDown => {
+                self.active = index;
+                match action {
+                    A::NewHere => self.new_tab(),
+                    A::SplitRight => self.split(pane_grid::Axis::Vertical),
+                    _ => self.split(pane_grid::Axis::Horizontal),
+                }
+            }
+            A::MoveUp | A::MoveDown => {
+                let entries = self.sidebar_entries();
+                if let Some(other) = sidebar::neighbour(&entries, index, action == A::MoveDown) {
+                    self.tabs.swap(index, other);
+                    if self.active == index {
+                        self.active = other;
+                    } else if self.active == other {
+                        self.active = index;
+                    }
+                }
+                self.focus_current()
+            }
+            A::Close => {
+                let panes: Vec<PaneId> = self.tabs[index].grid.iter().map(|(_, &id)| id).collect();
+                let running = panes
+                    .iter()
+                    .filter_map(|id| self.panes.get(id))
+                    .any(|pane| pane.is_running() || pane.activity().is_some());
+                if running && !menu.confirm {
+                    self.session_menu = Some(SessionMenu {
+                        confirm: true,
+                        ..menu
+                    });
+                    return Task::none();
+                }
+                Task::batch(panes.into_iter().map(|id| self.close_pane(id)))
+            }
         }
     }
 
@@ -619,7 +699,24 @@ impl Woop {
                 return iced::window::latest().and_then(iced::window::close);
             }
             Message::WindowFocused(focused) => self.window_focused = focused,
-            Message::RenameTab(index) => self.rename(index),
+            Message::SessionMenu(index, place) => {
+                if let Some(tab) = self.tabs.get(index)
+                    && !self.takes_keys()
+                {
+                    self.session_menu = Some(SessionMenu {
+                        tab: tab.id,
+                        place,
+                        confirm: false,
+                    });
+                }
+            }
+            Message::SessionMenuClose => {
+                self.session_menu = None;
+                return self.focus_current();
+            }
+            Message::SessionAction(action) => return self.session_action(action),
+            Message::SidebarScrolled(offset) => self.sidebar_scrolled = offset,
+            Message::WindowSized(size) => self.window_size = size,
             Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
             Message::RenameDone => return self.rename_done(),
             Message::SidebarGrab => self.sidebar_grabbed = true,
@@ -780,6 +877,15 @@ impl Woop {
         } else if self.renaming.is_some() {
             layers = layers.push(mouse_area(blank()).on_press(Message::RenameDone));
         }
+        if let Some(menu) = &self.session_menu {
+            let place = sidebar::menu_place(menu.place, self.sidebar_scrolled, self.window_size);
+            let card = iced::widget::opaque(sidebar::menu(style, menu.confirm));
+            layers = layers
+                .push(iced::widget::opaque(
+                    mouse_area(blank()).on_press(Message::SessionMenuClose),
+                ))
+                .push(iced::widget::pin(card).position(place));
+        }
         if titlebar::OWN_FRAME {
             layers = layers.push(titlebar::edges());
         }
@@ -795,6 +901,9 @@ impl Woop {
             Subscription::run(config_listener),
             iced::window::events().filter_map(window_focus),
         ];
+        if self.session_menu.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(menu_key_press));
+        }
         if self.renaming.is_some() {
             subscriptions.push(keyboard::listen().filter_map(rename_key_press));
         }
@@ -1472,8 +1581,22 @@ fn next_asking(asks: &[bool], active: usize) -> Option<usize> {
 /// The window's focus, from its events.
 fn window_focus((_, event): (iced::window::Id, iced::window::Event)) -> Option<Message> {
     match event {
+        iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size) => {
+            Some(Message::WindowSized(size))
+        }
         iced::window::Event::Focused => Some(Message::WindowFocused(true)),
         iced::window::Event::Unfocused => Some(Message::WindowFocused(false)),
+        _ => None,
+    }
+}
+
+/// Escape closes the session's menu.
+fn menu_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        } => Some(Message::SessionMenuClose),
         _ => None,
     }
 }

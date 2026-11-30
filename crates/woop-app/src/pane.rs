@@ -60,6 +60,12 @@ pub enum Message {
     CopyBlockOutput(u64),
     /// A block's action: bring its command to the editor.
     EditBlockCommand(u64),
+    /// The button that runs the command was clicked.
+    RunClicked,
+    /// The directory was clicked: choose another.
+    PickFolder,
+    /// A folder was chosen, or none.
+    FolderPicked(Option<std::path::PathBuf>),
     /// The git branch of the directory was read.
     Branch(Option<String>),
     /// The command editor's text or cursor changed through the mouse or an
@@ -106,6 +112,8 @@ impl Message {
                 | Self::CopyBlockOutput(_)
                 | Self::EditBlockCommand(_)
                 | Self::FocusEditor
+                | Self::RunClicked
+                | Self::PickFolder
                 | Self::PasteClicked
                 | Self::CompletionClicked(_)
         )
@@ -521,6 +529,32 @@ impl Pane {
                     let clean = |ch: &char| !ch.is_control() || *ch == '\n';
                     let command: String = command.chars().filter(clean).collect();
                     self.set_editor_text(&command);
+                }
+            }
+            Message::RunClicked => {
+                if self.editor_active() {
+                    return self.editor_key(EditorKey::Submit, history);
+                }
+            }
+            Message::PickFolder => {
+                // What the user is writing is never replaced.
+                if !self.editor.is_empty() {
+                    self.notice = Some("Run or clear the command first");
+                } else if self.editor_active() && cfg!(not(any(windows, target_os = "macos"))) {
+                    self.set_editor_text("cd ");
+                } else if self.editor_active() {
+                    return pick_folder(self.current_directory());
+                }
+            }
+            // The user chose the folder, so going there needs no Enter.
+            Message::FolderPicked(folder) => {
+                if let (Some(folder), Some(shell)) = (folder, self.shell)
+                    && self.editor_active()
+                    && self.editor.is_empty()
+                    && let Some(command) = go_to(&folder, shell)
+                {
+                    self.set_editor_text(&command);
+                    return self.editor_key(EditorKey::Submit, history);
                 }
             }
             Message::Branch(branch) => self.branch = branch,
@@ -1306,6 +1340,40 @@ fn completes_paths(line: &str, path: &completion::PathRequest) -> bool {
         || value.contains(|ch| ch == '/' || (ch == '\\' && path.shell == Shell::PowerShell))
 }
 
+/// Asks for a folder with the system's own window, starting at `directory`.
+#[cfg(any(windows, target_os = "macos"))]
+fn pick_folder(directory: Option<std::path::PathBuf>) -> Task<Message> {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if let Some(directory) = directory {
+        dialog = dialog.set_directory(directory);
+    }
+    Task::perform(dialog.pick_folder(), |folder| {
+        Message::FolderPicked(folder.map(|folder| folder.path().to_owned()))
+    })
+}
+
+/// There is no window to ask with that does not run another program found
+/// by its name, so nothing is asked.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn pick_folder(_directory: Option<std::path::PathBuf>) -> Task<Message> {
+    Task::none()
+}
+
+/// The command that goes to `folder` in `shell`, unless its name cannot be
+/// written on a line.
+fn go_to(folder: &std::path::Path, shell: Shell) -> Option<String> {
+    let path = folder.to_str()?;
+    if !folder.is_absolute() || path.chars().any(char::is_control) {
+        return None;
+    }
+    let path = completion::quote(path, false, shell);
+    Some(match shell {
+        // Brackets in a name would otherwise be a pattern.
+        Shell::PowerShell => format!("Set-Location -LiteralPath {path}"),
+        _ => format!("cd {path}"),
+    })
+}
+
 /// The git branch of `directory`, read on a thread of its own as completion
 /// does (ADR 0024).
 async fn read_branch(directory: Option<std::path::PathBuf>) -> Option<String> {
@@ -1360,6 +1428,23 @@ async fn lookup_off_thread(lookup: Lookup) -> Arc<[completion::Entry]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chosen_folders_are_quoted_for_the_shell() {
+        use std::path::Path;
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        let go = |name: &str, shell| go_to(Path::new(&format!("{root}{name}")), shell);
+        assert_eq!(go("a", Shell::Bash), Some(format!("cd {root}a")));
+        let hostile = go("x'; rm -rf y; '$(z)", Shell::Bash).expect("a command");
+        assert_eq!(hostile, format!("cd '{root}x'\\''; rm -rf y; '\\''$(z)'"));
+        let hostile = go("x'; calc; '", Shell::PowerShell).expect("a command");
+        assert_eq!(
+            hostile,
+            format!("Set-Location -LiteralPath '{root}x''; calc; '''")
+        );
+        assert_eq!(go("a\nrm b", Shell::Bash), None);
+        assert_eq!(go_to(Path::new("relative"), Shell::Bash), None);
+    }
 
     fn request(line: &str, shell: Shell) -> completion::PathRequest {
         completion::PathRequest {
