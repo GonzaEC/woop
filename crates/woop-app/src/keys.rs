@@ -55,6 +55,8 @@ fn key_action(action: Action) -> KeyAction {
         | Action::ScrollToBottom
         | Action::CopyConfigPath
         | Action::ReloadConfig
+        | Action::NextAttention
+        | Action::RenameSession
         | Action::ToggleSidebar => KeyAction::Command(action),
     }
 }

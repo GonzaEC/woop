@@ -1,0 +1,20 @@
+# Deferred checks
+
+Features land with formatting, clippy, tests and a green CI. The slower checks are done together, in an audit, so that they do not stop the work. Whatever a change skips is listed here, and removed once it is done. The audit is due before a release, and before a milestone is marked done.
+
+## Run by the script
+
+`scripts/audit.sh` runs all the tests in debug and release, the dependency audit and long robustness searches, and leaves a report in `target/audit-report`.
+
+## Pending reviews and measurements
+
+- **Symbol shaping (ADR 0034):** the fixes to the second review's findings were not reviewed; frame times in the real window were not measured.
+- **Agent state (ADR 0033):** notices and directories through the shaping budget were not reviewed; scanner throughput after the review fixes was not measured.
+- **Attention, names and width of the sidebar:** security review (keys while renaming must not reach a pane; attention derived from output), and the cost of `follow_attention`, which runs on every message, output included.
+
+## Pending manual tests
+
+- The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
+- Renaming by right click, shortcut and palette; typing must not reach the shell.
+- A sidebar with more sessions than fit.
+- Dragging the sidebar's edge, also letting go outside the window.

@@ -85,6 +85,8 @@ Automated tests cannot judge how the window looks or feels (rendering, keyboard,
 
 ## Reviews
 
+**Current pace.** The project is in a phase of fast progress: reviews, measurements, long runs and manual tests are not done per change but together, in an audit (`scripts/audit.sh` and [docs/deferred-checks.md](docs/deferred-checks.md)). Each change still has tests and a green CI, keeps the rules under "Priorities" (bounded, untrusted output, no new dependency without evaluation), and lists in that file whatever it skipped. Changes to CI, `deny.toml` or dependencies are still reviewed when made. The levels below apply to the audit.
+
 Review effort is proportional to risk. Automated checks run on every change for free (tests, robustness properties, clippy, dependency audit, three platforms in CI); human or agent reviews are spent where they pay off. The checklists in `.claude/agents/` are plain Markdown and can be followed by any person or tool.
 
 | Level | When | What is done |

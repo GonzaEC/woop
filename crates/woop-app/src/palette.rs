@@ -50,6 +50,8 @@ pub fn label(command: Command) -> &'static str {
         Command::CopyConfigPath => "Copy configuration file path",
         Command::ReloadConfig => "Reload configuration",
         Command::ToggleSidebar => "Show or hide the sidebar",
+        Command::NextAttention => "Go to the next session that needs you",
+        Command::RenameSession => "Rename session",
     }
 }
 

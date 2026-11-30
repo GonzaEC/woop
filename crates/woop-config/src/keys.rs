@@ -50,11 +50,15 @@ pub enum Action {
     ReloadConfig,
     /// Show or hide the sessions sidebar.
     ToggleSidebar,
+    /// Show the next session that needs the user.
+    NextAttention,
+    /// Give the shown session a name.
+    RenameSession,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -77,6 +81,8 @@ impl Action {
         Self::CopyConfigPath,
         Self::ReloadConfig,
         Self::ToggleSidebar,
+        Self::NextAttention,
+        Self::RenameSession,
     ];
 
     /// The name used in the configuration file.
@@ -104,6 +110,8 @@ impl Action {
             Self::CopyConfigPath => "copy-config-path",
             Self::ReloadConfig => "reload-config",
             Self::ToggleSidebar => "toggle-sidebar",
+            Self::NextAttention => "next-attention",
+            Self::RenameSession => "rename-session",
         }
     }
 

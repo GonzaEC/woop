@@ -2,7 +2,8 @@
 //! and status, in place of a strip of tabs. Agent sessions are drawn as
 //! cards above the terminals once they exist (milestone 8).
 
-use iced::widget::{Space, button, column, container, row, text};
+use iced::keyboard::{Key, key::Named};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Background, Border, Element, Length, Padding};
 
 use crate::Message;
@@ -10,8 +11,51 @@ use crate::activity::State;
 use crate::theme::{self, Palette};
 use crate::view::Metrics;
 
-/// Width of the sidebar, in logical pixels.
+/// Width of the sidebar when Woop starts, in logical pixels.
 pub const WIDTH: f32 = 250.0;
+
+/// The narrowest and widest it can be made.
+const WIDTHS: (f32, f32) = (160.0, 600.0);
+
+/// Longest name a user can give a session, in characters.
+const MAX_NAME_CHARS: usize = 32;
+
+/// The sidebar's width while its edge is dragged to `x`.
+pub fn width_at(x: f32) -> f32 {
+    x.clamp(WIDTHS.0, WIDTHS.1)
+}
+
+/// What a key does while a session is renamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// The name is still being typed.
+    Go,
+    /// Keep the name.
+    Done,
+    /// Leave the old name.
+    Cancel,
+}
+
+/// Applies a key press to the name being typed.
+pub fn edit_name(name: &mut String, key: &Key, text: Option<&str>) -> Edit {
+    match key {
+        Key::Named(Named::Enter) => return Edit::Done,
+        Key::Named(Named::Escape) => return Edit::Cancel,
+        Key::Named(Named::Backspace) => {
+            name.pop();
+            return Edit::Go;
+        }
+        _ => {}
+    }
+    let typed = text.unwrap_or_default().chars();
+    let allowed = typed.filter(|&ch| !ch.is_control() && !crate::completion::is_deceptive(ch));
+    for ch in allowed {
+        if name.chars().count() < MAX_NAME_CHARS {
+            name.push(ch);
+        }
+    }
+    Edit::Go
+}
 
 /// What a session is doing, as the sidebar shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +103,8 @@ pub struct AgentCard {
     pub directory: Option<String>,
     /// Whether it works or waits for the user.
     pub state: State,
+    /// It began to wait while the user was not looking.
+    pub attention: bool,
     /// The last notice it sent, if the user has not typed since. Cleaned,
     /// but written by the program.
     pub notice: Option<String>,
@@ -104,6 +150,7 @@ pub fn view<'a>(
     agents: &[woop_config::Agent],
     search: u64,
     menu_open: bool,
+    width: f32,
     palette: &Palette,
     metrics: Metrics,
 ) -> Element<'a, Message> {
@@ -139,9 +186,10 @@ pub fn view<'a>(
         let card = entry.agent.as_ref()?;
         let active = entry.active;
         let wash = theme::tint(accent, surface);
-        let (label, color) = match card.state {
-            State::Working => ("working", success),
-            State::Waiting => ("waiting", warning),
+        let (label, color) = match (card.attention, card.state) {
+            (true, _) => ("needs you", warning),
+            (false, State::Working) => ("working", success),
+            (false, State::Waiting) => ("waiting", muted),
         };
         let badge_wash = theme::tint(color, surface);
         let badge = container(small(label.to_owned(), color))
@@ -191,6 +239,8 @@ pub fn view<'a>(
                 },
                 ..button::Style::default()
             });
+        // A click with the right button renames it.
+        let item = mouse_area(item).on_right_press(Message::RenameTab(entry.index));
         Some(container(item).padding([3.0, 8.0]).into())
     });
     let cards: Vec<Element<'a, Message>> = cards.collect();
@@ -254,7 +304,8 @@ pub fn view<'a>(
                     background: Some(Background::Color(if active { accent } else { surface })),
                     ..container::Style::default()
                 });
-            container(row![edge, item]).padding([1.0, 6.0]).into()
+            let item = mouse_area(row![edge, item]).on_right_press(Message::RenameTab(entry.index));
+            container(item).padding([1.0, 6.0]).into()
         });
 
     let new_terminal = button(small("+ Terminal".to_owned(), accent))
@@ -332,10 +383,10 @@ pub fn view<'a>(
     if !cards.is_empty() {
         list = list.push(heading("AGENTS")).extend(cards);
     }
-    let list = list
-        .push(heading("TERMINALS"))
-        .extend(sessions)
-        .push(Space::new().height(Length::Fill))
+    let sessions = list.push(heading("TERMINALS")).extend(sessions);
+    // Only the sessions scroll; the buttons stay in view.
+    let list = column![]
+        .push(scrollable(sessions).height(Length::Fill))
         .push(menu)
         .push(container(row![new_agent, new_terminal].spacing(4)).padding([8.0, 6.0]));
     let rule = container(Space::new())
@@ -345,9 +396,23 @@ pub fn view<'a>(
             background: Some(Background::Color(border)),
             ..container::Style::default()
         });
+    // Wider than the line drawn, so that it can be caught with the mouse.
+    let rule = mouse_area(
+        container(rule)
+            .padding(Padding {
+                left: 5.0,
+                ..Padding::ZERO
+            })
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(surface)),
+                ..container::Style::default()
+            }),
+    )
+    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+    .on_press(Message::SidebarGrab);
     row![
         container(list)
-            .width(Length::Fixed(WIDTH))
+            .width(Length::Fixed(width - 6.0))
             .height(Length::Fill)
             .style(move |_theme| container::Style {
                 background: Some(Background::Color(surface)),
@@ -381,11 +446,38 @@ mod tests {
             minutes,
             directory: directory.map(str::to_owned),
             state: State::Working,
+            attention: false,
             notice: None,
         };
         assert_eq!(card(0, Some("woop")).detail(), "woop · just started");
         assert_eq!(card(18, Some("woop")).detail(), "woop · 18 min");
         assert_eq!(card(125, None).detail(), "2 h 5 min");
+    }
+
+    #[test]
+    fn names_are_typed_bounded_and_without_hidden_characters() {
+        let mut name = String::from("ab");
+        let key = Key::Character("x".into());
+        assert_eq!(
+            edit_name(&mut name, &key, Some("ñ\u{202e}\u{1b}")),
+            Edit::Go
+        );
+        assert_eq!(name, "abñ");
+        edit_name(&mut name, &Key::Named(Named::Backspace), Some("\u{8}"));
+        assert_eq!(name, "ab");
+        edit_name(&mut name, &key, Some(&"x".repeat(100)));
+        assert_eq!(name.chars().count(), MAX_NAME_CHARS);
+        let enter = Key::Named(Named::Enter);
+        assert_eq!(edit_name(&mut name, &enter, Some("\r")), Edit::Done);
+        let escape = Key::Named(Named::Escape);
+        assert_eq!(edit_name(&mut name, &escape, None), Edit::Cancel);
+    }
+
+    #[test]
+    fn the_width_stays_within_bounds() {
+        assert_eq!(width_at(-50.0), WIDTHS.0);
+        assert_eq!(width_at(300.0), 300.0);
+        assert_eq!(width_at(9_000.0), WIDTHS.1);
     }
 
     #[test]

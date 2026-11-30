@@ -51,6 +51,8 @@ pub struct Activity {
     noticed: Option<Instant>,
     /// The notice that replaces it once it was shown long enough.
     next: Option<String>,
+    /// The last time the user had it in view.
+    seen: Option<Instant>,
 }
 
 impl Activity {
@@ -138,6 +140,19 @@ impl Activity {
     /// Whether what its card shows may change just because time passes.
     pub fn changes(&self, now: Instant) -> bool {
         self.next.is_some() || self.state(now) == State::Working
+    }
+
+    /// The user has it in view.
+    pub fn look(&mut self, now: Instant) {
+        self.seen = Some(now);
+    }
+
+    /// Whether it went from working to waiting out of the user's view.
+    pub fn needs_attention(&self, now: Instant) -> bool {
+        // It is noticed to wait once quiet, or as soon as it asks.
+        let quiet = self.worked.map(|worked| worked + QUIET);
+        let since = self.asked.or(quiet);
+        self.state(now) == State::Waiting && since.is_some_and(|since| self.seen < Some(since))
     }
 
     /// Its last notice, if the user has not typed since.
@@ -239,6 +254,27 @@ mod tests {
             activity.last_notice().map(|text| text.chars().count()),
             Some(MAX_NOTICE)
         );
+    }
+
+    #[test]
+    fn it_needs_the_user_only_if_it_stopped_out_of_view() {
+        let start = Instant::now();
+        let mut activity = Activity::started(start);
+        activity.look(at(start, 100));
+        activity.output(at(start, 1_000));
+        assert!(!activity.needs_attention(at(start, 1_100)), "still working");
+        assert!(activity.needs_attention(at(start, 3_100)));
+        activity.look(at(start, 4_000));
+        assert!(!activity.needs_attention(at(start, 4_100)));
+        // It asks while out of view, at once.
+        activity.output(at(start, 9_000));
+        activity.bell(at(start, 9_100));
+        assert!(activity.needs_attention(at(start, 9_100)));
+        // It stops in view.
+        activity.input(at(start, 9_200));
+        activity.output(at(start, 10_000));
+        activity.look(at(start, 12_500));
+        assert!(!activity.needs_attention(at(start, 13_000)));
     }
 
     #[test]

@@ -339,6 +339,13 @@ impl Pane {
         self.activity.as_ref()
     }
 
+    /// The user has it in view.
+    pub fn look(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.look(Instant::now());
+        }
+    }
+
     /// Time passed while its card may change.
     pub fn tick_activity(&mut self) {
         if let Some(activity) = &mut self.activity {

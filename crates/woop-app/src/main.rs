@@ -90,6 +90,20 @@ pub enum Message {
     ToggleAgentMenu,
     /// Time passed while symbols wait to be shaped (ADR 0034).
     GlyphTick,
+    /// The window got or lost the focus.
+    WindowFocused(bool),
+    /// A session of the sidebar was clicked with the right button: rename it.
+    RenameTab(usize),
+    /// A key was pressed while a session is renamed.
+    RenameKey(keyboard::Key, Option<String>),
+    /// A click outside: keep the name typed.
+    RenameDone,
+    /// The sidebar's edge was pressed: its width follows the mouse.
+    SidebarGrab,
+    /// The mouse moved to this position while the edge is held.
+    SidebarDrag(f32),
+    /// The sidebar's edge was let go.
+    SidebarDrop,
     /// Time passed while an agent works: it may be waiting now (ADR 0033).
     ActivityTick,
     /// A shell's history file was read (ADR 0023).
@@ -114,6 +128,8 @@ struct Tab {
     focus: pane_grid::Pane,
     /// What the session runs: a shell, or a command-line agent (ADR 0031).
     kind: SessionKind,
+    /// The name the user gave it.
+    name: Option<String>,
 }
 
 /// What a session runs.
@@ -172,6 +188,16 @@ struct Woop {
     command_palette: Option<CommandPalette>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
+    /// Width of the sidebar, in logical pixels.
+    sidebar_width: f32,
+    /// The sidebar's edge is held.
+    sidebar_grabbed: bool,
+    /// The session being renamed, by its tab's id, and the text so far. It
+    /// then takes every key.
+    renaming: Option<(u64, String)>,
+    window_focused: bool,
+    /// How many sessions needed the user when the window last asked for it.
+    asking: usize,
     /// The configured agents found installed (ADR 0031).
     agents: Vec<woop_config::Agent>,
     /// Counts searches for installed agents, so that only the latest applies.
@@ -210,6 +236,11 @@ impl Woop {
             command_palette: None,
             palette_target: None,
             sidebar_open: true,
+            sidebar_width: sidebar::WIDTH,
+            sidebar_grabbed: false,
+            renaming: None,
+            window_focused: true,
+            asking: 0,
             agents: Vec::new(),
             agent_searches: 0,
             agent_menu_open: false,
@@ -294,7 +325,106 @@ impl Woop {
                 }
             }
         }
-        task
+        Task::batch([task, self.follow_attention()])
+    }
+
+    /// Whether something takes every key, so none may reach a pane.
+    fn takes_keys(&self) -> bool {
+        self.command_palette.is_some() || self.renaming.is_some()
+    }
+
+    /// Whether the agent of tab `tab` waits for the user, who has not seen
+    /// it yet.
+    fn needs_attention(&self, tab: &Tab, now: std::time::Instant) -> bool {
+        self.panes
+            .get(&tab.id)
+            .and_then(Pane::activity)
+            .is_some_and(|activity| activity.needs_attention(now))
+    }
+
+    /// After anything changed: the shown session is seen, and if another
+    /// one came to need the user while the window is in the background, the
+    /// system marks the window.
+    fn follow_attention(&mut self) -> Task<Message> {
+        let tabs = &self.tabs;
+        let gone = |id: u64| !tabs.iter().any(|tab| tab.id == id);
+        if !self.sidebar_open || self.renaming.as_ref().is_some_and(|(id, _)| gone(*id)) {
+            self.renaming = None;
+        }
+        if self.window_focused {
+            let shown: Vec<_> = self.shown_panes().collect();
+            for id in shown {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.look();
+                }
+            }
+        }
+        let now = std::time::Instant::now();
+        let asking = self
+            .tabs
+            .iter()
+            .filter(|tab| self.needs_attention(tab, now))
+            .count();
+        let more = asking > self.asking;
+        self.asking = asking;
+        if !more || self.window_focused {
+            return Task::none();
+        }
+        iced::window::latest().and_then(|window| {
+            iced::window::request_user_attention(
+                window,
+                Some(iced::window::UserAttention::Informational),
+            )
+        })
+    }
+
+    /// Shows the next session that needs the user, after the shown one.
+    fn next_attention(&mut self) -> Task<Message> {
+        let now = std::time::Instant::now();
+        let asks: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|tab| self.needs_attention(tab, now))
+            .collect();
+        match next_asking(&asks, self.active) {
+            Some(index) => self.handle(Message::SelectTab(index)),
+            None => Task::none(),
+        }
+    }
+
+    /// Starts renaming the session of tab `index`.
+    fn rename(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get(index) {
+            self.sidebar_open = true;
+            self.command_palette = None;
+            self.renaming = Some((tab.id, tab.name.clone().unwrap_or_default()));
+        }
+    }
+
+    /// A key pressed while a session is renamed.
+    fn rename_key(&mut self, key: &keyboard::Key, text: Option<&str>) -> Task<Message> {
+        let Some((_, name)) = &mut self.renaming else {
+            return Task::none();
+        };
+        match sidebar::edit_name(name, key, text) {
+            sidebar::Edit::Go => Task::none(),
+            sidebar::Edit::Cancel => {
+                self.renaming = None;
+                self.focus_current()
+            }
+            sidebar::Edit::Done => self.rename_done(),
+        }
+    }
+
+    /// Keeps the name typed; an empty one gives the session its own back.
+    fn rename_done(&mut self) -> Task<Message> {
+        if let Some((id, name)) = self.renaming.take()
+            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+        {
+            let name = name.trim();
+            tab.name = (!name.is_empty()).then(|| name.to_owned());
+        }
+        self.focus_current()
     }
 
     /// The panes of the shown tab.
@@ -344,7 +474,7 @@ impl Woop {
             }
             Message::Pane(_, pane::Message::Key(KeyAction::Workspace(action))) => {
                 // Read by a pane just before the palette opened.
-                if self.command_palette.is_none() {
+                if !self.takes_keys() {
                     return self.workspace(action);
                 }
             }
@@ -353,7 +483,7 @@ impl Woop {
             Message::Pane(id, pane::Message::Key(KeyAction::Command(command))) => {
                 // Like any other key, it withdraws a pending close request.
                 self.pending_close = None;
-                if self.command_palette.is_none() && self.focused() == Some(id) {
+                if !self.takes_keys() && self.focused() == Some(id) {
                     self.palette_target = Some(id);
                     return self.run_command(command);
                 }
@@ -373,7 +503,7 @@ impl Woop {
                 // the pane that had the focus before; they must not reach a
                 // shell the user is no longer looking at. While the command
                 // palette is open it takes every key.
-                if !accepts(self.focused(), self.command_palette.is_some(), id, &message) {
+                if !accepts(self.focused(), self.takes_keys(), id, &message) {
                     return task;
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {
@@ -439,6 +569,16 @@ impl Woop {
             Message::NewAgent(search, _) if search != self.agent_searches => {}
             Message::NewAgent(_, index) => return self.new_agent(index),
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
+            Message::WindowFocused(focused) => self.window_focused = focused,
+            Message::RenameTab(index) => self.rename(index),
+            Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
+            Message::RenameDone => return self.rename_done(),
+            Message::SidebarGrab => self.sidebar_grabbed = true,
+            Message::SidebarDrag(x) => self.sidebar_width = sidebar::width_at(x),
+            Message::SidebarDrop => {
+                self.sidebar_grabbed = false;
+                return self.focus_current();
+            }
             Message::GlyphTick => self.shape_more_glyphs(),
             // Drawing the window again is all it takes.
             Message::ActivityTick => {
@@ -470,7 +610,7 @@ impl Woop {
             let focused = handle == tab.focus;
             let content = match self.panes.get(&id) {
                 Some(pane) => pane
-                    .view(palette, focused && self.command_palette.is_none())
+                    .view(palette, focused && !self.takes_keys())
                     .map(move |m| Message::Pane(id, m)),
                 None => text("").into(),
             };
@@ -562,6 +702,7 @@ impl Woop {
                     &self.agents,
                     self.agent_searches,
                     self.agent_menu_open,
+                    self.sidebar_width,
                     palette,
                     self.metrics,
                 ),
@@ -578,6 +719,24 @@ impl Woop {
         // The same structure whether the palette is open or not, so opening
         // it does not rebuild the panes' widget state.
         let mut layers = stack![window];
+        // While the sidebar's edge is held, the mouse belongs to it; while a
+        // session is renamed, a click keeps the name.
+        let blank = || {
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+        };
+        if self.sidebar_grabbed {
+            layers = layers.push(
+                mouse_area(blank())
+                    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                    .on_move(|point| Message::SidebarDrag(point.x))
+                    .on_release(Message::SidebarDrop)
+                    .on_exit(Message::SidebarDrop),
+            );
+        } else if self.renaming.is_some() {
+            layers = layers.push(mouse_area(blank()).on_press(Message::RenameDone));
+        }
         if let Some(command_palette) = &self.command_palette {
             layers = layers.push(self.palette_view(command_palette));
         }
@@ -588,7 +747,11 @@ impl Woop {
         let mut subscriptions = vec![
             Subscription::run(output_listener),
             Subscription::run(config_listener),
+            iced::window::events().filter_map(window_focus),
         ];
+        if self.renaming.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(rename_key_press));
+        }
         // Keys reach the command palette only while it is open; the panes
         // take none meanwhile, so none is captured before it.
         if self.command_palette.is_some() {
@@ -604,7 +767,7 @@ impl Woop {
         // Only while a card shown may change: nothing runs once all agents
         // are quiet.
         let now = std::time::Instant::now();
-        if self.sidebar_open
+        if (self.sidebar_open || !self.window_focused)
             && self
                 .panes
                 .values()
@@ -685,6 +848,11 @@ impl Woop {
             },
             Command::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
+                Task::none()
+            }
+            Command::NextAttention => self.next_attention(),
+            Command::RenameSession => {
+                self.rename(self.active);
                 Task::none()
             }
             Command::ReloadConfig => {
@@ -887,6 +1055,7 @@ impl Woop {
                                 .as_deref()
                                 .map(|directory| glyphs::drawable_name(directory, font)),
                             state: activity.state(now),
+                            attention: activity.needs_attention(now),
                             notice: activity
                                 .last_notice()
                                 .map(|notice| glyphs::drawable_text(notice, font)),
@@ -902,6 +1071,18 @@ impl Woop {
                         ),
                         None,
                     ),
+                };
+                // A name the user gave it, or is giving it, comes first.
+                let renaming = match &self.renaming {
+                    Some((id, text)) if *id == tab.id => Some(text),
+                    _ => None,
+                };
+                let name = match (renaming, &tab.name) {
+                    (Some(text), _) => {
+                        format!("{}\u{2502}", glyphs::drawable_name(text, font))
+                    }
+                    (None, Some(name)) => glyphs::drawable_name(name, font),
+                    (None, None) => name,
                 };
                 sidebar::Entry {
                     index,
@@ -1163,6 +1344,7 @@ impl Woop {
             id,
             grid,
             focus,
+            name: None,
             kind: SessionKind::Agent {
                 name: agent.name,
                 started: std::time::Instant::now(),
@@ -1220,6 +1402,7 @@ impl Woop {
             grid,
             focus,
             kind: SessionKind::Terminal,
+            name: None,
         });
         self.active = self.tabs.len() - 1;
         Task::batch([read, self.focus_current()])
@@ -1295,6 +1478,33 @@ fn start_shell<S, E: std::fmt::Display>(
     }
 }
 
+/// The first of the sessions that ask for the user after the shown one,
+/// around the list.
+fn next_asking(asks: &[bool], active: usize) -> Option<usize> {
+    (1..=asks.len())
+        .map(|step| (active + step) % asks.len())
+        .find(|&index| asks[index])
+}
+
+/// The window's focus, from its events.
+fn window_focus((_, event): (iced::window::Id, iced::window::Event)) -> Option<Message> {
+    match event {
+        iced::window::Event::Focused => Some(Message::WindowFocused(true)),
+        iced::window::Event::Unfocused => Some(Message::WindowFocused(false)),
+        _ => None,
+    }
+}
+
+/// A key press while a session is renamed.
+fn rename_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, text, .. } => {
+            Some(Message::RenameKey(key, text.map(|text| text.to_string())))
+        }
+        _ => None,
+    }
+}
+
 /// The index of the shown tab after tab `closed` is removed, when tab
 /// `active` was shown: the same tab if another closed, the one before it if
 /// it closed itself (or the new first tab).
@@ -1326,6 +1536,8 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::PreviousTab
         | Command::CopyConfigPath
         | Command::ReloadConfig
+        | Command::NextAttention
+        | Command::RenameSession
         | Command::ToggleSidebar => false,
         Command::ClosePane
         | Command::SplitRight
@@ -1496,6 +1708,15 @@ fn output_listener() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_session_that_asks_is_searched_around_the_list() {
+        assert_eq!(next_asking(&[true, false, true], 0), Some(2));
+        assert_eq!(next_asking(&[true, false, true], 2), Some(0));
+        assert_eq!(next_asking(&[false, true], 1), Some(1));
+        assert_eq!(next_asking(&[false, false], 0), None);
+        assert_eq!(next_asking(&[], 0), None);
+    }
 
     #[test]
     fn keyboard_input_only_reaches_the_focused_pane() {
