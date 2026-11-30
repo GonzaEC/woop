@@ -31,9 +31,8 @@
 | Tabs, splits and command palette | Organise sessions and reach every action from the keyboard. |
 | Completions | Suggestions from history, paths and command specifications. |
 | Sessions sidebar and agent sessions | Sessions in a sidebar with their directory and status; command-line agents in sessions of their own, with notices when they need you. |
-| Settings | Themes, fonts, shortcuts, agents and providers from a settings view, kept in plain TOML with live reload. |
+| Settings | Themes, fonts, shortcuts and agents from a settings view, kept in plain TOML with live reload. |
 | Rich blocks and input | Block cards with actions and search; a coloured input with suggestions as you type. |
-| Agent sessions | Command-line AI agents run side by side in sessions of their own, each marked as working or waiting for you. |
 
 ## Building from source
 
