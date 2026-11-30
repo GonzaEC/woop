@@ -709,7 +709,7 @@ impl Pane {
         let strip = self
             .strip
             .as_ref()
-            .filter(|(_, command)| !command.is_empty())
+            .filter(|(_, command)| !command.is_empty() && self.search.is_none())
             .map(|(_, command)| crate::view::strip(command, palette, self.metrics));
         let grid = stack![grid, tools].push(strip);
 

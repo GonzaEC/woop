@@ -32,7 +32,7 @@ use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::pane_grid::{self, PaneGrid};
 use iced::widget::{button, column, container, keyed_column, mouse_area, row, stack, text};
-use iced::{Background, Border, Element, Length, Subscription, Task, keyboard};
+use iced::{Background, Element, Length, Subscription, Task, keyboard};
 use woop_term::{ShellCommand, TerminalSize, shell_integration};
 
 use bindings::Bindings;
@@ -1170,7 +1170,6 @@ impl Woop {
         let Some(tab) = self.tab() else {
             return container(text("")).into();
         };
-        let several = tab.grid.len() > 1;
         let palette = &self.palette;
         let grid = PaneGrid::new(&tab.grid, |handle, &id, _maximized| {
             let focused = handle == tab.focus;
@@ -1180,24 +1179,13 @@ impl Woop {
                     .map(move |m| Message::Pane(id, m)),
                 None => text("").into(),
             };
-            // With several panes, the focused one is outlined.
-            let outline = if several && focused {
-                palette.cursor
-            } else {
-                palette.separator
-            };
-            pane_grid::Content::new(content).style(move |_theme| container::Style {
-                border: Border {
-                    color: outline,
-                    width: if several { 1.0 } else { 0.0 },
-                    radius: 0.0.into(),
-                },
-                ..container::Style::default()
-            })
+            // The gap between panes shows as a line; the editor's edge says
+            // which one takes the keys.
+            pane_grid::Content::new(content).style(ui::fill(palette.background))
         })
         .on_click(Message::PaneClicked)
         .on_resize(8, Message::PaneResized)
-        .spacing(2)
+        .spacing(1)
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -1240,9 +1228,12 @@ impl Woop {
         // state (grid sizes, editor focus) instead of reusing another's.
         let grid = match &self.settings {
             Some(settings) => settings::view(settings, &self.config, &self.bindings, style),
-            None => keyed_column([(tab.id, Element::from(grid))])
-                .height(Length::Fill)
-                .into(),
+            None => keyed_column([(
+                tab.id,
+                Element::from(container(grid).style(ui::fill(style.line))),
+            )])
+            .height(Length::Fill)
+            .into(),
         };
         // The terminal is a panel set into the window (ADR 0035). Its edge
         // keeps the grid off the rounded corners.

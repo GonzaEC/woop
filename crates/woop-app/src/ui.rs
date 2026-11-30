@@ -29,12 +29,11 @@ pub const fn font() -> Font {
     Font::with_name("Inter Variable")
 }
 
-/// The interface's typeface, for what stands out.
+/// The interface's typeface, for what stands out. The bundled file offers
+/// the text engine its regular weight only, and any other would be drawn
+/// with another typeface: size and colour do it instead.
 pub const fn strong() -> Font {
-    Font {
-        weight: iced::font::Weight::Semibold,
-        ..font()
-    }
+    font()
 }
 
 /// The colours of the interface, derived from the theme's.
@@ -79,7 +78,12 @@ impl From<&Palette> for Style {
             hover: theme::mix(chrome, fg, 0.05),
             chosen: theme::mix(chrome, fg, 0.1),
             panel: bg,
-            card: theme::mix(bg, fg, 0.04),
+            // Raised towards the light in both kinds of theme.
+            card: if theme::is_dark(bg) {
+                theme::mix(bg, fg, 0.04)
+            } else {
+                theme::mix(bg, Color::WHITE, 0.8)
+            },
             line: palette.separator,
             accent: palette.cursor,
             failure: palette.failure,
@@ -267,6 +271,52 @@ impl<M> canvas::Program<M> for Dots<M> {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// A thin scroll bar, without a track.
+pub fn scroll_style(
+    style: Style,
+) -> impl Fn(&Theme, iced::widget::scrollable::Status) -> iced::widget::scrollable::Style + Clone {
+    use iced::widget::scrollable::{self, Rail, Scroller};
+    move |theme, status| {
+        let held = !matches!(status, scrollable::Status::Active { .. });
+        let color = theme::mix(style.panel, style.text, if held { 0.3 } else { 0.14 });
+        let rail = Rail {
+            background: None,
+            border: Border::default(),
+            scroller: Scroller {
+                background: Background::Color(color),
+                border: Border {
+                    radius: 3.0.into(),
+                    ..Border::default()
+                },
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            ..scrollable::default(theme, status)
+        }
+    }
+}
+
+/// The direction of a list that scrolls down, with its thin bar.
+pub fn scroll_down() -> iced::widget::scrollable::Direction {
+    let bar = iced::widget::scrollable::Scrollbar::new();
+    iced::widget::scrollable::Direction::Vertical(bar.width(6).scroller_width(6).margin(1))
+}
+
+/// `text` cut to about `width` pixels of small text, with an ellipsis.
+pub fn cut(text: &str, width: f32) -> String {
+    // The average width of a character is about half its height.
+    let most = (width / (SMALL * 0.5)).max(1.0) as usize;
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(most.saturating_sub(1)).collect();
+    format!("{}\u{2026}", kept.trim_end())
 }
 
 /// The icons, drawn with lines on a 16 by 16 grid.
@@ -475,5 +525,21 @@ impl<M> canvas::Program<M> for Drawing {
         self.icon
             .draw(&mut frame, Point::ORIGIN, bounds.width, self.color);
         vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_ends_in_an_ellipsis() {
+        assert_eq!(cut("git status", 200.0), "git status");
+        let cut = cut("git log --oneline --graph --all --decorate", 100.0);
+        assert!(
+            cut.ends_with('\u{2026}') && cut.chars().count() <= 18,
+            "{cut}"
+        );
+        assert_eq!(super::cut("ññññ", 0.0), "\u{2026}");
     }
 }

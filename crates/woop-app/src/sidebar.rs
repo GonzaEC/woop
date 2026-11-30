@@ -275,13 +275,20 @@ pub fn view<'a>(
         } else {
             ui::label(entry.name.clone(), ui::TEXT, style.text)
         };
+        // Room for the dots, which lie over the end of the row.
+        let room = width - 84.0;
         let mut lines = column![container(name).width(Length::Fill).clip(true)].spacing(1);
         if let Some((detail, color)) = detail {
-            lines = lines.push(container(ui::label(detail, ui::SMALL, color)).clip(true));
+            lines = lines
+                .push(container(ui::label(ui::cut(&detail, room), ui::SMALL, color)).clip(true));
         }
         // Quoted: they are the program's words, not Woop's.
         if let Some(notice) = entry.agent.as_ref().and_then(|card| card.notice.as_ref()) {
-            let notice = ui::label(format!("“{notice}”"), ui::SMALL, style.muted);
+            let notice = ui::label(
+                ui::cut(&format!("“{notice}”"), room),
+                ui::SMALL,
+                style.muted,
+            );
             lines = lines.push(container(notice).clip(true));
         }
         let item =
@@ -371,6 +378,8 @@ pub fn view<'a>(
     let content = column![
         scrollable(list)
             .height(Length::Fill)
+            .direction(ui::scroll_down())
+            .style(ui::scroll_style(style))
             .on_scroll(|view| Message::SidebarScrolled(view.absolute_offset().y)),
         bottom
     ]

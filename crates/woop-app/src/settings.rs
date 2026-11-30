@@ -311,7 +311,11 @@ pub fn view<'a>(
     .align_y(alignment::Vertical::Center);
     let body = row![
         links,
-        scrollable(page).width(Length::Fill).height(Length::Fill)
+        scrollable(page)
+            .direction(ui::scroll_down())
+            .style(ui::scroll_style(style))
+            .width(Length::Fill)
+            .height(Length::Fill)
     ]
     .spacing(28);
     container(column![head, body].spacing(20))

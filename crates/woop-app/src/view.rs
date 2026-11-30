@@ -631,6 +631,12 @@ impl TerminalView<'_> {
         };
         for row in 0..self.screen.rows {
             for columns in query.columns(self.screen.row(row)) {
+                // The current match is the selected one.
+                let current = self.screen.cell(row, columns.start).selected;
+                let wash = Color {
+                    a: if current { 0.6 } else { 0.22 },
+                    ..wash
+                };
                 frame.fill_rectangle(
                     self.origin(row, columns.start),
                     Size::new(

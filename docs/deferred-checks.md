@@ -39,3 +39,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The search, the strip with the command, and going to failed commands.
 - The colours and the grey suggestion while typing: its place next to the cursor, Right and Ctrl+Right, long and wrapped lines, changing theme.
 - Remembered sessions: names, folders, splits, the sidebar and the window; closing with the button, Alt+F4 and from the taskbar; a folder that was deleted; the option off.
+- The strong weight of Inter: the bundled variable file offers the text engine its regular weight only.
