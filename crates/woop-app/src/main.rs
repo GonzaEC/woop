@@ -1,6 +1,9 @@
 //! Woop application entry point: the window, its tabs and their panes
 //! (ADR 0019).
 
+// The optimized version opens without a console of its own behind it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod activity;
 mod bindings;
 mod completion;
@@ -12,23 +15,27 @@ mod keys;
 mod lookup;
 mod palette;
 mod pane;
+mod settings;
 mod shell_history;
 mod sidebar;
 mod specs;
+mod syntax;
 mod theme;
+mod titlebar;
+mod ui;
 mod view;
 
 #[cfg(test)]
 mod robustness;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::pane_grid::{self, PaneGrid};
 use iced::widget::{button, column, container, keyed_column, mouse_area, row, stack, text};
-use iced::{Background, Border, Element, Length, Subscription, Task, keyboard};
+use iced::{Background, Element, Length, Subscription, Task, keyboard};
 use woop_term::{ShellCommand, TerminalSize, shell_integration};
 
 use bindings::Bindings;
@@ -39,6 +46,7 @@ use pane::{Pane, PaneCommand, PaneId};
 use theme::Palette;
 use view::Metrics;
 use woop_config::Config;
+use woop_config::state::{Layout, State};
 
 const INITIAL_SIZE: TerminalSize = TerminalSize {
     rows: 30,
@@ -47,12 +55,30 @@ const INITIAL_SIZE: TerminalSize = TerminalSize {
 const APP_NAME: &str = "Woop";
 
 fn main() -> iced::Result {
+    ui::load_fonts();
     iced::application(Woop::new, Woop::update, Woop::view)
         .title(Woop::title)
         .subscription(Woop::subscription)
-        .window_size((960.0, 600.0))
-        .centered()
+        .window(iced::window::Settings {
+            size: saved_state()
+                .window
+                .map_or(iced::Size::new(1100.0, 700.0), iced::Size::from),
+            min_size: Some(iced::Size::new(480.0, 320.0)),
+            position: iced::window::Position::Centered,
+            icon: ui::window_icon(),
+            decorations: !titlebar::OWN_FRAME,
+            exit_on_close_request: false,
+            ..iced::window::Settings::default()
+        })
+        .default_font(ui::font())
         .run()
+}
+
+/// What the last run remembered.
+fn saved_state() -> State {
+    woop_config::state::path()
+        .and_then(|path| woop_config::state::load(&path))
+        .unwrap_or_default()
 }
 
 /// Messages handled by the window.
@@ -78,7 +104,7 @@ pub enum Message {
     PaletteRun(Command),
     /// The command palette was dismissed with a click outside it.
     PaletteClose,
-    /// The tab bar's + was clicked.
+    /// The sidebar's New terminal was clicked.
     NewTabClicked,
     /// The installed agents were found (ADR 0031): the search they answer,
     /// and the agents whose program is in `PATH`.
@@ -86,10 +112,60 @@ pub enum Message {
     /// An agent of the sidebar's menu was chosen: the search that listed it
     /// and its place in that list.
     NewAgent(u64, usize),
-    /// The sidebar's + Agent was clicked: show or hide the agents.
+    /// The sidebar's New agent was clicked: show or hide the agents.
     ToggleAgentMenu,
     /// Time passed while symbols wait to be shaped (ADR 0034).
     GlyphTick,
+    /// The title bar's search was clicked: open the command palette.
+    OpenPalette,
+    /// The title bar's sidebar button was clicked.
+    SidebarClicked,
+    /// The title bar was pressed: the window follows the mouse.
+    WindowDrag,
+    /// An edge of the window was pressed: it follows the mouse.
+    WindowResize(iced::window::Direction),
+    /// The window's minimize button was clicked.
+    WindowMinimize,
+    /// The window's maximize button, or the title bar, was clicked.
+    WindowMaximize,
+    /// The window's close button was clicked.
+    WindowClose,
+    /// A key was pressed while the search is open.
+    SearchKey(keyboard::Key, keyboard::Modifiers, Option<String>),
+    /// Go to the previous (negative) or next match.
+    SearchGo(i32),
+    /// The search's close button was clicked.
+    SearchClose,
+    /// The title bar's settings button was clicked.
+    SettingsClicked,
+    /// Something happened in the settings.
+    Settings(settings::Event),
+    /// Time to draw the next step of a movement.
+    Frame,
+    /// The window got or lost the focus.
+    WindowFocused(bool),
+    /// The dots of a tab's session, at this place, were clicked.
+    SessionMenu(usize, iced::Point),
+    /// A click outside the session's menu.
+    SessionMenuClose,
+    /// Something was chosen in the session's menu.
+    SessionAction(sidebar::SessionAction),
+    /// The list of sessions was scrolled to here.
+    SidebarScrolled(f32),
+    /// The window, of this size, is maximized or not.
+    WindowMaximized(iced::Size, bool),
+    /// The window has this size now.
+    WindowSized(iced::Size),
+    /// A key was pressed while a session is renamed.
+    RenameKey(keyboard::Key, Option<String>),
+    /// A click outside: keep the name typed.
+    RenameDone,
+    /// The sidebar's edge was pressed: its width follows the mouse.
+    SidebarGrab,
+    /// The mouse moved to this position while the edge is held.
+    SidebarDrag(f32),
+    /// The sidebar's edge was let go.
+    SidebarDrop,
     /// Time passed while an agent works: it may be waiting now (ADR 0033).
     ActivityTick,
     /// A shell's history file was read (ADR 0023).
@@ -114,6 +190,8 @@ struct Tab {
     focus: pane_grid::Pane,
     /// What the session runs: a shell, or a command-line agent (ADR 0031).
     kind: SessionKind,
+    /// The name the user gave it.
+    name: Option<String>,
 }
 
 /// What a session runs.
@@ -130,6 +208,26 @@ enum SessionKind {
         /// The directory it started in, as shown.
         directory: Option<String>,
     },
+}
+
+/// An open search.
+struct Search {
+    /// The pane searched.
+    pane: PaneId,
+    /// The text looked for.
+    text: String,
+    /// What was found last.
+    found: woop_term::Found,
+}
+
+/// An open session menu.
+struct SessionMenu {
+    /// The session, by its tab's id.
+    tab: u64,
+    /// Where its dots are.
+    place: iced::Point,
+    /// Closing was chosen while something runs: it has to be chosen again.
+    confirm: bool,
 }
 
 struct Woop {
@@ -172,6 +270,34 @@ struct Woop {
     command_palette: Option<CommandPalette>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
+    /// Width of the sidebar, in logical pixels.
+    sidebar_width: f32,
+    /// The sidebar's edge is held.
+    sidebar_grabbed: bool,
+    /// The session being renamed, by its tab's id, and the text so far. It
+    /// then takes every key.
+    renaming: Option<(u64, String)>,
+    window_focused: bool,
+    /// What the last run remembered, until it is opened.
+    restoring: State,
+    /// What the last time it was remembered looked like.
+    remembered: (usize, usize, bool),
+    /// The settings, while they are open in place of the panes.
+    settings: Option<settings::Settings>,
+    /// The search, while it is open. It then takes every key.
+    search: Option<Search>,
+    /// When the palette or menu that is open was opened.
+    opened: Option<std::time::Instant>,
+    window_size: iced::Size,
+    /// Its size while it is not maximized, to open with the next time.
+    normal_size: iced::Size,
+    maximized: bool,
+    /// How far the list of sessions is scrolled.
+    sidebar_scrolled: f32,
+    /// The session menu that is open. It then takes every key.
+    session_menu: Option<SessionMenu>,
+    /// How many sessions needed the user when the window last asked for it.
+    asking: usize,
     /// The configured agents found installed (ADR 0031).
     agents: Vec<woop_config::Agent>,
     /// Counts searches for installed agents, so that only the latest applies.
@@ -210,12 +336,39 @@ impl Woop {
             command_palette: None,
             palette_target: None,
             sidebar_open: true,
+            sidebar_width: sidebar::WIDTH,
+            sidebar_grabbed: false,
+            renaming: None,
+            window_focused: true,
+            restoring: State::default(),
+            remembered: (0, 0, true),
+            settings: None,
+            opened: None,
+            search: None,
+            window_size: iced::Size::new(1100.0, 700.0),
+            normal_size: iced::Size::new(1100.0, 700.0),
+            maximized: false,
+            sidebar_scrolled: 0.0,
+            session_menu: None,
+            asking: 0,
             agents: Vec::new(),
             agent_searches: 0,
             agent_menu_open: false,
             agent_error: None,
         };
         woop.reload_config();
+        let state = saved_state();
+        if let Some((width, shown)) = state.sidebar {
+            woop.sidebar_width = width;
+            woop.sidebar_open = shown;
+        }
+        if let Some((width, height)) = state.window {
+            woop.window_size = iced::Size::new(width, height);
+            woop.normal_size = woop.window_size;
+        }
+        if woop.config.restore {
+            woop.restoring = state;
+        }
         woop
     }
 
@@ -284,6 +437,7 @@ impl Woop {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        self.look();
         let task = self.handle(message);
         // Whatever changed the shown tab, its panes are drawn next, from an
         // up-to-date snapshot.
@@ -294,7 +448,549 @@ impl Woop {
                 }
             }
         }
-        task
+        if self.output.is_some() && !self.tabs.is_empty() && self.shape() != self.remembered {
+            self.remember();
+        }
+        Task::batch([task, self.follow_attention()])
+    }
+
+    /// Whether something takes every key, so none may reach a pane.
+    fn takes_keys(&self) -> bool {
+        self.overlay_open()
+            || self.renaming.is_some()
+            || self.settings.is_some()
+            || self.search.is_some()
+    }
+
+    /// Whether the agent of tab `tab` waits for the user, who has not seen
+    /// it yet.
+    fn needs_attention(&self, tab: &Tab, now: std::time::Instant) -> bool {
+        self.panes
+            .get(&tab.id)
+            .and_then(Pane::activity)
+            .is_some_and(|activity| activity.needs_attention(now))
+    }
+
+    /// The user sees the sessions shown: noted before and after each change,
+    /// so that one watched until it was left is not taken for unseen.
+    fn look(&mut self) {
+        if !self.window_focused || self.settings.is_some() {
+            return;
+        }
+        let shown: Vec<_> = self.shown_panes().collect();
+        for id in shown {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.look();
+            }
+        }
+    }
+
+    /// After anything changed: the shown session is seen, and if another
+    /// one came to need the user while the window is in the background, the
+    /// system marks the window.
+    fn follow_attention(&mut self) -> Task<Message> {
+        // The search ends once another pane is used. If its own ended, it
+        // keeps the keys until the user closes it: what they are typing is
+        // not for whichever shell is shown next.
+        if let Some(search) = &self.search
+            && self.panes.contains_key(&search.pane)
+            && self.focused() != Some(search.pane)
+        {
+            self.close_search();
+        }
+        let tabs = &self.tabs;
+        let gone = |id: u64| !tabs.iter().any(|tab| tab.id == id);
+        if self
+            .session_menu
+            .as_ref()
+            .is_some_and(|menu| gone(menu.tab))
+        {
+            self.session_menu = None;
+        }
+        // As with the search: a name being typed keeps the keys.
+        if !self.sidebar_open {
+            self.renaming = None;
+        }
+        self.look();
+        let now = std::time::Instant::now();
+        let asking = self
+            .tabs
+            .iter()
+            .filter(|tab| self.needs_attention(tab, now))
+            .count();
+        let more = asking > self.asking;
+        self.asking = asking;
+        if !more || self.window_focused {
+            return Task::none();
+        }
+        iced::window::latest().and_then(|window| {
+            iced::window::request_user_attention(
+                window,
+                Some(iced::window::UserAttention::Informational),
+            )
+        })
+    }
+
+    /// Shows the next session that needs the user, after the shown one.
+    fn next_attention(&mut self) -> Task<Message> {
+        let now = std::time::Instant::now();
+        let asks: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|tab| self.needs_attention(tab, now))
+            .collect();
+        match next_asking(&asks, self.active) {
+            Some(index) => self.handle(Message::SelectTab(index)),
+            None => Task::none(),
+        }
+    }
+
+    /// Opens the search of the focused pane, or goes back to the one open.
+    fn open_search(&mut self) -> Task<Message> {
+        if let Some(pane) = self.focused()
+            && self.settings.is_none()
+        {
+            self.close_search();
+            self.search = Some(Search {
+                pane,
+                text: String::new(),
+                found: woop_term::Found::default(),
+            });
+        }
+        Task::none()
+    }
+
+    fn close_search(&mut self) {
+        if let Some(search) = self.search.take()
+            && let Some(pane) = self.panes.get_mut(&search.pane)
+        {
+            pane.end_search();
+        }
+    }
+
+    /// Goes to the previous (negative) or next match.
+    fn search_go(&mut self, direction: i32) {
+        if let Some(search) = &mut self.search
+            && let Some(pane) = self.panes.get_mut(&search.pane)
+        {
+            search.found = pane.search(&search.text, direction);
+        }
+    }
+
+    /// A key pressed while the search is open.
+    fn search_key(
+        &mut self,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+        typed: Option<&str>,
+    ) -> Task<Message> {
+        use keyboard::key::Named;
+        let copies =
+            keys::key_press(key, modifiers, None, &self.copy_context()) == Some(KeyAction::Copy);
+        let Some(search) = &mut self.search else {
+            return Task::none();
+        };
+        match key {
+            keyboard::Key::Named(Named::Escape) => {
+                self.close_search();
+                return self.focus_current();
+            }
+            keyboard::Key::Named(Named::Enter) => {
+                self.search_go(if modifiers.shift() { 1 } else { -1 });
+            }
+            keyboard::Key::Named(Named::ArrowUp) => self.search_go(-1),
+            keyboard::Key::Named(Named::ArrowDown) => self.search_go(1),
+            keyboard::Key::Named(Named::Backspace) => {
+                search.text.pop();
+                self.search_again();
+            }
+            _ if copies => {
+                let pane = search.pane;
+                if let Some(pane) = self.panes.get(&pane) {
+                    return pane.copy_selection();
+                }
+            }
+            _ if modifiers.control() || modifiers.logo() => {}
+            _ => {
+                let before = search.text.len();
+                for ch in typed.unwrap_or_default().chars() {
+                    let room = search.text.chars().count() < woop_term::MAX_QUERY_CHARS;
+                    if room && !ch.is_control() && !completion::is_deceptive(ch) {
+                        search.text.push(ch);
+                    }
+                }
+                if search.text.len() != before {
+                    self.search_again();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// The text changed: searched again from the latest output.
+    fn search_again(&mut self) {
+        if let Some(search) = &mut self.search
+            && let Some(pane) = self.panes.get_mut(&search.pane)
+        {
+            search.found = pane.search_again(&search.text);
+        }
+    }
+
+    /// The search's bar, over the top right of the panel.
+    fn search_bar<'a>(&self, search: &Search, style: ui::Style) -> Element<'a, Message> {
+        let text = if search.text.is_empty() {
+            ui::label("Search in the output", ui::TEXT, style.muted)
+        } else {
+            let text = format!(
+                "{}\u{2502}",
+                glyphs::drawable_text(&search.text, ui::font())
+            );
+            ui::label(text, ui::TEXT, style.text)
+        };
+        let ended = !self.panes.contains_key(&search.pane);
+        let count = match (search.text.is_empty(), search.found.total) {
+            _ if ended => "Session ended".to_owned(),
+            (true, _) => String::new(),
+            (false, 0) => "No matches".to_owned(),
+            (false, total) => format!("{} of {total}", search.found.index),
+        };
+        let bar = row![
+            ui::Icon::Search.view(15.0, style.muted),
+            container(text).width(Length::Fixed(190.0)).clip(true),
+            ui::label(count, ui::SMALL, style.muted),
+            ui::icon_button(ui::Icon::Up, "Previous match", style, Message::SearchGo(-1)),
+            ui::icon_button(ui::Icon::Down, "Next match", style, Message::SearchGo(1)),
+            ui::icon_button(
+                ui::Icon::Close,
+                "Close the search",
+                style,
+                Message::SearchClose
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::alignment::Vertical::Center);
+        let card = container(bar)
+            .padding([4.0, 10.0])
+            .style(ui::surface(style.card, style.line, 8.0));
+        container(iced::widget::opaque(card))
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .padding(iced::Padding {
+                top: titlebar::HEIGHT + 8.0,
+                right: 20.0,
+                ..iced::Padding::ZERO
+            })
+            .into()
+    }
+
+    /// What to remember for the next start (ADR 0039). Agents are left out:
+    /// starting one is for the user to do.
+    fn state(&self) -> State {
+        fn layout(woop: &Woop, tab: &Tab, node: &pane_grid::Node) -> Layout {
+            match node {
+                pane_grid::Node::Pane(pane) => Layout::Pane(
+                    tab.grid
+                        .get(*pane)
+                        .and_then(|id| woop.panes.get(id))
+                        .and_then(Pane::reported_directory),
+                ),
+                pane_grid::Node::Split {
+                    axis, ratio, a, b, ..
+                } => Layout::Split {
+                    stacked: *axis == pane_grid::Axis::Horizontal,
+                    ratio: *ratio,
+                    first: Box::new(layout(woop, tab, a)),
+                    second: Box::new(layout(woop, tab, b)),
+                },
+            }
+        }
+        let mut state = State {
+            window: Some((self.normal_size.width, self.normal_size.height)),
+            sidebar: Some((self.sidebar_width, self.sidebar_open)),
+            ..State::default()
+        };
+        if !self.config.restore {
+            return state;
+        }
+        let kept: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.kind == SessionKind::Terminal)
+            .collect();
+        state.active = remembered_active(&kept, self.active);
+        for tab in &self.tabs {
+            if tab.kind != SessionKind::Terminal {
+                continue;
+            }
+            state.tabs.push(woop_config::state::Tab {
+                name: tab.name.clone(),
+                layout: layout(self, tab, tab.grid.layout()),
+            });
+        }
+        state
+    }
+
+    /// Remembers the sessions and the window.
+    fn remember(&mut self) {
+        // Nothing was opened yet: what the last run left is still right.
+        if self.output.is_none() {
+            return;
+        }
+        self.remembered = self.shape();
+        if let Some(path) = woop_config::state::path()
+            && let Err(error) = woop_config::state::save(&path, &self.state())
+        {
+            eprintln!("woop: {error}");
+        }
+    }
+
+    /// What, when it changes, is worth remembering at once; the rest is
+    /// when the window closes.
+    fn shape(&self) -> (usize, usize, bool) {
+        (self.tabs.len(), self.panes.len(), self.sidebar_open)
+    }
+
+    /// Opens the sessions of the last run, or one if there were none. What
+    /// cannot be opened again is left out.
+    fn restore(&mut self) -> Task<Message> {
+        let state = std::mem::take(&mut self.restoring);
+        let mut wanted = Vec::new();
+        for tab in &state.tabs {
+            directories(&tab.layout, &mut wanted);
+        }
+        let there = still_there(wanted);
+        let mut tasks = Vec::new();
+        for tab in &state.tabs {
+            let mut first = None;
+            let Some(layout) = self.restore_layout(&tab.layout, &there, &mut tasks, &mut first)
+            else {
+                continue;
+            };
+            let grid = pane_grid::State::with_configuration(layout);
+            let Some(id) = first else {
+                continue;
+            };
+            let Some(focus) = grid
+                .iter()
+                .find(|&(_, &pane)| pane == id)
+                .map(|(&at, _)| at)
+            else {
+                continue;
+            };
+            self.tabs.push(Tab {
+                id,
+                grid,
+                focus,
+                kind: SessionKind::Terminal,
+                name: tab.name.clone(),
+            });
+        }
+        if self.tabs.is_empty() {
+            tasks.push(self.new_tab());
+        } else {
+            self.active = state.active.min(self.tabs.len() - 1);
+            tasks.push(self.focus_current());
+        }
+        self.remembered = self.shape();
+        Task::batch(tasks)
+    }
+
+    fn restore_layout(
+        &mut self,
+        layout: &Layout,
+        there: &HashSet<std::path::PathBuf>,
+        tasks: &mut Vec<Task<Message>>,
+        opened: &mut Option<PaneId>,
+    ) -> Option<pane_grid::Configuration<PaneId>> {
+        match layout {
+            Layout::Pane(directory) => {
+                // A directory that is gone means the default one.
+                let directory = directory
+                    .clone()
+                    .filter(|directory| there.contains(directory));
+                let (id, task) = self.spawn_pane_in(directory)?;
+                tasks.push(task);
+                opened.get_or_insert(id);
+                Some(pane_grid::Configuration::Pane(id))
+            }
+            Layout::Split {
+                stacked,
+                ratio,
+                first,
+                second,
+            } => {
+                let first = self.restore_layout(first, there, tasks, opened);
+                let second = self.restore_layout(second, there, tasks, opened);
+                match (first, second) {
+                    (Some(a), Some(b)) => Some(pane_grid::Configuration::Split {
+                        axis: if *stacked {
+                            pane_grid::Axis::Horizontal
+                        } else {
+                            pane_grid::Axis::Vertical
+                        },
+                        ratio: *ratio,
+                        a: Box::new(a),
+                        b: Box::new(b),
+                    }),
+                    (one, other) => one.or(other),
+                }
+            }
+        }
+    }
+
+    /// Opens the settings, or closes them.
+    fn toggle_settings(&mut self) -> Task<Message> {
+        self.command_palette = None;
+        self.session_menu = None;
+        self.renaming = None;
+        self.close_search();
+        self.settings = match self.settings {
+            Some(_) => None,
+            None => Some(settings::Settings::new(&self.config)),
+        };
+        self.focus_current()
+    }
+
+    /// Something happened in the settings.
+    fn settings_event(&mut self, event: settings::Event) -> Task<Message> {
+        // Its own shortcut closes them, unless one is being recorded.
+        let recording = self
+            .settings
+            .as_ref()
+            .is_some_and(settings::Settings::is_recording);
+        if !recording
+            && let settings::Event::Key(key, modifiers) = &event
+            && keys::key_press(key, *modifiers, None, &self.idle_key_context())
+                == Some(KeyAction::Command(Command::Settings))
+        {
+            return self.toggle_settings();
+        }
+        let Some(settings) = &mut self.settings else {
+            return Task::none();
+        };
+        match settings.update(event, &self.config) {
+            settings::Outcome::Stay => Task::none(),
+            settings::Outcome::Close => self.toggle_settings(),
+            settings::Outcome::Save(change) => {
+                let result = match woop_config::path() {
+                    Some(path) => woop_config::edit::save(&path, &change),
+                    None => return Task::none(),
+                };
+                let saved = result.is_ok();
+                if let Some(settings) = &mut self.settings {
+                    settings.saved(result.map_err(|error| error.to_string()));
+                }
+                if !saved {
+                    return Task::none();
+                }
+                self.reload_config();
+                self.find_agents()
+            }
+        }
+    }
+
+    /// How far what opened last has come in, from 0 to 1.
+    fn entrance(&self) -> f32 {
+        match self.opened {
+            Some(opened) if self.config.animations => {
+                ui::entrance(std::time::Instant::now().saturating_duration_since(opened))
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// Whether the palette or a menu is open over the window.
+    fn overlay_open(&self) -> bool {
+        self.command_palette.is_some() || self.session_menu.is_some()
+    }
+
+    /// What was chosen in a session's menu.
+    fn session_action(&mut self, action: sidebar::SessionAction) -> Task<Message> {
+        use sidebar::SessionAction as A;
+        let Some(menu) = self.session_menu.take() else {
+            return Task::none();
+        };
+        // The session may have ended, or moved, while its menu was open.
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == menu.tab) else {
+            return self.focus_current();
+        };
+        self.pending_close = None;
+        match action {
+            A::Rename => {
+                self.rename(index);
+                Task::none()
+            }
+            A::NewHere | A::SplitRight | A::SplitDown => {
+                self.active = index;
+                match action {
+                    A::NewHere => self.new_tab(),
+                    A::SplitRight => self.split(pane_grid::Axis::Vertical),
+                    _ => self.split(pane_grid::Axis::Horizontal),
+                }
+            }
+            A::MoveUp | A::MoveDown => {
+                let entries = self.sidebar_entries();
+                if let Some(other) = sidebar::neighbour(&entries, index, action == A::MoveDown) {
+                    self.tabs.swap(index, other);
+                    if self.active == index {
+                        self.active = other;
+                    } else if self.active == other {
+                        self.active = index;
+                    }
+                }
+                self.focus_current()
+            }
+            A::Close => {
+                let panes: Vec<PaneId> = self.tabs[index].grid.iter().map(|(_, &id)| id).collect();
+                let running = panes
+                    .iter()
+                    .filter_map(|id| self.panes.get(id))
+                    .any(|pane| pane.is_running() || pane.activity().is_some());
+                if running && !menu.confirm {
+                    self.session_menu = Some(SessionMenu {
+                        confirm: true,
+                        ..menu
+                    });
+                    return Task::none();
+                }
+                Task::batch(panes.into_iter().map(|id| self.close_pane(id)))
+            }
+        }
+    }
+
+    /// Starts renaming the session of tab `index`.
+    fn rename(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get(index) {
+            self.sidebar_open = true;
+            self.command_palette = None;
+            self.renaming = Some((tab.id, tab.name.clone().unwrap_or_default()));
+        }
+    }
+
+    /// A key pressed while a session is renamed.
+    fn rename_key(&mut self, key: &keyboard::Key, text: Option<&str>) -> Task<Message> {
+        let Some((_, name)) = &mut self.renaming else {
+            return Task::none();
+        };
+        match sidebar::edit_name(name, key, text) {
+            sidebar::Edit::Go => Task::none(),
+            sidebar::Edit::Cancel => {
+                self.renaming = None;
+                self.focus_current()
+            }
+            sidebar::Edit::Done => self.rename_done(),
+        }
+    }
+
+    /// Keeps the name typed; an empty one gives the session its own back.
+    fn rename_done(&mut self) -> Task<Message> {
+        if let Some((id, name)) = self.renaming.take()
+            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+        {
+            let name = name.trim();
+            tab.name = (!name.is_empty()).then(|| name.to_owned());
+        }
+        self.focus_current()
     }
 
     /// The panes of the shown tab.
@@ -325,7 +1021,7 @@ impl Woop {
             Message::ListenerReady(sender) => {
                 if self.output.is_none() {
                     self.output = Some(sender);
-                    return Task::batch([self.load_specs(), self.find_agents(), self.new_tab()]);
+                    return Task::batch([self.load_specs(), self.find_agents(), self.restore()]);
                 }
             }
             Message::Output(id) => {
@@ -344,7 +1040,7 @@ impl Woop {
             }
             Message::Pane(_, pane::Message::Key(KeyAction::Workspace(action))) => {
                 // Read by a pane just before the palette opened.
-                if self.command_palette.is_none() {
+                if !self.takes_keys() {
                     return self.workspace(action);
                 }
             }
@@ -353,7 +1049,7 @@ impl Woop {
             Message::Pane(id, pane::Message::Key(KeyAction::Command(command))) => {
                 // Like any other key, it withdraws a pending close request.
                 self.pending_close = None;
-                if self.command_palette.is_none() && self.focused() == Some(id) {
+                if !self.takes_keys() && self.focused() == Some(id) {
                     self.palette_target = Some(id);
                     return self.run_command(command);
                 }
@@ -373,7 +1069,7 @@ impl Woop {
                 // the pane that had the focus before; they must not reach a
                 // shell the user is no longer looking at. While the command
                 // palette is open it takes every key.
-                if !accepts(self.focused(), self.command_palette.is_some(), id, &message) {
+                if !accepts(self.focused(), self.takes_keys(), id, &message) {
                     return task;
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {
@@ -395,6 +1091,7 @@ impl Woop {
                 }
             }
             Message::SelectTab(index) => {
+                self.settings = None;
                 if index < self.tabs.len() {
                     // The close request was for a pane no longer shown.
                     self.pending_close = None;
@@ -430,15 +1127,103 @@ impl Woop {
                 }
             }
             Message::PaletteClose => return self.close_palette(),
-            Message::NewTabClicked => return self.new_tab(),
+            Message::NewTabClicked => {
+                self.settings = None;
+                return self.new_tab();
+            }
             // An older search that finished late is dropped.
             Message::AgentsFound(search, _) if search != self.agent_searches => {}
             Message::AgentsFound(_, found) => self.agents = found,
             // A choice from a list that a newer search replaced is dropped:
             // the same place may now hold another agent.
             Message::NewAgent(search, _) if search != self.agent_searches => {}
-            Message::NewAgent(_, index) => return self.new_agent(index),
+            Message::NewAgent(_, index) => {
+                self.settings = None;
+                return self.new_agent(index);
+            }
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
+            Message::OpenPalette => {
+                self.close_search();
+                self.settings = None;
+                if !self.takes_keys() {
+                    return self.workspace(WorkspaceAction::CommandPalette);
+                }
+            }
+            Message::SidebarClicked => {
+                self.sidebar_open = !self.sidebar_open;
+                return self.focus_current();
+            }
+            Message::WindowDrag => {
+                return iced::window::latest().and_then(iced::window::drag);
+            }
+            Message::WindowResize(direction) => {
+                return iced::window::latest()
+                    .and_then(move |window| iced::window::drag_resize(window, direction));
+            }
+            Message::WindowMinimize => {
+                return iced::window::latest()
+                    .and_then(|window| iced::window::minimize(window, true));
+            }
+            Message::WindowMaximize => {
+                return iced::window::latest().and_then(iced::window::toggle_maximize);
+            }
+            Message::WindowClose => {
+                self.remember();
+                return iced::exit();
+            }
+            Message::SearchKey(key, modifiers, text) => {
+                return self.search_key(&key, modifiers, text.as_deref());
+            }
+            Message::SearchGo(direction) => self.search_go(direction),
+            Message::SearchClose => {
+                self.close_search();
+                return self.focus_current();
+            }
+            Message::SettingsClicked => return self.toggle_settings(),
+            Message::Settings(event) => return self.settings_event(event),
+            Message::Frame => {}
+            Message::WindowFocused(focused) => self.window_focused = focused,
+            Message::SessionMenu(index, place) => {
+                self.close_search();
+                self.settings = None;
+                if let Some(tab) = self.tabs.get(index)
+                    && !self.takes_keys()
+                {
+                    self.session_menu = Some(SessionMenu {
+                        tab: tab.id,
+                        place,
+                        confirm: false,
+                    });
+                }
+            }
+            Message::SessionMenuClose => {
+                self.session_menu = None;
+                return self.focus_current();
+            }
+            Message::SessionAction(action) => return self.session_action(action),
+            Message::SidebarScrolled(offset) => self.sidebar_scrolled = offset,
+            // A minimized window reports no size: the last one is kept.
+            Message::WindowSized(size) if size.width < 1.0 || size.height < 1.0 => {}
+            Message::WindowSized(size) => {
+                self.window_size = size;
+                return iced::window::latest()
+                    .and_then(iced::window::is_maximized)
+                    .map(move |maximized| Message::WindowMaximized(size, maximized));
+            }
+            Message::WindowMaximized(size, maximized) => {
+                self.maximized = maximized;
+                if !maximized {
+                    self.normal_size = size;
+                }
+            }
+            Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
+            Message::RenameDone => return self.rename_done(),
+            Message::SidebarGrab => self.sidebar_grabbed = true,
+            Message::SidebarDrag(x) => self.sidebar_width = sidebar::width_at(x),
+            Message::SidebarDrop => {
+                self.sidebar_grabbed = false;
+                return self.focus_current();
+            }
             Message::GlyphTick => self.shape_more_glyphs(),
             // Drawing the window again is all it takes.
             Message::ActivityTick => {
@@ -464,34 +1249,22 @@ impl Woop {
         let Some(tab) = self.tab() else {
             return container(text("")).into();
         };
-        let several = tab.grid.len() > 1;
         let palette = &self.palette;
         let grid = PaneGrid::new(&tab.grid, |handle, &id, _maximized| {
             let focused = handle == tab.focus;
             let content = match self.panes.get(&id) {
                 Some(pane) => pane
-                    .view(palette, focused && self.command_palette.is_none())
+                    .view(palette, focused && !self.takes_keys())
                     .map(move |m| Message::Pane(id, m)),
                 None => text("").into(),
             };
-            // With several panes, the focused one is outlined.
-            let outline = if several && focused {
-                palette.cursor
-            } else {
-                palette.separator
-            };
-            pane_grid::Content::new(content).style(move |_theme| container::Style {
-                border: Border {
-                    color: outline,
-                    width: if several { 1.0 } else { 0.0 },
-                    radius: 0.0.into(),
-                },
-                ..container::Style::default()
-            })
+            // The gap between panes shows as a line; the editor's edge says
+            // which one takes the keys.
+            pane_grid::Content::new(content).style(ui::fill(palette.background))
         })
         .on_click(Message::PaneClicked)
         .on_resize(8, Message::PaneResized)
-        .spacing(2)
+        .spacing(1)
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -515,46 +1288,46 @@ impl Woop {
                 .map(|error| format!("Some command specifications were not used: {error}")),
             self.agent_error.clone(),
         ];
-        // Each notice is a slim banner on a raised surface, marked by a bar
-        // in the warning colour (ADR 0027).
-        let (warning, surface) = (
-            palette.warning,
-            theme::raised(palette.background, palette.foreground),
-        );
+        let style = ui::Style::from(palette);
         for notice in notices.into_iter().flatten() {
-            let bar = container(iced::widget::Space::new())
-                .width(view::BAR_WIDTH)
-                // One line of text and its padding; a filling height would
-                // let the banner take the whole window.
-                .height(Length::Fixed(self.metrics.cell_height + 8.0))
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(warning)),
-                    ..container::Style::default()
-                });
-            let message = container(
-                text(notice.replace('\n', "  "))
-                    .font(self.metrics.font)
-                    .size(self.metrics.font_size)
-                    .color(warning)
-                    // One line, as tall as its bar; a long message is cut at
-                    // the window's edge rather than wrapped under the bar.
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding([4.0, 10.0])
-            .clip(true);
-            layout = layout.push(container(row![bar, message]).width(Length::Fill).style(
-                move |_theme| container::Style {
-                    background: Some(Background::Color(surface)),
-                    ..container::Style::default()
-                },
-            ));
+            // One line; a long message is cut at the panel's edge.
+            let message = ui::label(notice.replace('\n', "  "), ui::TEXT, style.warning);
+            let banner = container(message)
+                .width(Length::Fill)
+                .padding([8.0, 12.0])
+                .clip(true)
+                .style(ui::surface(
+                    theme::tint(style.warning, style.panel),
+                    style.line,
+                    ui::RADIUS,
+                ));
+            layout = layout.push(container(banner).padding(4));
         }
-        let background = palette.background;
         // Keyed by the tab, so switching tabs gives each its own widget
         // state (grid sizes, editor focus) instead of reusing another's.
-        let grid = keyed_column([(tab.id, Element::from(grid))]).height(Length::Fill);
+        let grid = match &self.settings {
+            Some(settings) => settings::view(settings, &self.config, &self.bindings, style),
+            None => keyed_column([(
+                tab.id,
+                Element::from(container(grid).style(ui::fill(style.line))),
+            )])
+            .height(Length::Fill)
+            .into(),
+        };
+        // The terminal is a panel set into the window (ADR 0035). Its edge
+        // keeps the grid off the rounded corners.
+        let panel = container(layout.push(grid))
+            .padding(4)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ui::surface(style.panel, style.line, ui::PANEL_RADIUS));
+        let panel = container(panel).padding(iced::Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: if self.sidebar_open { 0.0 } else { 8.0 },
+        });
         // The sessions sidebar sits on the left, unless hidden (ADR 0030).
-        let content = layout.push(grid);
         let body: Element<'_, Message> = if self.sidebar_open {
             row![
                 sidebar::view(
@@ -562,22 +1335,59 @@ impl Woop {
                     &self.agents,
                     self.agent_searches,
                     self.agent_menu_open,
-                    palette,
-                    self.metrics,
+                    self.sidebar_width,
+                    style,
                 ),
-                content
+                panel
             ]
             .into()
         } else {
-            content.into()
+            panel.into()
         };
-        let window = container(body).style(move |_theme| container::Style {
-            background: Some(Background::Color(background)),
-            ..container::Style::default()
-        });
+        let shortcut = palette::shortcut(
+            Command::CommandPalette,
+            keys::Shortcuts::platform(),
+            &self.bindings,
+        );
+        let window =
+            container(column![titlebar::view(style, shortcut), body]).style(ui::fill(style.chrome));
         // The same structure whether the palette is open or not, so opening
         // it does not rebuild the panes' widget state.
         let mut layers = stack![window];
+        if let Some(search) = &self.search {
+            layers = layers.push(self.search_bar(search, style));
+        }
+        // While the sidebar's edge is held, the mouse belongs to it; while a
+        // session is renamed, a click keeps the name.
+        let blank = || {
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+        };
+        if self.sidebar_grabbed {
+            layers = layers.push(
+                mouse_area(blank())
+                    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                    .on_move(|point| Message::SidebarDrag(point.x))
+                    .on_release(Message::SidebarDrop)
+                    .on_exit(Message::SidebarDrop),
+            );
+        } else if self.renaming.is_some() {
+            layers = layers.push(mouse_area(blank()).on_press(Message::RenameDone));
+        }
+        if let Some(menu) = &self.session_menu {
+            let place = sidebar::menu_place(menu.place, self.sidebar_scrolled, self.window_size);
+            let card = iced::widget::opaque(sidebar::menu(style, menu.confirm));
+            layers = layers
+                .push(iced::widget::opaque(
+                    mouse_area(blank()).on_press(Message::SessionMenuClose),
+                ))
+                .push(iced::widget::pin(card).position(place));
+        }
+        // A maximized window has no edges to drag.
+        if titlebar::OWN_FRAME && !self.maximized {
+            layers = layers.push(titlebar::edges());
+        }
         if let Some(command_palette) = &self.command_palette {
             layers = layers.push(self.palette_view(command_palette));
         }
@@ -588,7 +1398,24 @@ impl Woop {
         let mut subscriptions = vec![
             Subscription::run(output_listener),
             Subscription::run(config_listener),
+            iced::window::events().filter_map(window_focus),
         ];
+        // Not while the palette is open over it.
+        if self.search.is_some() && !self.overlay_open() {
+            subscriptions.push(keyboard::listen().filter_map(search_key_press));
+        }
+        if self.settings.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(settings_key_press));
+        }
+        if self.overlay_open() && self.entrance() < 1.0 {
+            subscriptions.push(iced::window::frames().map(|_| Message::Frame));
+        }
+        if self.session_menu.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(menu_key_press));
+        }
+        if self.renaming.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(rename_key_press));
+        }
         // Keys reach the command palette only while it is open; the panes
         // take none meanwhile, so none is captured before it.
         if self.command_palette.is_some() {
@@ -604,7 +1431,7 @@ impl Woop {
         // Only while a card shown may change: nothing runs once all agents
         // are quiet.
         let now = std::time::Instant::now();
-        if self.sidebar_open
+        if (self.sidebar_open || !self.window_focused)
             && self
                 .panes
                 .values()
@@ -625,6 +1452,14 @@ impl Woop {
             shortcuts: keys::Shortcuts::platform(),
             editor_active: false,
             bindings: Arc::clone(&self.bindings),
+        }
+    }
+
+    /// Key meanings with something selected, for copying.
+    fn copy_context(&self) -> keys::KeyContext {
+        keys::KeyContext {
+            has_selection: true,
+            ..self.idle_key_context()
         }
     }
 
@@ -687,6 +1522,24 @@ impl Woop {
                 self.sidebar_open = !self.sidebar_open;
                 Task::none()
             }
+            Command::NextAttention => self.next_attention(),
+            Command::Settings => self.toggle_settings(),
+            Command::Search => self.open_search(),
+            Command::PreviousFailed | Command::NextFailed => {
+                let direction = if command == Command::NextFailed {
+                    1
+                } else {
+                    -1
+                };
+                if let Some(pane) = self.focused().and_then(|id| self.panes.get_mut(&id)) {
+                    pane.jump_to_failed(direction);
+                }
+                Task::none()
+            }
+            Command::RenameSession => {
+                self.rename(self.active);
+                Task::none()
+            }
             Command::ReloadConfig => {
                 self.reload_config();
                 Task::batch([self.load_specs(), self.find_agents()])
@@ -712,58 +1565,35 @@ impl Woop {
     /// The command palette, drawn over the panes. A click outside it closes
     /// it.
     fn palette_view<'a>(&'a self, command_palette: &'a CommandPalette) -> Element<'a, Message> {
+        let entrance = self.entrance();
         /// Commands shown at once; the list follows the chosen one.
         const VISIBLE: usize = 12;
-        let palette = &self.palette;
-        let metrics = self.metrics;
-        let muted = theme::dim(palette.foreground, palette.background);
+        let style = ui::Style::from(&self.palette);
         let shortcuts = keys::Shortcuts::platform();
         let matches = command_palette.matches();
         let selected = command_palette.selected();
         let first = selected.saturating_sub(VISIBLE - 1);
 
-        let line = |label: String, color: iced::Color| {
-            text(label)
-                .font(metrics.font)
-                .size(metrics.font_size)
-                .color(color)
-                .wrapping(iced::widget::text::Wrapping::None)
-        };
-        // A card on a raised surface over the dimmed window (ADR 0027).
-        let surface = theme::raised(palette.background, palette.foreground);
-        let (accent, border, selection) = (palette.cursor, palette.separator, palette.selection);
-        let hover = theme::raised(surface, palette.foreground);
         let query = if command_palette.query().is_empty() {
-            line("Type a command".to_owned(), muted)
+            ui::label("Search commands", 15.0, style.muted)
         } else {
-            line(
-                format!("{}\u{2502}", command_palette.query()),
-                palette.foreground,
-            )
+            let query = format!("{}\u{2502}", command_palette.query());
+            ui::label(query, 15.0, style.text)
         };
-        let search = container(row![line("\u{276f}".to_owned(), accent), query].spacing(8))
-            .width(Length::Fill)
-            .padding([8.0, 12.0]);
+        let search = row![ui::Icon::Search.view(16.0, style.muted), query]
+            .spacing(10)
+            .align_y(iced::alignment::Vertical::Center);
+        let search = container(search).width(Length::Fill).padding([13.0, 16.0]);
         let divider = container(iced::widget::Space::new())
             .width(Length::Fill)
             .height(1)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(border)),
-                ..container::Style::default()
-            });
+            .style(ui::fill(style.line));
         // A shortcut as keycaps, one per key: `Ctrl` `Shift` `P`.
         let keycaps = |shortcut: String| {
             row(shortcut_keys(&shortcut).into_iter().map(|key| {
-                container(line(key, muted))
-                    .padding([0.0, 5.0])
-                    .style(move |_theme| container::Style {
-                        border: Border {
-                            color: border,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..container::Style::default()
-                    })
+                container(ui::label(key, ui::SMALL, style.muted))
+                    .padding([1.0, 6.0])
+                    .style(ui::surface(style.card, style.line, 4.0))
                     .into()
             }))
             .spacing(3)
@@ -775,81 +1605,42 @@ impl Woop {
                 .skip(first)
                 .take(VISIBLE)
                 .map(|(index, &command)| {
-                    let chosen = index == selected;
                     let shortcut =
                         palette::shortcut(command, shortcuts, &self.bindings).unwrap_or_default();
-                    let entry = button(
-                        row![
-                            line(palette::label(command).to_owned(), palette.foreground)
-                                .width(Length::Fill),
-                            keycaps(shortcut),
-                        ]
-                        .spacing(16),
-                    )
-                    .on_press(Message::PaletteRun(command))
-                    .width(Length::Fill)
-                    .padding([3.0, 12.0])
-                    .style(move |_theme, status| button::Style {
-                        background: Some(Background::Color(
-                            // Hover is lighter than the choice, so the mouse
-                            // resting on the list never marks a second entry.
-                            if chosen {
-                                selection
-                            } else if matches!(status, button::Status::Hovered) {
-                                hover
-                            } else {
-                                surface
-                            },
-                        )),
-                        ..button::Style::default()
-                    });
-                    // The chosen entry is marked by an accent edge.
-                    let edge = container(iced::widget::Space::new())
-                        .width(2)
-                        .height(Length::Fixed(metrics.cell_height + 6.0))
-                        .style(move |_theme| container::Style {
-                            background: Some(Background::Color(if chosen {
-                                accent
-                            } else {
-                                surface
-                            })),
-                            ..container::Style::default()
-                        });
-                    row![edge, entry].into()
+                    let name = ui::label(palette::label(command), ui::TEXT, style.text);
+                    let line = row![container(name).width(Length::Fill), keycaps(shortcut)]
+                        .spacing(16)
+                        .align_y(iced::alignment::Vertical::Center);
+                    button(line)
+                        .on_press(Message::PaletteRun(command))
+                        .width(Length::Fill)
+                        .padding([6.0, 10.0])
+                        .style(ui::row_style(style, index == selected))
+                        .into()
                 });
-        let mut list = column![search, divider];
+        let mut list = column![].spacing(1);
         if matches.is_empty() {
-            list = list
-                .push(container(line("No command matches".to_owned(), muted)).padding([6.0, 12.0]));
+            let none = ui::label("No command matches", ui::TEXT, style.muted);
+            list = list.push(container(none).padding([6.0, 10.0]));
         }
-        let list = list
-            .extend(items)
-            .push(iced::widget::Space::new().height(4));
+        let list = container(list.extend(items)).padding(6);
 
-        let panel = container(list)
+        let panel = container(column![search, divider, list])
             .width(Length::Fixed(560.0))
             .clip(true)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(surface)),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..container::Style::default()
-            });
+            .style(ui::surface(style.card, style.line, ui::PANEL_RADIUS));
         let overlay = container(iced::widget::opaque(panel))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Center)
             .padding(iced::Padding {
-                top: 48.0,
+                top: 48.0 - 10.0 * (1.0 - entrance),
                 ..iced::Padding::ZERO
             })
             // The window behind it is dimmed, so the palette stands out.
-            .style(|_theme| container::Style {
+            .style(move |_theme| container::Style {
                 background: Some(Background::Color(iced::Color {
-                    a: 0.45,
+                    a: 0.45 * entrance,
                     ..iced::Color::BLACK
                 })),
                 ..container::Style::default()
@@ -867,11 +1658,12 @@ impl Woop {
             .map(|(index, tab)| {
                 let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
                 // Programs choose these texts (ADR 0034).
-                let font = self.metrics.font;
+                let font = ui::font();
                 // The agent runs in the tab's first pane. Once it exits, what
                 // is left of the tab (a split) is a terminal.
                 let activity = self.panes.get(&tab.id).and_then(Pane::activity);
-                let (name, agent) = match (&tab.kind, activity) {
+                let place = pane.and_then(Pane::directory_name);
+                let (name, project, agent) = match (&tab.kind, activity) {
                     (
                         SessionKind::Agent {
                             name,
@@ -881,31 +1673,46 @@ impl Woop {
                         Some(activity),
                     ) => (
                         name.clone(),
+                        directory.as_deref(),
                         Some(sidebar::AgentCard {
                             minutes: started.elapsed().as_secs() / 60,
-                            directory: directory
-                                .as_deref()
-                                .map(|directory| glyphs::drawable_name(directory, font)),
                             state: activity.state(now),
+                            attention: activity.needs_attention(now),
                             notice: activity
                                 .last_notice()
                                 .map(|notice| glyphs::drawable_text(notice, font)),
                         }),
                     ),
+                    // Its project already says where it is.
+                    _ if place.is_some() => ("Terminal".to_owned(), place, None),
                     _ => (
                         glyphs::drawable_name(
-                            &sidebar::session_name(
-                                pane.and_then(Pane::directory_name),
-                                pane.and_then(Pane::title),
-                            ),
+                            &sidebar::session_name(pane.and_then(Pane::title)),
                             font,
                         ),
                         None,
+                        None,
                     ),
+                };
+                // A name the user gave it, or is giving it, comes first.
+                let renaming = match &self.renaming {
+                    Some((id, text)) if *id == tab.id => Some(text),
+                    _ => None,
+                };
+                let name = match (renaming, &tab.name) {
+                    (Some(text), _) => {
+                        format!("{}\u{2502}", glyphs::drawable_name(text, font))
+                    }
+                    (None, Some(name)) => glyphs::drawable_name(name, font),
+                    (None, None) => name,
                 };
                 sidebar::Entry {
                     index,
                     name,
+                    command: pane
+                        .and_then(Pane::last_command)
+                        .map(|command| glyphs::drawable_text(command, font)),
+                    project: project.map(|project| glyphs::drawable_name(project, font)),
                     status: pane.map_or(sidebar::Status::Idle, Pane::status),
                     active: index == self.active,
                     agent,
@@ -950,6 +1757,7 @@ impl Woop {
         match action {
             WorkspaceAction::NewTab => self.new_tab(),
             WorkspaceAction::CommandPalette => {
+                self.opened = Some(std::time::Instant::now());
                 self.command_palette = Some(CommandPalette::default());
                 self.palette_target = self.focused();
                 Task::none()
@@ -999,14 +1807,23 @@ impl Woop {
     /// Starts a shell in a new pane, at the size of the focused pane, and
     /// reads its shell's history file if no pane has yet (ADR 0023).
     fn spawn_pane(&mut self) -> Option<(PaneId, Task<Message>)> {
+        // Where the focused pane's shell is, as it reported in a signed mark
+        // (ADR 0022); otherwise the default directory.
+        let focused = self.focused().and_then(|focused| self.panes.get(&focused));
+        let directory = focused.and_then(Pane::current_directory);
+        self.spawn_pane_in(directory)
+    }
+
+    /// Starts a shell in a new pane, in `directory` or else the default one.
+    fn spawn_pane_in(
+        &mut self,
+        directory: Option<std::path::PathBuf>,
+    ) -> Option<(PaneId, Task<Message>)> {
         let output = self.output.clone()?;
         let id = self.next_id;
         self.next_id += 1;
         let focused = self.focused().and_then(|focused| self.panes.get(&focused));
         let size = focused.map_or(INITIAL_SIZE, Pane::size);
-        // Where the focused pane's shell is, as it reported in a signed mark
-        // (ADR 0022); otherwise the default directory.
-        let directory = focused.and_then(Pane::current_directory);
         let notify = move || {
             let _ = output.unbounded_send(id);
         };
@@ -1163,6 +1980,7 @@ impl Woop {
             id,
             grid,
             focus,
+            name: None,
             kind: SessionKind::Agent {
                 name: agent.name,
                 started: std::time::Instant::now(),
@@ -1220,6 +2038,7 @@ impl Woop {
             grid,
             focus,
             kind: SessionKind::Terminal,
+            name: None,
         });
         self.active = self.tabs.len() - 1;
         Task::batch([read, self.focus_current()])
@@ -1266,6 +2085,7 @@ impl Woop {
             None => {
                 self.tabs.remove(index);
                 if self.tabs.is_empty() {
+                    self.remember();
                     return iced::exit();
                 }
                 self.active = active_after_closing(self.active, index);
@@ -1292,6 +2112,142 @@ fn start_shell<S, E: std::fmt::Display>(
             start(ShellCommand::default_shell()),
             Some(error.to_string()),
         ),
+    }
+}
+
+/// Those of `directories` that are still there. Looked at on threads of
+/// their own and for a limited time: a drive that does not answer must not
+/// keep the window from opening. On Windows, none reached through a link,
+/// which could lead to a network share.
+fn still_there(directories: Vec<std::path::PathBuf>) -> HashSet<std::path::PathBuf> {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // A thread for each, so one that does not answer holds up no other.
+    let different: HashSet<_> = directories.into_iter().collect();
+    let mut waiting = 0;
+    for directory in different {
+        let sender = sender.clone();
+        let started = std::thread::Builder::new()
+            .name("woop-restore".to_owned())
+            .spawn(move || {
+                let there = !behind_link(&directory) && directory.is_dir();
+                let _ = sender.send(there.then_some(directory));
+            });
+        waiting += usize::from(started.is_ok());
+    }
+    let mut found = HashSet::new();
+    let deadline = std::time::Instant::now() + LIMIT;
+    while waiting > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(there) = receiver.recv_timeout(left) else {
+            break;
+        };
+        waiting -= 1;
+        found.extend(there);
+    }
+    found
+}
+
+/// Whether some part of `path` is a link, looked at from the outside in.
+#[cfg(windows)]
+fn behind_link(path: &std::path::Path) -> bool {
+    let mut parts: Vec<_> = path.ancestors().collect();
+    parts.reverse();
+    parts.into_iter().any(|part| {
+        std::fs::symlink_metadata(part).map_or(true, |metadata| metadata.file_type().is_symlink())
+    })
+}
+
+/// Opening a link connects to nothing on its own.
+#[cfg(not(windows))]
+fn behind_link(_path: &std::path::Path) -> bool {
+    false
+}
+
+/// The directories of a layout.
+fn directories(layout: &Layout, found: &mut Vec<std::path::PathBuf>) {
+    match layout {
+        Layout::Pane(directory) => found.extend(directory.clone()),
+        Layout::Split { first, second, .. } => {
+            directories(first, found);
+            directories(second, found);
+        }
+    }
+}
+
+/// Which of the sessions remembered was shown: the shown one, or if it is
+/// not remembered the nearest before it. `kept` says which are.
+fn remembered_active(kept: &[bool], active: usize) -> usize {
+    let before = kept.iter().take(active + 1).filter(|&&kept| kept).count();
+    before.saturating_sub(1)
+}
+
+/// The first of the sessions that ask for the user after the shown one,
+/// around the list.
+fn next_asking(asks: &[bool], active: usize) -> Option<usize> {
+    (1..=asks.len())
+        .map(|step| (active + step) % asks.len())
+        .find(|&index| asks[index])
+}
+
+/// The window's focus, from its events.
+fn window_focus((_, event): (iced::window::Id, iced::window::Event)) -> Option<Message> {
+    match event {
+        iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size) => {
+            Some(Message::WindowSized(size))
+        }
+        iced::window::Event::CloseRequested => Some(Message::WindowClose),
+        iced::window::Event::Focused => Some(Message::WindowFocused(true)),
+        iced::window::Event::Unfocused => Some(Message::WindowFocused(false)),
+        _ => None,
+    }
+}
+
+/// Escape closes the session's menu.
+fn menu_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        } => Some(Message::SessionMenuClose),
+        _ => None,
+    }
+}
+
+/// A key press while the search is open.
+fn search_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            text,
+            ..
+        } => Some(Message::SearchKey(
+            key,
+            modifiers,
+            text.map(|text| text.to_string()),
+        )),
+        _ => None,
+    }
+}
+
+/// A key press while the settings are open.
+fn settings_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            Some(Message::Settings(settings::Event::Key(key, modifiers)))
+        }
+        _ => None,
+    }
+}
+
+/// A key press while a session is renamed.
+fn rename_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, text, .. } => {
+            Some(Message::RenameKey(key, text.map(|text| text.to_string())))
+        }
+        _ => None,
     }
 }
 
@@ -1326,6 +2282,10 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::PreviousTab
         | Command::CopyConfigPath
         | Command::ReloadConfig
+        | Command::NextAttention
+        | Command::RenameSession
+        | Command::Settings
+        | Command::Search
         | Command::ToggleSidebar => false,
         Command::ClosePane
         | Command::SplitRight
@@ -1340,6 +2300,8 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::ScrollToBottom
         | Command::PreviousBlock
         | Command::NextBlock
+        | Command::PreviousFailed
+        | Command::NextFailed
         | Command::CopySelection
         | Command::Paste => true,
     }
@@ -1496,6 +2458,47 @@ fn output_listener() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_session_shown_is_the_nearest_remembered_one() {
+        assert_eq!(remembered_active(&[true, true, true], 1), 1);
+        // The agent shown is not remembered.
+        assert_eq!(remembered_active(&[true, true, false], 2), 1);
+        assert_eq!(remembered_active(&[false, true], 0), 0);
+        assert_eq!(remembered_active(&[true, false, true], 2), 1);
+        assert_eq!(remembered_active(&[], 0), 0);
+    }
+
+    #[test]
+    fn only_directories_that_are_there_are_opened_again() {
+        let here = std::env::temp_dir().join(format!("woop-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&here).expect("create");
+        let here = std::fs::canonicalize(&here).expect("path");
+        // Without the `\\?\` that Windows adds.
+        let text = here.to_string_lossy().replace(r"\\?\", "");
+        let here = std::path::PathBuf::from(text);
+        let gone = here.join("gone");
+        let found = still_there(vec![here.clone(), gone.clone()]);
+        assert!(found.contains(&here) && !found.contains(&gone), "{found:?}");
+        let nested = Layout::Split {
+            stacked: false,
+            ratio: 0.5,
+            first: Box::new(Layout::Pane(Some(here.clone()))),
+            second: Box::new(Layout::Pane(None)),
+        };
+        let mut all = Vec::new();
+        directories(&nested, &mut all);
+        assert_eq!(all, [here]);
+    }
+
+    #[test]
+    fn the_next_session_that_asks_is_searched_around_the_list() {
+        assert_eq!(next_asking(&[true, false, true], 0), Some(2));
+        assert_eq!(next_asking(&[true, false, true], 2), Some(0));
+        assert_eq!(next_asking(&[false, true], 1), Some(1));
+        assert_eq!(next_asking(&[false, false], 0), None);
+        assert_eq!(next_asking(&[], 0), None);
+    }
 
     #[test]
     fn keyboard_input_only_reaches_the_focused_pane() {

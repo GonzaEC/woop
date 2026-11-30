@@ -85,6 +85,10 @@ fn defaults(shortcuts: Shortcuts) -> Vec<(KeyChord, Action)> {
                 (cmd(letter('d')).shift(), Action::SplitDown),
                 (cmd(letter('p')).shift(), Action::CommandPalette),
                 (cmd(letter('b')).shift(), Action::ToggleSidebar),
+                (cmd(letter('a')).shift(), Action::NextAttention),
+                (cmd(letter('r')).shift(), Action::RenameSession),
+                (cmd(letter(',')), Action::Settings),
+                (cmd(letter('f')), Action::Search),
                 (cmd(named(NamedKey::Left)).with_alt(), Action::FocusLeft),
                 (cmd(named(NamedKey::Right)).with_alt(), Action::FocusRight),
                 (cmd(named(NamedKey::Up)).with_alt(), Action::FocusUp),
@@ -102,6 +106,10 @@ fn defaults(shortcuts: Shortcuts) -> Vec<(KeyChord, Action)> {
                 (ctrl_shift(letter('e')), Action::SplitDown),
                 (ctrl_shift(letter('p')), Action::CommandPalette),
                 (ctrl_shift(letter('b')), Action::ToggleSidebar),
+                (ctrl_shift(letter('a')), Action::NextAttention),
+                (ctrl_shift(letter('r')), Action::RenameSession),
+                (KeyChord::ctrl(letter(',')), Action::Settings),
+                (ctrl_shift(letter('f')), Action::Search),
                 (KeyChord::alt(named(NamedKey::Left)), Action::FocusLeft),
                 (KeyChord::alt(named(NamedKey::Right)), Action::FocusRight),
                 (KeyChord::alt(named(NamedKey::Up)), Action::FocusUp),
@@ -132,6 +140,25 @@ fn chord_matches(chord: &KeyChord, key: &WindowKey, modifiers: WindowModifiers) 
             }
             _ => false,
         }
+}
+
+/// The shortcut a key press makes, if the key can be part of one.
+pub fn chord(key: &WindowKey, modifiers: WindowModifiers) -> Option<KeyChord> {
+    let key = match key {
+        WindowKey::Character(chars) => {
+            let ch = chars.chars().next()?;
+            ChordKey::Char(ch.to_lowercase().next().unwrap_or(ch))
+        }
+        WindowKey::Named(named) => ChordKey::Named(named_key(*named)?),
+        WindowKey::Unidentified => return None,
+    };
+    Some(KeyChord {
+        ctrl: modifiers.control(),
+        alt: modifiers.alt(),
+        shift: modifiers.shift(),
+        logo: modifiers.logo(),
+        key,
+    })
 }
 
 fn named_key(named: Named) -> Option<NamedKey> {

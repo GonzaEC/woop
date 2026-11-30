@@ -80,6 +80,20 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A symbol whose trial the system interrupted is remembered as slow until the font changes; a pane that always prints unknown symbols can delay the first trials of others.
 - [ ] **Hardening from the agent state review** (low findings):
   - If the timer's thread cannot start, an agent's badge stays at "working" until something else redraws the window.
+- [ ] **Hardening from the audit of milestones 8 to 11** (low findings):
+  - Windows: a replaced `config.toml` takes the permissions of its directory, so tighter ones set on the file are lost. A dangling link is replaced rather than followed.
+  - Links in the sidebar, the session menu and the settings carry positions that output or a reload can shift before the click; they should carry identifiers.
+  - Restoring opens every session at once on the interface thread (10 ms each measured); the shown one should open first. Remembering writes to disk on that thread (2 ms measured).
+  - The folder picker looks at the current directory on the interface thread, which a dead drive holds up. A mapped network drive counts as local when sessions are restored.
+  - `prompt_cells` trusts where the command started after output rewrote its row, so part of a command can look dimmed.
+  - Icons, dots and a layer for each session make the sidebar's drawing grow with the sessions (measured before the drawings were kept; to be measured again).
+  - Reserved rows: at the bottom of the scrollback, the rows of the hidden prompt stay blank at the top instead of showing history.
+  - Settings: fields do not follow a change made by hand, and the font size says nothing at its limits. Without a configuration directory, changes do nothing and say nothing. Ctrl+, inside a field may type a comma.
+  - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
+  - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
+  - Batch files as agents or shell receive their arguments through `cmd.exe` (also in the agent sessions review).
+  - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
+
 
 ## Milestones
 
@@ -118,8 +132,9 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Sidebar: a vertical sidebar of sessions replaces the tab strip. Each session shows its name (renamable), an icon by kind, its directory and its status (command running, last command failed, agent working or waiting for you). Sessions are grouped by project, can be reordered, and the sidebar can be collapsed and resized.
   - Agent sessions: presets for command-line agents (in the configuration, with defaults for common ones found in `PATH`) open in sessions of their own.
   - Agent status: Woop follows their state from the output (activity, the bell, and desktop-notification sequences, whose text is untrusted, cleaned and bounded), marks sessions that need attention, can jump to the next one, and can notify the desktop while the window is in the background (off by default).
-- [ ] **9. Settings.** A settings view inside the window: themes with live previews, fonts, shell, agent presets, a shortcut editor that records keys, completion specifications and, from milestone 12, AI providers. It writes the configuration file while keeping the user's comments and layout, atomically and privately.
-- [ ] **10. Rich blocks.** Blocks as cards with a header that stays in view (command, directory, status, duration), actions on hover (copy command, copy output, run again, collapse, explain), search in the output with highlighted matches, a filter for failed blocks and a list to jump between them.
-- [ ] **11. Advanced input editor.** The command is coloured as it is read (command, subcommand, option, path, string), with ghost suggestions from the history and specifications while typing, and a mode for writing in plain language (wired in milestone 12).
-- [ ] **12. AI providers and assistant.** Optional providers (Anthropic, the OpenAI-compatible format, local models), off unless configured, with keys in the operating system's credential store. Plain language to a command in the editor, never run on its own; explaining a block, showing what is sent first; an optional conversation panel per session, with blocks attached on request; a model per session.
+- [ ] **9. Settings.** A settings view inside the window: themes with live previews, fonts, shell, agent presets, a shortcut editor that records keys and completion specifications. It writes the configuration file while keeping the user's comments and layout, atomically and privately.
+- [ ] **10. Rich blocks.** Blocks as cards with a header that stays in view (command, directory, status, duration), actions on hover (copy command, copy output, run again, collapse), search in the output with highlighted matches, a filter for failed blocks and a list to jump between them.
+- [ ] **11. Advanced input editor.** The command is coloured as it is read (command, subcommand, option, path, string), with ghost suggestions from the history and specifications while typing.
+- **12. AI providers and assistant.** Set aside: Woop works with the command-line agents people already use and brings no model of its own for now. The `woop-ai` crate stays empty.
 - [ ] **13. Distribution.** Signed installers and packages for each platform, published from CI.
+  - [x] Windows: a script builds and installs Woop for the user, with its icon, shortcut and uninstaller.

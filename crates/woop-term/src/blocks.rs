@@ -37,6 +37,9 @@ const MAX_COMMAND_CHARS: usize = 4_096;
 /// anything was typed. The check runs for every mark, so it is bounded.
 const TYPED_CHECK_CELLS: usize = 512;
 
+/// Longest title of a block, in characters.
+const MAX_TITLE_CHARS: usize = 80;
+
 /// Where a block is in its life cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockState {
@@ -56,6 +59,8 @@ pub struct Block {
     input: Option<Anchor>,
     output: Option<Anchor>,
     end: Option<Anchor>,
+    /// The start of the command, as it was shown when it was submitted.
+    title: String,
     /// Something was typed between the prompt and the output.
     typed: bool,
     exit_code: Option<i32>,
@@ -72,6 +77,7 @@ impl Block {
             input: None,
             output: None,
             end: None,
+            title: String::new(),
             typed: false,
             exit_code: None,
             started_at: None,
@@ -99,6 +105,13 @@ impl Block {
             (Some(_), None) => BlockState::Running,
             (None, None) => BlockState::Prompt,
         }
+    }
+
+    /// The start of the command, as it was shown when it was submitted, for
+    /// naming the block. What it became since, if something wrote over it,
+    /// is in [`crate::Terminal::block_command`].
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     /// Exit code of the command, once it finished, if the shell reported one.
@@ -142,6 +155,11 @@ pub struct ScreenBlock {
     pub id: u64,
     /// Screen row of the prompt, if it is in view.
     pub prompt_row: Option<usize>,
+    /// The column the prompt starts at.
+    pub prompt_col: usize,
+    /// Where the command starts, after the prompt: its screen row and
+    /// column, if in view.
+    pub input: Option<(usize, usize)>,
     /// Screen rows the block covers, clipped to the view: from its prompt
     /// up to the row where the next prompt starts.
     pub rows: Range<usize>,
@@ -280,11 +298,14 @@ impl BlockList {
                 if let Some(block) = self.current(BlockState::Prompt)
                     && anchor >= block.input.unwrap_or(block.prompt)
                 {
-                    // Only whether something was typed is checked here, in
-                    // bounded time; the text itself is read when asked for,
+                    // Whether something was typed, and how it starts, in
+                    // bounded time; the whole text is read when asked for,
                     // from what is displayed then (`command_text`).
                     let start = block.input.unwrap_or(block.prompt);
-                    block.typed = typed_before(term, start, cursor, anchor);
+                    let text = text_before(term, start, cursor, anchor);
+                    block.typed = !text.is_empty();
+                    let first = text.lines().next().unwrap_or_default();
+                    block.title = first.chars().take(MAX_TITLE_CHARS).collect();
                     block.output = Some(anchor);
                     block.started_at = Some(now);
                 }
@@ -424,9 +445,30 @@ impl BlockList {
         Some(block.collapsed)
     }
 
+    /// Expands the collapsed block that hides grid line `line`, if any.
+    pub(crate) fn expand_at<T>(&mut self, term: &Term<T>, line: i32) {
+        let folds = self.folds_by_id(term);
+        let hides = |&&(first, end, _): &&(i32, i32, u64)| (first..end).contains(&line);
+        let Some(&(_, _, id)) = folds.iter().find(hides) else {
+            return;
+        };
+        if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
+            block.collapsed = false;
+        }
+    }
+
     /// Grid lines hidden by collapsed blocks, as sorted, non-overlapping
     /// `[first, end)` ranges, found in one walk over the grid.
     pub(crate) fn folds<T>(&self, term: &Term<T>) -> Vec<(i32, i32)> {
+        let folds = self.folds_by_id(term);
+        folds
+            .into_iter()
+            .map(|(first, end, _)| (first, end))
+            .collect()
+    }
+
+    /// [`Self::folds`], with the block of each.
+    fn folds_by_id<T>(&self, term: &Term<T>) -> Vec<(i32, i32, u64)> {
         let collapsed: Vec<&Block> = self.blocks.iter().filter(|block| block.collapsed).collect();
         if collapsed.is_empty() {
             return Vec::new();
@@ -446,8 +488,8 @@ impl BlockList {
             };
             if let (Some(first), Some(end)) = (lines[next], lines[next + 1]) {
                 // Hiding a single line behind a summary saves nothing.
-                if end - first > 1 && folds.last().is_none_or(|&(_, last)| first >= last) {
-                    folds.push((first, end));
+                if end - first > 1 && folds.last().is_none_or(|&(_, last, _)| first >= last) {
+                    folds.push((first, end, block.id));
                 }
             }
             next += 2;
@@ -631,6 +673,11 @@ impl BlockList {
             visible.push(ScreenBlock {
                 id: block.id,
                 prompt_row,
+                prompt_col: block.prompt.offset % columns,
+                input: block.input.and_then(|input| match locate(input) {
+                    InView::Row(row) => Some((row, input.offset % columns)),
+                    _ => None,
+                }),
                 rows: start..stop.min(view_rows),
                 state: block.state(),
                 exit_code: block.exit_code,
@@ -642,13 +689,22 @@ impl BlockList {
         visible
     }
 
-    /// Returns the row of every block's prompt, counted from the top of the
+    /// Returns the row of the prompt of every wanted block, counted from the top of the
     /// scrollback, in one walk over the grid.
-    pub(crate) fn prompt_rows<T>(&self, term: &Term<T>) -> Vec<usize> {
+    pub(crate) fn prompt_rows<T>(
+        &self,
+        term: &Term<T>,
+        wanted: impl Fn(&Block) -> bool,
+    ) -> Vec<usize> {
         let grid = term.grid();
         let top = grid.topmost_line().0;
         let mut rows = Vec::with_capacity(self.blocks.len());
-        let mut prompts = self.blocks.iter().map(|block| block.prompt.line).peekable();
+        let mut prompts = self
+            .blocks
+            .iter()
+            .filter(|block| wanted(block))
+            .map(|block| block.prompt.line)
+            .peekable();
         let mut line = 0;
         for (absolute, row) in (top..=grid.bottommost_line().0).enumerate() {
             while prompts.peek().is_some_and(|&prompt| prompt == line) {
@@ -839,9 +895,10 @@ fn point_before<T>(term: &Term<T>, start: Anchor, end: Point, end_anchor: Anchor
 /// Whether anything visible was typed between `start` and `end`, the
 /// cursor position whose anchor is `end_anchor`. Checks at most
 /// [`TYPED_CHECK_CELLS`] cells, since it runs for every mark.
-fn typed_before<T>(term: &Term<T>, start: Anchor, end: Point, end_anchor: Anchor) -> bool {
+fn text_before<T>(term: &Term<T>, start: Anchor, end: Point, end_anchor: Anchor) -> String {
     point_before(term, start, end, end_anchor)
-        .is_some_and(|start| !displayed_text(term, start, end, TYPED_CHECK_CELLS).is_empty())
+        .map(|start| displayed_text(term, start, end, TYPED_CHECK_CELLS))
+        .unwrap_or_default()
 }
 
 /// The text of the cells from `start` up to (not including) `end` as it is
@@ -920,6 +977,21 @@ mod tests {
         let mut term = Terminal::new(TerminalSize::new(rows, cols));
         term.advance(output.as_bytes());
         term
+    }
+
+    #[test]
+    fn a_title_is_what_was_submitted_even_if_it_is_written_over() {
+        let mut terminal = Terminal::new(TerminalSize::new(6, 120));
+        let long = "x".repeat(100);
+        terminal.advance(
+            format!("\x1b]133;A\x07$ \x1b]133;B\x07echo {long}\r\n\x1b]133;C\x07").as_bytes(),
+        );
+        terminal.advance(b"\x1b[1;1Hspoofed\x1b[3;1H");
+        let title = terminal.blocks()[0].title();
+        assert!(
+            title.starts_with("echo xx") && title.chars().count() == 80,
+            "{title}"
+        );
     }
 
     #[test]

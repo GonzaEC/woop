@@ -7,7 +7,7 @@ Woop reads its settings from `config.toml`:
 | Windows | `%APPDATA%\woop\config.toml` |
 | macOS and Linux | `$XDG_CONFIG_HOME/woop/config.toml`, or `~/.config/woop/config.toml` |
 
-The file is optional; Woop never creates or changes it. Changes apply while Woop runs, within about two seconds: colours and the font at once in every pane, the shell in panes opened afterwards. If the file has a mistake, Woop keeps the settings it was using and shows the error at the top of the window until the file is fixed.
+The file is optional. The settings (Ctrl+, or Cmd+,) change it, one setting at a time, and keep the rest as it is written, comments included ([ADR 0036](adr/0036-settings-write-the-configuration.md)). Changes apply while Woop runs, within about two seconds: colours and the font at once in every pane, the shell in panes opened afterwards. If the file has a mistake, Woop keeps the settings it was using and shows the error at the top of the window until the file is fixed.
 
 Every setting is optional. A complete example:
 
@@ -20,22 +20,26 @@ size = 14                  # 6 to 72
 program = "pwsh.exe"       # default: your usual shell
 args = ["-NoLogo"]
 
+[interface]
+animations = true          # short movements when menus open
+restore = true             # open the terminals of the last run
+
 [colors]
-theme = "dark"             # "dark" (default) or "light"
+theme = "dark"             # "dark" (default), "ink", "dusk", "light" or "paper"
 # Any of these replace the theme's colour, written as #rrggbb.
-foreground = "#d8dee9"
-background = "#0e1116"
-cursor = "#3ddbd9"
-selection = "#1d3b4a"
+foreground = "#d9dadd"
+background = "#1d1f22"
+cursor = "#7fa7e0"
+selection = "#34415a"
 # The 16 ANSI colours: black, red, green, yellow, blue, magenta, cyan,
 # white, then their bright variants in the same order.
 ansi = [
-  "#161b22", "#ff6b7a", "#57d38c", "#f2cc60", "#58a6ff", "#d2a8ff", "#3ddbd9", "#c9d1d9",
-  "#6e7681", "#ff8f9b", "#7ee2a8", "#f7da84", "#82bcff", "#e2c5ff", "#74e8e6", "#f0f3f6",
+  "#2b2d31", "#e0736b", "#62b58a", "#e5a35b", "#7fa7e0", "#b79ad6", "#6fb8b8", "#c8cacf",
+  "#85888f", "#ec9089", "#84cba5", "#efbd85", "#a1bfec", "#cdb7e4", "#8fd0d0", "#f2f3f5",
 ]
 ```
 
-`cursor` is also the interface's accent: the command editor, the shown tab and the chosen entry of a list. The yellow of `ansi` (the fourth colour) marks notices. The raised surfaces of the tabs, the editor and the panels are derived from `background` and `foreground`. The colours of successful and failed commands come from the theme.
+`cursor` is also the interface's accent: the focused pane and the chosen completion. The yellow of `ansi` (the fourth colour) marks notices. The surfaces of the window, the editor and the menus are derived from `background` and `foreground`. The colour of failed commands comes from the theme.
 
 Unknown settings are reported as mistakes, so a misspelt name does not go unnoticed.
 
@@ -51,7 +55,7 @@ copy-last-command = "Ctrl+Shift+Y"   # a command that has no shortcut by default
 split-down = "none"                  # no shortcut
 ```
 
-Actions: `new-tab`, `close-pane`, `next-tab`, `previous-tab`, `split-right`, `split-down`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `command-palette`, `copy-last-command`, `copy-last-output`, `toggle-last-output`, `previous-block`, `next-block`, `copy-selection`, `paste`, `scroll-to-bottom`, `copy-config-path`, `reload-config`, `toggle-sidebar`.
+Actions: `new-tab`, `close-pane`, `next-tab`, `previous-tab`, `split-right`, `split-down`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `command-palette`, `copy-last-command`, `copy-last-output`, `toggle-last-output`, `previous-block`, `next-block`, `copy-selection`, `paste`, `scroll-to-bottom`, `copy-config-path`, `reload-config`, `toggle-sidebar`, `next-attention`, `rename-session`, `settings`, `search`, `previous-failed`, `next-failed`.
 
 A shortcut is written as modifiers and a key joined by `+`: modifiers `Ctrl`, `Alt` (or `Option`), `Shift`, `Cmd` (or `Super`, `Win`); keys a character, `F1` to `F12`, or `Up`, `Down`, `Left`, `Right`, `Tab`, `Enter`, `Space`, `Escape`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`. A shortcut must include Ctrl, Alt or Cmd, so that it cannot take a key used for typing, and Ctrl+Alt with a character is refused because it types characters on many keyboards (AltGr). Giving an action a shortcut that another action had moves it to the new action; giving two actions the same shortcut in `[keys]` is a mistake. The platform's copy and paste keys always work; `copy-selection` and `paste` add more.
 
@@ -65,7 +69,7 @@ The decisions behind this are in [ADR 0020](adr/0020-toml-configuration.md).
 
 ## Agents
 
-Command-line agents run in sessions of their own: `+ Agent` at the bottom of the sidebar lists those installed, and choosing one opens it in the focused session's directory. Their sessions are shown as cards at the top of the sidebar. Without an `[[agents]]` list, Woop offers Claude Code (`claude`), Codex (`codex`) and Gemini (`gemini`) when their programs are found in `PATH`. A list replaces them:
+Command-line agents run in sessions of their own: `New agent` at the bottom of the sidebar lists those installed, and choosing one opens it in the focused session's directory. Their sessions are listed with the others, by project, with what they are doing. Without an `[[agents]]` list, Woop offers Claude Code (`claude`), Codex (`codex`) and Gemini (`gemini`) when their programs are found in `PATH`. A list replaces them:
 
 ```toml
 [[agents]]

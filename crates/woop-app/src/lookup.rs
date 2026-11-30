@@ -43,6 +43,10 @@ pub fn git_names(start: &Path, which: GitNames) -> Vec<String> {
     };
     let mut names = Vec::new();
     let mut budget = MAX_VISITS;
+    // Not through a link, as with the repository itself.
+    if !may_follow(&git.join("refs")) {
+        return Vec::new();
+    }
     let branches = matches!(which, GitNames::Branches | GitNames::Refs);
     let tags = matches!(which, GitNames::Tags | GitNames::Refs);
     if branches {
@@ -92,6 +96,25 @@ pub fn git_names(start: &Path, which: GitNames) -> Vec<String> {
 /// contains `start`: `.git`, or the directory a `.git` file names (linked
 /// working trees and submodules), or its common directory.
 fn git_dir(start: &Path) -> Option<PathBuf> {
+    let git = worktree_dir(start)?;
+    // A linked working tree keeps its refs in the common directory.
+    match read_bounded(&git.join("commondir")) {
+        Some(common) => reach(&git, common.trim()),
+        None => Some(git),
+    }
+}
+
+/// The branch checked out in the working tree that contains `start`.
+pub fn git_branch(start: &Path) -> Option<String> {
+    let head = read_bounded(&worktree_dir(start)?.join("HEAD"))?;
+    let branch = head.lines().next()?.strip_prefix("ref: refs/heads/")?;
+    let hidden = |ch: char| ch.is_control() || crate::completion::is_deceptive(ch);
+    (is_ref_name(branch) && !branch.chars().any(hidden)).then(|| branch.to_owned())
+}
+
+/// The directory of the working tree that contains `start`: `.git`, or the
+/// directory a `.git` file names.
+fn worktree_dir(start: &Path) -> Option<PathBuf> {
     for dir in start.ancestors().take(MAX_PARENTS) {
         let dot_git = dir.join(".git");
         if !may_follow(&dot_git) {
@@ -105,13 +128,9 @@ fn git_dir(start: &Path) -> Option<PathBuf> {
         } else {
             let text = read_bounded(&dot_git)?;
             let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-            local_join(dir, target)?
+            reach(dir, target)?
         };
-        // A linked working tree keeps its refs in the common directory.
-        return match read_bounded(&git.join("commondir")) {
-            Some(common) => local_join(&git, common.trim()),
-            None => Some(git),
-        };
+        return Some(git);
     }
     None
 }
@@ -119,7 +138,7 @@ fn git_dir(start: &Path) -> Option<PathBuf> {
 /// `base` joined with `target` from a repository's own files, unless the
 /// target names a network share or a device. On Windows, opening
 /// `\\host\share` connects to that host and offers the user's credentials;
-/// a crafted `.git` file must not make a Tab do that.
+/// a crafted `.git` file must not make that happen.
 fn local_join(base: &Path, target: &str) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
     if target.starts_with("\\\\") || target.starts_with("//") {
@@ -131,6 +150,27 @@ fn local_join(base: &Path, target: &str) -> Option<PathBuf> {
         _ => true,
     });
     local.then(|| base.join(path))
+}
+
+/// [`local_join`], unless a link is on the way: one to a network share is
+/// as good as naming it. Looked at from the outside in, so that nothing is
+/// opened beyond a link.
+fn reach(base: &Path, target: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let joined = local_join(base, target)?;
+    let path = Path::new(target);
+    let mut place = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        base.to_owned()
+    };
+    for component in path.components() {
+        place.push(component);
+        if matches!(component, Component::Normal(_)) && !may_follow(&place) {
+            return None;
+        }
+    }
+    Some(joined)
 }
 
 /// Whether a repository file may be opened through `path`. On Windows a
@@ -208,13 +248,12 @@ pub(crate) fn packed_refs(text: &str, branches: bool, tags: bool) -> Vec<String>
         .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
         .filter_map(|line| line.split_once(' ').map(|(_, name)| name.trim()))
         .filter_map(|name| {
-            if branches {
-                if let Some(branch) = name
+            if branches
+                && let Some(branch) = name
                     .strip_prefix("refs/heads/")
                     .or_else(|| name.strip_prefix("refs/remotes/"))
-                {
-                    return Some(branch.to_owned());
-                }
+            {
+                return Some(branch.to_owned());
             }
             if tags {
                 return name.strip_prefix("refs/tags/").map(str::to_owned);
@@ -313,6 +352,64 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create");
         std::fs::write(path, text).expect("write");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refs_behind_a_junction_are_not_listed() {
+        let root = temp("refs-junction");
+        let far = root.join("far");
+        std::fs::create_dir_all(far.join("heads")).expect("create");
+        std::fs::write(far.join("heads/secret"), "x").expect("write");
+        std::fs::create_dir_all(root.join(".git")).expect("create");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(root.join(".git").join("refs"))
+            .arg(&far)
+            .output()
+            .expect("mklink");
+        assert!(made.status.success(), "{made:?}");
+        assert!(git_names(&root, GitNames::Refs).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_on_the_way_to_the_repository_is_not_followed() {
+        let root = temp("junction");
+        let (work, far) = (root.join("work"), root.join("far"));
+        std::fs::create_dir_all(far.join("sub")).expect("create");
+        std::fs::create_dir_all(&work).expect("create");
+        std::fs::write(far.join("sub/HEAD"), "ref: refs/heads/secret\n").expect("write");
+        std::fs::write(work.join(".git"), "gitdir: link/sub\n").expect("write");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(work.join("link"))
+            .arg(&far)
+            .output()
+            .expect("mklink");
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(git_branch(&work), None);
+        // The same without the junction is read.
+        std::fs::write(work.join(".git"), "gitdir: ../far/sub\n").expect("write");
+        assert_eq!(git_branch(&work).as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn the_branch_is_read_from_the_working_tree() {
+        let root = temp("branch");
+        let git = root.join(".git");
+        std::fs::create_dir_all(&git).expect("create");
+        let read = |head: &str| {
+            std::fs::write(git.join("HEAD"), head).expect("write");
+            git_branch(&root)
+        };
+        assert_eq!(
+            read("ref: refs/heads/feat/studio\n").as_deref(),
+            Some("feat/studio")
+        );
+        assert_eq!(read("0123456789abcdef\n"), None);
+        assert_eq!(read("ref: refs/heads/\u{1b}]0;x\n"), None);
+        assert_eq!(read(""), None);
     }
 
     #[test]

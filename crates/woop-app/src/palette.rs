@@ -28,10 +28,10 @@ fn listed() -> impl Iterator<Item = Command> {
 /// The name shown and searched.
 pub fn label(command: Command) -> &'static str {
     match command {
-        Command::NewTab => "New tab",
+        Command::NewTab => "New terminal",
         Command::ClosePane => "Close pane",
-        Command::NextTab => "Next tab",
-        Command::PreviousTab => "Previous tab",
+        Command::NextTab => "Next session",
+        Command::PreviousTab => "Previous session",
         Command::SplitRight => "Split pane right",
         Command::SplitDown => "Split pane down",
         Command::FocusLeft => "Focus pane on the left",
@@ -50,6 +50,12 @@ pub fn label(command: Command) -> &'static str {
         Command::CopyConfigPath => "Copy configuration file path",
         Command::ReloadConfig => "Reload configuration",
         Command::ToggleSidebar => "Show or hide the sidebar",
+        Command::NextAttention => "Go to the next session that needs you",
+        Command::RenameSession => "Rename session",
+        Command::Settings => "Open settings",
+        Command::Search => "Search in the output",
+        Command::PreviousFailed => "Go to previous failed command",
+        Command::NextFailed => "Go to next failed command",
     }
 }
 

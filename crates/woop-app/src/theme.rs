@@ -17,8 +17,6 @@ pub struct Palette {
     pub selection: Color,
     /// Lines between command blocks.
     pub separator: Color,
-    /// Commands that succeeded.
-    pub success: Color,
     /// Commands that failed.
     pub failure: Color,
     /// Notices that need attention: the theme's yellow.
@@ -43,7 +41,6 @@ impl From<&Colors> for Palette {
             cursor: color(colors.cursor),
             selection: color(colors.selection),
             separator: color(colors.separator),
-            success: color(colors.success),
             failure: color(colors.failure),
             warning: color(colors.ansi[3]),
             ansi: colors.ansi.map(color),
@@ -79,6 +76,22 @@ impl Palette {
             }
         }
     }
+}
+
+/// `a` with the share `amount` of `b` mixed in.
+pub fn mix(a: Color, b: Color, amount: f32) -> Color {
+    let mix = |a: f32, b: f32| a * (1.0 - amount) + b * amount;
+    Color {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: a.a,
+    }
+}
+
+/// Whether `color` is dark, as a background.
+pub fn is_dark(color: Color) -> bool {
+    0.299 * color.r + 0.587 * color.g + 0.114 * color.b < 0.5
 }
 
 /// A surface one step above `background`, towards `foreground`: the

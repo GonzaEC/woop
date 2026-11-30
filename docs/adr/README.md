@@ -46,10 +46,16 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0025](0025-completion-refinements-from-the-milestone-6-audit.md) | Refine completion after the milestone 6 audit | Accepted |
 | [0026](0026-output-above-the-command-editor.md) | Draw the output just above the command editor | Accepted; refined by 0029 |
 | [0027](0027-one-visual-language-for-the-window.md) | Use one visual language for tabs, blocks, panels and notices | Accepted; refined by 0029, 0030 |
-| [0028](0028-default-theme-deep-ink-with-a-teal-accent.md) | Make the default theme deep ink with a teal accent | Accepted; refined by 0029 |
+| [0028](0028-default-theme-deep-ink-with-a-teal-accent.md) | Make the default theme deep ink with a teal accent | Superseded by 0035 |
 | [0029](0029-interface-refinements-from-the-milestone-7-audit.md) | Refine the interface after the milestone 7 audit | Accepted |
-| [0030](0030-sessions-sidebar.md) | Show sessions in a sidebar | Accepted |
+| [0030](0030-sessions-sidebar.md) | Show sessions in a sidebar | Accepted; refined by 0035 |
 | [0031](0031-agent-sessions.md) | Run command-line agents in sessions of their own | Accepted |
 | [0032](0032-draw-symbols-and-block-elements.md) | Draw symbols with fallback fonts and block elements as shapes | Accepted; refined by 0034 |
 | [0033](0033-agent-state-from-output.md) | Work out what an agent is doing from its output | Accepted |
 | [0034](0034-bound-the-shaping-of-symbols.md) | Bound the shaping of symbols | Accepted |
+| [0035](0035-studio-interface.md) | Give the interface its own type, icons and frame | Accepted |
+| [0036](0036-settings-write-the-configuration.md) | Let the settings write the configuration file | Accepted |
+| [0037](0037-search-and-sticky-commands.md) | Search the output and keep commands in view | Accepted |
+| [0038](0038-colours-and-suggestions-in-the-editor.md) | Colour the command and suggest the rest of it | Accepted |
+| [0039](0039-remember-sessions.md) | Remember the sessions | Accepted |
+| [0040](0040-prompts-stand-back.md) | Let prompts stand back | Accepted |

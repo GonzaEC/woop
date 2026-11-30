@@ -15,6 +15,7 @@ use alacritty_terminal::vte::ansi::{Processor, Timeout};
 use crate::blocks::{self, Block, BlockList, BlockRows, ViewLine};
 use crate::marks::{Mark, MarkScanner};
 use crate::screen::Screen;
+use crate::search::{Found, Query};
 use crate::selection::{SelectionKind, SelectionPoint};
 use crate::shell_integration::MarkToken;
 
@@ -563,14 +564,22 @@ impl Terminal {
     /// Scrolls the view so that the previous (`direction < 0`) or next
     /// block's prompt is at the top. Returns whether there was one.
     pub fn jump_to_block(&mut self, direction: i32) -> bool {
+        self.jump(direction, |_| true)
+    }
+
+    fn jump(&mut self, direction: i32, wanted: impl Fn(&Block) -> bool) -> bool {
         if self.term.mode().contains(TermMode::ALT_SCREEN) || direction == 0 {
             return false;
         }
         let grid = self.term.grid();
         let history = grid.history_size();
         let offset = grid.display_offset();
-        let view_top = history - offset;
-        let prompts = self.blocks.prompt_rows(&self.term);
+        // The first line in view, which folds put above the offset.
+        let top = self.view().iter().find_map(|entry| entry.line());
+        let view_top = top.map_or(history - offset, |line| {
+            usize::try_from(line + history as i32).unwrap_or(0)
+        });
+        let prompts = self.blocks.prompt_rows(&self.term, wanted);
         let target = if direction < 0 {
             prompts.iter().rev().find(|&&row| row < view_top)
         } else {
@@ -700,9 +709,190 @@ impl Terminal {
         if !self.has_selection() {
             return None;
         }
-        self.term
-            .selection_to_string()
-            .filter(|text| !text.is_empty())
+        // Woop's own walk: the emulator's reads the row above when the last
+        // one selected ends in the spacer of a wide character that did not
+        // fit, which puts in the clipboard text that was not selected.
+        let selection = self.term.selection.as_ref()?;
+        let range = selection.to_range(&self.term)?;
+        let grid = self.term.grid();
+        let last_column = grid.columns().saturating_sub(1);
+        let mut text = String::new();
+        for line in range.start.line.0..=range.end.line.0 {
+            let (first, last) = (line == range.start.line.0, line == range.end.line.0);
+            let start = if first || range.is_block {
+                range.start.column.0
+            } else {
+                0
+            };
+            let end = if last || range.is_block {
+                range.end.column.0.min(last_column)
+            } else {
+                last_column
+            };
+            let wrapped = self.push_cells(&mut text, Line(line), start, end);
+            if range.is_block {
+                text.truncate(text.trim_end_matches(' ').len());
+            }
+            if !last && (range.is_block || !wrapped) {
+                text.push('\n');
+            }
+        }
+        // A drag that ends on a blank row takes no line break with it, which
+        // would run a command when pasted.
+        if !range.is_block && text.ends_with('\n') {
+            text.pop();
+        }
+        if selection.ty == SelectionType::Lines {
+            text.push('\n');
+        }
+        Some(text).filter(|text| !text.is_empty())
+    }
+
+    /// Adds the text of columns `start` to `end` of `line`, without the
+    /// blanks that end it. Returns whether the next row continues it.
+    fn push_cells(&self, text: &mut String, line: Line, start: usize, end: usize) -> bool {
+        let grid = self.term.grid();
+        let row = &grid[line];
+        // A block selection can start past the last column.
+        if start > end || start >= grid.columns() {
+            return false;
+        }
+        let spacer = |col: usize| row[Column(col)].flags.contains(Flags::WIDE_CHAR_SPACER);
+        // The right half of a wide character selects all of it.
+        let start = if start > 0 && spacer(start) {
+            start - 1
+        } else {
+            start
+        };
+        let used = (0..grid.columns())
+            .rev()
+            .find(|&col| row[Column(col)].c != ' ' || row[Column(col)].zerowidth().is_some())
+            .map_or(0, |col| col + 1);
+        let wrapped = row[Column(grid.columns() - 1)]
+            .flags
+            .contains(Flags::WRAPLINE);
+        let used = if wrapped { grid.columns() } else { used };
+        let mut tab = false;
+        for col in start..used.min(end + 1) {
+            let cell = &row[Column(col)];
+            // A tab is followed by blanks up to the next stop.
+            if tab && cell.c == ' ' && col % 8 != 0 {
+                continue;
+            }
+            tab = cell.c == '\t';
+            let spacers = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+            if !cell.flags.intersects(spacers) {
+                text.push(cell.c);
+                text.extend(cell.zerowidth().into_iter().flatten());
+            }
+        }
+        wrapped
+    }
+
+    /// Goes to the previous (negative) or next match of `query` in the
+    /// screen and the scrollback, from the selected one or else from the
+    /// bottom, around the ends: selects it and brings it into view,
+    /// expanding the block that hides it. Walks everything kept, so it is
+    /// only for the user to ask for, never for output.
+    pub fn find(&mut self, query: &Query, direction: i32) -> Found {
+        let from = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term))
+            .map(|range| (range.start.line, range.start.column.0));
+        // Only the matches that may be the answer are kept: output decides
+        // how many there are.
+        type Place = (usize, Line, std::ops::Range<usize>);
+        let (mut first, mut last, mut before, mut after) =
+            (None::<Place>, None::<Place>, None::<Place>, None::<Place>);
+        let mut total = 0;
+        let grid = self.term.grid();
+        let mut text = Vec::with_capacity(grid.columns());
+        for line in grid.topmost_line().0..=grid.bottommost_line().0 {
+            let line = Line(line);
+            let row = &grid[line];
+            text.clear();
+            for col in 0..grid.columns() {
+                let cell = &row[Column(col)];
+                let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                if cell.flags.intersects(spacer) {
+                    continue;
+                }
+                // What is not shown is not found.
+                let hidden = cell.flags.contains(Flags::HIDDEN);
+                text.push((col, if hidden { ' ' } else { cell.c }));
+            }
+            query.find(&text, grid.columns(), |columns| {
+                let place = (total, line, columns);
+                total += 1;
+                if let Some(from) = from {
+                    if (line, place.2.start) < from {
+                        before = Some(place.clone());
+                    } else if (line, place.2.start) > from && after.is_none() {
+                        after = Some(place.clone());
+                    }
+                }
+                if first.is_none() {
+                    first = Some(place.clone());
+                }
+                last = Some(place);
+            });
+        }
+        self.term.selection = None;
+        let found = match (from, direction < 0) {
+            (None, true) => last,
+            (None, false) => first,
+            (Some(_), true) => before.or(last),
+            (Some(_), false) => after.or(first),
+        };
+        let Some((index, line, columns)) = found else {
+            return Found::default();
+        };
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(line, Column(columns.start)),
+            Side::Left,
+        );
+        selection.update(Point::new(line, Column(columns.end - 1)), Side::Right);
+        self.term.selection = Some(selection);
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.blocks.expand_at(&self.term, line.0);
+        }
+        self.show_line(line.0);
+        Found {
+            index: index + 1,
+            total,
+        }
+    }
+
+    /// Scrolls so that grid line `line` is in view, if it is not.
+    fn show_line(&mut self, line: i32) {
+        if self.view().iter().any(|entry| entry.line() == Some(line)) {
+            return;
+        }
+        let grid = self.term.grid();
+        let above = grid.screen_lines() as i32 / 3;
+        let offset = (above - line).clamp(0, grid.history_size() as i32);
+        let delta = offset - grid.display_offset() as i32;
+        self.term.scroll_display(Scroll::Delta(delta));
+    }
+
+    /// The text of the view as it is shown, with folds and scrolling.
+    #[cfg(test)]
+    pub(crate) fn screen_text_shown(&self) -> String {
+        let screen = self.screen();
+        (0..screen.rows)
+            .flat_map(|row| screen.row(row).iter().map(|cell| cell.ch).chain(['\n']))
+            .collect()
+    }
+
+    /// Scrolls to the previous (negative) or next command that failed, if
+    /// any. Returns whether it did.
+    pub fn jump_to_failed(&mut self, direction: i32) -> bool {
+        self.jump(direction, |block| {
+            block.exit_code().is_some_and(|code| code != 0)
+        })
     }
 
     /// Converts a point on the visible screen into a grid point, taking the
