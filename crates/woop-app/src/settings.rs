@@ -85,6 +85,8 @@ pub struct Settings {
     agent_name: String,
     agent_command: String,
     recording: Option<Action>,
+    /// The change being saved adds the agent written in the fields.
+    adding: bool,
     error: Option<String>,
 }
 
@@ -98,12 +100,23 @@ impl Settings {
             agent_name: String::new(),
             agent_command: String::new(),
             recording: None,
+            adding: false,
             error: None,
         }
     }
 
+    /// Whether the next keys are a new shortcut.
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
     /// Whether a saved change worked, or why not.
     pub fn saved(&mut self, result: Result<(), String>) {
+        if result.is_ok() && std::mem::take(&mut self.adding) {
+            self.agent_name.clear();
+            self.agent_command.clear();
+        }
+        self.adding = false;
         self.error = result.err();
     }
 
@@ -154,6 +167,11 @@ impl Settings {
         let text = self.field(field).trim().to_owned();
         match field {
             Field::Font => Outcome::Save(Change::FontFamily((!text.is_empty()).then_some(text))),
+            // Saved as it is if it was not touched: not every argument can
+            // be written on one line.
+            Field::Shell if config.shell.as_ref().map(command_line).unwrap_or_default() == text => {
+                Outcome::Stay
+            }
             Field::Shell => match split_command(&text) {
                 Ok(command) => Outcome::Save(Change::Shell(
                     command.map(|(program, args)| Shell { program, args }),
@@ -166,13 +184,12 @@ impl Settings {
                     Err(error) => self.refuse(error),
                     Ok(Some((program, args))) if !name.is_empty() => {
                         let mut agents = config.agents.clone();
+                        self.adding = true;
                         agents.push(Agent {
                             name,
                             program,
                             args,
                         });
-                        self.agent_name.clear();
-                        self.agent_command.clear();
                         Outcome::Save(Change::Agents(Some(agents)))
                     }
                     Ok(_) => self.refuse("An agent needs a name and a command"),
@@ -203,6 +220,18 @@ impl Settings {
         };
         // The same rules as in the file.
         match woop_config::KeyChord::parse(&chord.label(false)) {
+            Ok(chord)
+                if !crate::keys::takes_effect(
+                    Shortcuts::platform(),
+                    action,
+                    chord,
+                    key,
+                    modifiers,
+                ) =>
+            {
+                let label = chord.label(false);
+                self.refuse(&format!("{label} always does something else"))
+            }
             Ok(chord) => {
                 self.recording = None;
                 Outcome::Save(Change::Key(action, Shortcut::Chord(chord)))

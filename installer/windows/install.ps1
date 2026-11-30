@@ -15,8 +15,10 @@ $Destination = [System.IO.Path]::GetFullPath($Destination)
 
 # Never over a folder that holds something else.
 $marker = Join-Path $Destination 'woop.exe'
-if ((Test-Path $Destination) -and -not (Test-Path $marker) -and (Get-ChildItem $Destination -Force)) {
-    throw "$Destination is not empty and is not an installation of Woop."
+$own = 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'uninstall.ps1'
+$foreign = Get-ChildItem -LiteralPath $Destination -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $own }
+if ($foreign) {
+    throw "$Destination holds files that are not of Woop."
 }
 $running = Get-Process woop -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $marker }
 if ($running) { throw 'Woop is open. Close it and run this again.' }
@@ -24,18 +26,23 @@ if ($running) { throw 'Woop is open. Close it and run this again.' }
 # cargo by its full path, not by a name looked up in the current directory.
 $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
 if (-not (Test-Path $cargo)) { throw "Rust is needed to build Woop; cargo was not found at $cargo." }
+# From the repository: cargo and rustup read the configuration of the
+# current folder, which could be anyone's. The result goes where it is
+# copied from, whatever is configured.
+$target = Join-Path $root 'target\installer'
+Push-Location -LiteralPath $root
 $stack = $env:RUST_MIN_STACK
 $env:RUST_MIN_STACK = '67108864'
 try {
     Write-Output 'Building Woop. The first time takes several minutes.'
-    & $cargo build --release --locked -p woop-app --manifest-path (Join-Path $root 'Cargo.toml')
+    & $cargo build --release --locked -p woop-app --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 } finally {
     $env:RUST_MIN_STACK = $stack
+    Pop-Location
 }
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 
-New-Item -ItemType Directory -Force $Destination | Out-Null
+[System.IO.Directory]::CreateDirectory($Destination) | Out-Null
 $files = [ordered]@{
     'woop.exe'          = Join-Path $target 'release\woop.exe'
     'woop.ico'          = Join-Path $root 'crates\woop-app\icons\woop.ico'

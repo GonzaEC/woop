@@ -89,6 +89,7 @@ pub fn save(path: &Path, state: &State) -> Result<(), ConfigError> {
         .parent()
         .ok_or_else(|| invalid("the state file has no directory".into()))?;
     edit::create_private_dir(directory).map_err(failed)?;
+    crate::check_private_dir(path)?;
     edit::replace(path, directory, &write(state)).map_err(failed)
 }
 
@@ -96,9 +97,20 @@ pub fn save(path: &Path, state: &State) -> Result<(), ConfigError> {
 /// share, which opening at the next start could connect to.
 fn keepable(directory: &Path) -> Option<&str> {
     let text = directory.to_str()?;
-    let network = text.starts_with("\\\\") || text.starts_with("//");
     let plain = directory.is_absolute() && !text.chars().any(char::is_control);
-    (plain && !network && text.len() <= 4_096).then_some(text)
+    (plain && is_local(text) && text.len() <= 4_096).then_some(text)
+}
+
+/// Whether a path cannot be a network share or a device, however its
+/// separators are written: on Windows, only `C:\` and the like are not.
+fn is_local(path: &str) -> bool {
+    let mut chars = path.chars();
+    let drive = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic())
+        && chars.next() == Some(':')
+        && matches!(chars.next(), Some('\\' | '/'));
+    let slash = |ch: char| matches!(ch, '/' | '\\');
+    let share = path.starts_with(slash) && path[1..].starts_with(slash);
+    if cfg!(windows) { drive } else { !share }
 }
 
 fn write(state: &State) -> String {
@@ -306,7 +318,15 @@ mod tests {
 
     #[test]
     fn network_and_relative_directories_are_not_opened() {
-        for directory in ["\\\\\\\\host\\\\share", "//host/share", "relative", ""] {
+        for directory in [
+            "\\\\\\\\host\\\\share",
+            "//host/share",
+            "/\\\\host/share",
+            "\\\\/host/share",
+            "/\\\\.\\\\pipe\\\\x",
+            "relative",
+            "",
+        ] {
             let text = format!("tabs = [{{ layout = [{{ directory = \"{directory}\" }}] }}]");
             let state = parse(&text).expect("valid");
             assert_eq!(state.tabs[0].layout, Layout::Pane(None), "{directory}");

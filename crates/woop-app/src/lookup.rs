@@ -95,7 +95,7 @@ fn git_dir(start: &Path) -> Option<PathBuf> {
     let git = worktree_dir(start)?;
     // A linked working tree keeps its refs in the common directory.
     match read_bounded(&git.join("commondir")) {
-        Some(common) => local_join(&git, common.trim()),
+        Some(common) => reach(&git, common.trim()),
         None => Some(git),
     }
 }
@@ -124,7 +124,7 @@ fn worktree_dir(start: &Path) -> Option<PathBuf> {
         } else {
             let text = read_bounded(&dot_git)?;
             let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-            local_join(dir, target)?
+            reach(dir, target)?
         };
         return Some(git);
     }
@@ -134,7 +134,7 @@ fn worktree_dir(start: &Path) -> Option<PathBuf> {
 /// `base` joined with `target` from a repository's own files, unless the
 /// target names a network share or a device. On Windows, opening
 /// `\\host\share` connects to that host and offers the user's credentials;
-/// a crafted `.git` file must not make a Tab do that.
+/// a crafted `.git` file must not make that happen.
 fn local_join(base: &Path, target: &str) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
     if target.starts_with("\\\\") || target.starts_with("//") {
@@ -146,6 +146,27 @@ fn local_join(base: &Path, target: &str) -> Option<PathBuf> {
         _ => true,
     });
     local.then(|| base.join(path))
+}
+
+/// [`local_join`], unless a link is on the way: one to a network share is
+/// as good as naming it. Looked at from the outside in, so that nothing is
+/// opened beyond a link.
+fn reach(base: &Path, target: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let joined = local_join(base, target)?;
+    let path = Path::new(target);
+    let mut place = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        base.to_owned()
+    };
+    for component in path.components() {
+        place.push(component);
+        if matches!(component, Component::Normal(_)) && !may_follow(&place) {
+            return None;
+        }
+    }
+    Some(joined)
 }
 
 /// Whether a repository file may be opened through `path`. On Windows a
@@ -327,6 +348,28 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create");
         std::fs::write(path, text).expect("write");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_on_the_way_to_the_repository_is_not_followed() {
+        let root = temp("junction");
+        let (work, far) = (root.join("work"), root.join("far"));
+        std::fs::create_dir_all(far.join("sub")).expect("create");
+        std::fs::create_dir_all(&work).expect("create");
+        std::fs::write(far.join("sub/HEAD"), "ref: refs/heads/secret\n").expect("write");
+        std::fs::write(work.join(".git"), "gitdir: link/sub\n").expect("write");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(work.join("link"))
+            .arg(&far)
+            .output()
+            .expect("mklink");
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(git_branch(&work), None);
+        // The same without the junction is read.
+        std::fs::write(work.join(".git"), "gitdir: ../far/sub\n").expect("write");
+        assert_eq!(git_branch(&work).as_deref(), Some("secret"));
     }
 
     #[test]

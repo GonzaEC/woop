@@ -132,16 +132,9 @@ pub fn used_rows(screen: &Screen) -> usize {
     // A selection does not make a row used: selecting the rows below the
     // output would otherwise move the output while it is being selected.
     // Inverse and decorated blanks are drawn, so they are used.
-    let blank = |cell: &Cell| {
-        cell.ch == ' '
-            && cell.bg == woop_term::Color::Background
-            && !cell.style.inverse
-            && !cell.style.underline
-            && !cell.style.strikethrough
-    };
     let text = (0..screen.rows)
         .rev()
-        .find(|&row| !screen.row(row).iter().all(blank))
+        .find(|&row| !screen.row(row).iter().all(is_blank))
         .map_or(0, |row| row + 1);
     cursor.max(text)
 }
@@ -296,7 +289,10 @@ impl canvas::Program<Message> for TerminalView<'_> {
         let geometry = self.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, frame.size(), self.palette.background);
             self.draw_failures(frame);
-            let hidden = hidden_prompt(self.screen, self.keys.editor_active);
+            let hidden = hidden_prompt(
+                self.screen,
+                self.keys.editor_active && self.search.is_none(),
+            );
             for row in 0..hidden.unwrap_or(self.screen.rows) {
                 self.draw_row(frame, row);
             }
@@ -561,7 +557,10 @@ impl TerminalView<'_> {
     /// failed one, and writes its result and duration at the end of the
     /// prompt's row when it has room (ADR 0035).
     fn draw_blocks(&self, frame: &mut Frame) {
-        let hidden = hidden_prompt(self.screen, self.keys.editor_active);
+        let hidden = hidden_prompt(
+            self.screen,
+            self.keys.editor_active && self.search.is_none(),
+        );
         let metrics = self.metrics;
         let style = crate::ui::Style::from(self.palette);
         for block in &self.screen.blocks {
@@ -886,6 +885,7 @@ impl canvas::Program<Message> for BlockTools<'_> {
 /// first rows (ADR 0037). Clicking it goes to the prompt.
 pub fn strip<'a>(command: &str, palette: &Palette, metrics: Metrics) -> iced::Element<'a, Message> {
     let style = crate::ui::Style::from(palette);
+    // Already checked against the budget for symbols.
     let command = iced::widget::text(command.to_owned())
         .font(Font {
             weight: iced::font::Weight::Bold,
@@ -894,7 +894,7 @@ pub fn strip<'a>(command: &str, palette: &Palette, metrics: Metrics) -> iced::El
         .size(metrics.font_size)
         .color(style.text)
         .wrapping(text::Wrapping::None);
-    let jump = Message::Key(keys::KeyAction::JumpBlock(-1));
+    let jump = Message::StripClicked;
     let line = iced::widget::container(command)
         .width(iced::Length::Fill)
         .padding([7.0, PADDING])
@@ -906,23 +906,36 @@ pub fn strip<'a>(command: &str, palette: &Palette, metrics: Metrics) -> iced::El
         .into()
 }
 
+/// Whether a cell shows nothing. Blanks with a colour of their own, inverse
+/// or decorated are drawn, so they show something.
+fn is_blank(cell: &Cell) -> bool {
+    cell.ch == ' '
+        && cell.combining.is_empty()
+        && cell.bg == woop_term::Color::Background
+        && !cell.style.inverse
+        && !cell.style.underline
+        && !cell.style.strikethrough
+}
+
 /// Rows in use above `row`, without the blank ones that end them.
 pub fn used_rows_above(screen: &Screen, row: usize) -> usize {
     (0..row.min(screen.rows))
         .rev()
-        .find(|&row| screen.row(row).iter().any(|cell| cell.ch != ' '))
+        .find(|&row| !screen.row(row).iter().all(is_blank))
         .map_or(0, |row| row + 1)
 }
 
 /// The row of the prompt that waits for the command written in the editor,
-/// which shows where it will run and stands for it (ADR 0040).
+/// which shows where it will run and stands for it (ADR 0040). Only if
+/// nothing is shown after it: output can leave text there, which must not
+/// go unseen.
 pub fn hidden_prompt(screen: &Screen, editor_active: bool) -> Option<usize> {
     let waiting = screen.awaiting_command.filter(|_| editor_active)?;
-    screen
-        .blocks
-        .iter()
-        .find(|block| block.id == waiting)
-        .and_then(|block| block.prompt_row)
+    let block = screen.blocks.iter().find(|block| block.id == waiting)?;
+    let (prompt, (row, col)) = (block.prompt_row?, block.input?);
+    let rest = screen.row(row).get(col..)?.iter().all(is_blank);
+    let below = (row + 1..screen.rows).all(|row| screen.row(row).iter().all(is_blank));
+    (prompt <= row && rest && below).then_some(prompt)
 }
 
 /// Up to three rectangles in fractions of a cell, `[x0, y0, x1, y1]`.
@@ -1063,6 +1076,41 @@ mod tests {
         assert_eq!(format_duration(Duration::from_millis(850)), "850 ms");
         assert_eq!(format_duration(Duration::from_millis(4_230)), "4.2 s");
         assert_eq!(format_duration(Duration::from_secs(187)), "3m 07s");
+    }
+
+    fn at_prompt(output: &str) -> Screen {
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(8, 30));
+        let prompt = "\x1b]133;A\x07me@here> \x1b]133;B\x07";
+        let run = format!("{prompt}ls\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07{prompt}");
+        terminal.advance(run.as_bytes());
+        terminal.screen()
+    }
+
+    #[test]
+    fn the_waiting_prompt_is_hidden_only_if_nothing_shows_after_it() {
+        let screen = at_prompt("one\r\ntwo\r\n");
+        assert_eq!(hidden_prompt(&screen, true), Some(3));
+        assert_eq!(hidden_prompt(&screen, false), None);
+        assert_eq!(used_rows_above(&screen, 3), 3);
+        // Output that left the cursor above its own text, or on the first
+        // row, does not get that text hidden.
+        for up in ["\x1b[2;1H", "\x1b[H"] {
+            let screen = at_prompt(&format!("one\r\ntwo\r\nthree\r\n{up}"));
+            assert_eq!(hidden_prompt(&screen, true), None, "{up:?}");
+        }
+        // Nor a row that only has a colour.
+        let screen = at_prompt("one\r\ntwo\r\n\x1b[41m   \x1b[0m\x1b[3;1H");
+        assert_eq!(hidden_prompt(&screen, true), None);
+    }
+
+    #[test]
+    fn coloured_blank_rows_are_in_use() {
+        let screen = at_prompt("one\r\n\x1b[41m    \x1b[0m\r\n");
+        let prompt = hidden_prompt(&screen, true).expect("hidden");
+        assert_eq!(used_rows_above(&screen, prompt), 3);
+        let screen = at_prompt("one\r\n\r\n");
+        let prompt = hidden_prompt(&screen, true).expect("hidden");
+        assert_eq!(used_rows_above(&screen, prompt), 2);
     }
 
     #[test]

@@ -28,7 +28,7 @@ mod view;
 #[cfg(test)]
 mod robustness;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use iced::futures::channel::mpsc::{self, UnboundedSender};
@@ -152,6 +152,8 @@ pub enum Message {
     SessionAction(sidebar::SessionAction),
     /// The list of sessions was scrolled to here.
     SidebarScrolled(f32),
+    /// The window, of this size, is maximized or not.
+    WindowMaximized(iced::Size, bool),
     /// The window has this size now.
     WindowSized(iced::Size),
     /// A key was pressed while a session is renamed.
@@ -287,6 +289,9 @@ struct Woop {
     /// When the palette or menu that is open was opened.
     opened: Option<std::time::Instant>,
     window_size: iced::Size,
+    /// Its size while it is not maximized, to open with the next time.
+    normal_size: iced::Size,
+    maximized: bool,
     /// How far the list of sessions is scrolled.
     sidebar_scrolled: f32,
     /// The session menu that is open. It then takes every key.
@@ -341,6 +346,8 @@ impl Woop {
             opened: None,
             search: None,
             window_size: iced::Size::new(1100.0, 700.0),
+            normal_size: iced::Size::new(1100.0, 700.0),
+            maximized: false,
             sidebar_scrolled: 0.0,
             session_menu: None,
             asking: 0,
@@ -357,6 +364,7 @@ impl Woop {
         }
         if let Some((width, height)) = state.window {
             woop.window_size = iced::Size::new(width, height);
+            woop.normal_size = woop.window_size;
         }
         if woop.config.restore {
             woop.restoring = state;
@@ -429,6 +437,7 @@ impl Woop {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        self.look();
         let task = self.handle(message);
         // Whatever changed the shown tab, its panes are drawn next, from an
         // up-to-date snapshot.
@@ -462,29 +471,47 @@ impl Woop {
             .is_some_and(|activity| activity.needs_attention(now))
     }
 
+    /// The user sees the sessions shown: noted before and after each change,
+    /// so that one watched until it was left is not taken for unseen.
+    fn look(&mut self) {
+        if !self.window_focused || self.settings.is_some() {
+            return;
+        }
+        let shown: Vec<_> = self.shown_panes().collect();
+        for id in shown {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.look();
+            }
+        }
+    }
+
     /// After anything changed: the shown session is seen, and if another
     /// one came to need the user while the window is in the background, the
     /// system marks the window.
     fn follow_attention(&mut self) -> Task<Message> {
-        // The search ends with its pane, or once another one is used.
+        // The search ends once another pane is used. If its own ended, it
+        // keeps the keys until the user closes it: what they are typing is
+        // not for whichever shell is shown next.
         if let Some(search) = &self.search
+            && self.panes.contains_key(&search.pane)
             && self.focused() != Some(search.pane)
         {
             self.close_search();
         }
         let tabs = &self.tabs;
         let gone = |id: u64| !tabs.iter().any(|tab| tab.id == id);
-        if !self.sidebar_open || self.renaming.as_ref().is_some_and(|(id, _)| gone(*id)) {
+        if self
+            .session_menu
+            .as_ref()
+            .is_some_and(|menu| gone(menu.tab))
+        {
+            self.session_menu = None;
+        }
+        // As with the search: a name being typed keeps the keys.
+        if !self.sidebar_open {
             self.renaming = None;
         }
-        if self.window_focused {
-            let shown: Vec<_> = self.shown_panes().collect();
-            for id in shown {
-                if let Some(pane) = self.panes.get_mut(&id) {
-                    pane.look();
-                }
-            }
-        }
+        self.look();
         let now = std::time::Instant::now();
         let asking = self
             .tabs
@@ -537,7 +564,7 @@ impl Woop {
         if let Some(search) = self.search.take()
             && let Some(pane) = self.panes.get_mut(&search.pane)
         {
-            pane.search("", -1);
+            pane.end_search();
         }
     }
 
@@ -558,6 +585,8 @@ impl Woop {
         typed: Option<&str>,
     ) -> Task<Message> {
         use keyboard::key::Named;
+        let copies =
+            keys::key_press(key, modifiers, None, &self.copy_context()) == Some(KeyAction::Copy);
         let Some(search) = &mut self.search else {
             return Task::none();
         };
@@ -574,6 +603,12 @@ impl Woop {
             keyboard::Key::Named(Named::Backspace) => {
                 search.text.pop();
                 self.search_again();
+            }
+            _ if copies => {
+                let pane = search.pane;
+                if let Some(pane) = self.panes.get(&pane) {
+                    return pane.copy_selection();
+                }
             }
             _ if modifiers.control() || modifiers.logo() => {}
             _ => {
@@ -613,7 +648,9 @@ impl Woop {
             );
             ui::label(text, ui::TEXT, style.text)
         };
+        let ended = !self.panes.contains_key(&search.pane);
         let count = match (search.text.is_empty(), search.found.total) {
+            _ if ended => "Session ended".to_owned(),
             (true, _) => String::new(),
             (false, 0) => "No matches".to_owned(),
             (false, total) => format!("{} of {total}", search.found.index),
@@ -669,19 +706,22 @@ impl Woop {
             }
         }
         let mut state = State {
-            window: Some((self.window_size.width, self.window_size.height)),
+            window: Some((self.normal_size.width, self.normal_size.height)),
             sidebar: Some((self.sidebar_width, self.sidebar_open)),
             ..State::default()
         };
         if !self.config.restore {
             return state;
         }
-        for (index, tab) in self.tabs.iter().enumerate() {
+        let kept: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.kind == SessionKind::Terminal)
+            .collect();
+        state.active = remembered_active(&kept, self.active);
+        for tab in &self.tabs {
             if tab.kind != SessionKind::Terminal {
                 continue;
-            }
-            if index == self.active {
-                state.active = state.tabs.len();
             }
             state.tabs.push(woop_config::state::Tab {
                 name: tab.name.clone(),
@@ -693,6 +733,10 @@ impl Woop {
 
     /// Remembers the sessions and the window.
     fn remember(&mut self) {
+        // Nothing was opened yet: what the last run left is still right.
+        if self.output.is_none() {
+            return;
+        }
         self.remembered = self.shape();
         if let Some(path) = woop_config::state::path()
             && let Err(error) = woop_config::state::save(&path, &self.state())
@@ -711,10 +755,16 @@ impl Woop {
     /// cannot be opened again is left out.
     fn restore(&mut self) -> Task<Message> {
         let state = std::mem::take(&mut self.restoring);
+        let mut wanted = Vec::new();
+        for tab in &state.tabs {
+            directories(&tab.layout, &mut wanted);
+        }
+        let there = still_there(wanted);
         let mut tasks = Vec::new();
         for tab in &state.tabs {
             let mut first = None;
-            let Some(layout) = self.restore_layout(&tab.layout, &mut tasks, &mut first) else {
+            let Some(layout) = self.restore_layout(&tab.layout, &there, &mut tasks, &mut first)
+            else {
                 continue;
             };
             let grid = pane_grid::State::with_configuration(layout);
@@ -749,13 +799,16 @@ impl Woop {
     fn restore_layout(
         &mut self,
         layout: &Layout,
+        there: &HashSet<std::path::PathBuf>,
         tasks: &mut Vec<Task<Message>>,
         opened: &mut Option<PaneId>,
     ) -> Option<pane_grid::Configuration<PaneId>> {
         match layout {
             Layout::Pane(directory) => {
                 // A directory that is gone means the default one.
-                let directory = directory.clone().filter(|directory| directory.is_dir());
+                let directory = directory
+                    .clone()
+                    .filter(|directory| there.contains(directory));
                 let (id, task) = self.spawn_pane_in(directory)?;
                 tasks.push(task);
                 opened.get_or_insert(id);
@@ -767,8 +820,8 @@ impl Woop {
                 first,
                 second,
             } => {
-                let first = self.restore_layout(first, tasks, opened);
-                let second = self.restore_layout(second, tasks, opened);
+                let first = self.restore_layout(first, there, tasks, opened);
+                let second = self.restore_layout(second, there, tasks, opened);
                 match (first, second) {
                     (Some(a), Some(b)) => Some(pane_grid::Configuration::Split {
                         axis: if *stacked {
@@ -802,7 +855,12 @@ impl Woop {
     /// Something happened in the settings.
     fn settings_event(&mut self, event: settings::Event) -> Task<Message> {
         // Its own shortcut closes them, unless one is being recorded.
-        if let settings::Event::Key(key, modifiers) = &event
+        let recording = self
+            .settings
+            .as_ref()
+            .is_some_and(settings::Settings::is_recording);
+        if !recording
+            && let settings::Event::Key(key, modifiers) = &event
             && keys::key_press(key, *modifiers, None, &self.idle_key_context())
                 == Some(KeyAction::Command(Command::Settings))
         {
@@ -1086,6 +1144,7 @@ impl Woop {
             }
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
             Message::OpenPalette => {
+                self.close_search();
                 self.settings = None;
                 if !self.takes_keys() {
                     return self.workspace(WorkspaceAction::CommandPalette);
@@ -1126,6 +1185,7 @@ impl Woop {
             Message::Frame => {}
             Message::WindowFocused(focused) => self.window_focused = focused,
             Message::SessionMenu(index, place) => {
+                self.close_search();
                 self.settings = None;
                 if let Some(tab) = self.tabs.get(index)
                     && !self.takes_keys()
@@ -1145,7 +1205,18 @@ impl Woop {
             Message::SidebarScrolled(offset) => self.sidebar_scrolled = offset,
             // A minimized window reports no size: the last one is kept.
             Message::WindowSized(size) if size.width < 1.0 || size.height < 1.0 => {}
-            Message::WindowSized(size) => self.window_size = size,
+            Message::WindowSized(size) => {
+                self.window_size = size;
+                return iced::window::latest()
+                    .and_then(iced::window::is_maximized)
+                    .map(move |maximized| Message::WindowMaximized(size, maximized));
+            }
+            Message::WindowMaximized(size, maximized) => {
+                self.maximized = maximized;
+                if !maximized {
+                    self.normal_size = size;
+                }
+            }
             Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
             Message::RenameDone => return self.rename_done(),
             Message::SidebarGrab => self.sidebar_grabbed = true,
@@ -1314,7 +1385,8 @@ impl Woop {
                 ))
                 .push(iced::widget::pin(card).position(place));
         }
-        if titlebar::OWN_FRAME {
+        // A maximized window has no edges to drag.
+        if titlebar::OWN_FRAME && !self.maximized {
             layers = layers.push(titlebar::edges());
         }
         if let Some(command_palette) = &self.command_palette {
@@ -1381,6 +1453,14 @@ impl Woop {
             shortcuts: keys::Shortcuts::platform(),
             editor_active: false,
             bindings: Arc::clone(&self.bindings),
+        }
+    }
+
+    /// Key meanings with something selected, for copying.
+    fn copy_context(&self) -> keys::KeyContext {
+        keys::KeyContext {
+            has_selection: true,
+            ..self.idle_key_context()
         }
     }
 
@@ -2006,6 +2086,7 @@ impl Woop {
             None => {
                 self.tabs.remove(index);
                 if self.tabs.is_empty() {
+                    self.remember();
                     return iced::exit();
                 }
                 self.active = active_after_closing(self.active, index);
@@ -2033,6 +2114,70 @@ fn start_shell<S, E: std::fmt::Display>(
             Some(error.to_string()),
         ),
     }
+}
+
+/// Those of `directories` that are still there. Looked at on a thread of
+/// their own and for a limited time: a drive that does not answer must not
+/// keep the window from opening. On Windows, none reached through a link,
+/// which could lead to a network share.
+fn still_there(directories: Vec<std::path::PathBuf>) -> HashSet<std::path::PathBuf> {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("woop-restore".to_owned())
+        .spawn(move || {
+            for directory in directories {
+                if !behind_link(&directory) && directory.is_dir() && sender.send(directory).is_err()
+                {
+                    break;
+                }
+            }
+        });
+    let mut found = HashSet::new();
+    if started.is_err() {
+        return found;
+    }
+    let deadline = std::time::Instant::now() + LIMIT;
+    while let Ok(directory) =
+        receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        found.insert(directory);
+    }
+    found
+}
+
+/// Whether some part of `path` is a link, looked at from the outside in.
+#[cfg(windows)]
+fn behind_link(path: &std::path::Path) -> bool {
+    let mut parts: Vec<_> = path.ancestors().collect();
+    parts.reverse();
+    parts.into_iter().any(|part| {
+        std::fs::symlink_metadata(part).map_or(true, |metadata| metadata.file_type().is_symlink())
+    })
+}
+
+/// Opening a link connects to nothing on its own.
+#[cfg(not(windows))]
+fn behind_link(_path: &std::path::Path) -> bool {
+    false
+}
+
+/// The directories of a layout.
+fn directories(layout: &Layout, found: &mut Vec<std::path::PathBuf>) {
+    match layout {
+        Layout::Pane(directory) => found.extend(directory.clone()),
+        Layout::Split { first, second, .. } => {
+            directories(first, found);
+            directories(second, found);
+        }
+    }
+}
+
+/// Which of the sessions remembered was shown: the shown one, or if it is
+/// not remembered the nearest before it. `kept` says which are.
+fn remembered_active(kept: &[bool], active: usize) -> usize {
+    let before = kept.iter().take(active + 1).filter(|&&kept| kept).count();
+    before.saturating_sub(1)
 }
 
 /// The first of the sessions that ask for the user after the shown one,
@@ -2311,6 +2456,38 @@ fn output_listener() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_session_shown_is_the_nearest_remembered_one() {
+        assert_eq!(remembered_active(&[true, true, true], 1), 1);
+        // The agent shown is not remembered.
+        assert_eq!(remembered_active(&[true, true, false], 2), 1);
+        assert_eq!(remembered_active(&[false, true], 0), 0);
+        assert_eq!(remembered_active(&[true, false, true], 2), 1);
+        assert_eq!(remembered_active(&[], 0), 0);
+    }
+
+    #[test]
+    fn only_directories_that_are_there_are_opened_again() {
+        let here = std::env::temp_dir().join(format!("woop-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&here).expect("create");
+        let here = std::fs::canonicalize(&here).expect("path");
+        // Without the `\\?\` that Windows adds.
+        let text = here.to_string_lossy().replace(r"\\?\", "");
+        let here = std::path::PathBuf::from(text);
+        let gone = here.join("gone");
+        let found = still_there(vec![here.clone(), gone.clone()]);
+        assert!(found.contains(&here) && !found.contains(&gone), "{found:?}");
+        let nested = Layout::Split {
+            stacked: false,
+            ratio: 0.5,
+            first: Box::new(Layout::Pane(Some(here.clone()))),
+            second: Box::new(Layout::Pane(None)),
+        };
+        let mut all = Vec::new();
+        directories(&nested, &mut all);
+        assert_eq!(all, [here]);
+    }
 
     #[test]
     fn the_next_session_that_asks_is_searched_around_the_list() {

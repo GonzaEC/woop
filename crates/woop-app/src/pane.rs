@@ -67,8 +67,10 @@ pub enum Message {
     PickFolder,
     /// A folder was chosen, or none.
     FolderPicked(Option<std::path::PathBuf>),
+    /// The strip with a command was clicked: go to its prompt.
+    StripClicked,
     /// The git branch of the directory was read.
-    Branch(Option<String>),
+    Branch(u64, Option<String>),
     /// The command editor's text or cursor changed through the mouse or an
     /// input method.
     EditorAction(text_editor::Action),
@@ -115,6 +117,7 @@ impl Message {
                 | Self::FocusEditor
                 | Self::RunClicked
                 | Self::PickFolder
+                | Self::StripClicked
                 | Self::PasteClicked
                 | Self::CompletionClicked(_)
         )
@@ -185,8 +188,14 @@ pub struct Pane {
     suggested_for: Option<String>,
     /// The block whose prompt is above the view, and its command.
     strip: Option<(u64, String)>,
+    /// That block is in view now.
+    strip_shown: bool,
     /// The git branch of the directory, at the last prompt.
     branch: Option<String>,
+    /// Counts prompts, so that only the last one's branch is shown.
+    branch_reads: u64,
+    /// A branch is being read: a slow disk does not pile up threads.
+    reading_branch: bool,
     /// The last block that was submitted, and its command.
     last_command: Option<(u64, String)>,
     /// What the program is doing, for agent sessions only (ADR 0033).
@@ -268,7 +277,10 @@ impl Pane {
             suggestion: None,
             suggested_for: None,
             strip: None,
+            strip_shown: false,
             branch: None,
+            branch_reads: 0,
+            reading_branch: false,
             last_command: None,
             activity: None,
             specs,
@@ -334,7 +346,7 @@ impl Pane {
         self.session
             .terminal()
             .current_directory()
-            .map(std::path::PathBuf::from)
+            .map(native_path)
             .filter(|directory| directory.is_absolute() && directory.is_dir())
     }
 
@@ -397,7 +409,7 @@ impl Pane {
     /// looked at, which a network directory could hold up.
     pub fn reported_directory(&self) -> Option<std::path::PathBuf> {
         let directory = self.session.terminal().current_directory()?;
-        Some(std::path::PathBuf::from(directory))
+        Some(native_path(directory))
     }
 
     /// The last part of the directory the shell reported (ADR 0022), as
@@ -494,15 +506,24 @@ impl Pane {
             // The panel only shrinks here, never while a command starts.
             self.panel_lines = editor::lines_for(&self.editor);
         }
+        if !self.editor_active() {
+            self.close_completion();
+        }
         if self.editor_active() != was_active {
             // The grid's cursor is hidden while the editor is active.
             self.cache.clear();
         }
         // Read at each prompt, off the interface thread.
-        let task = if turned_on {
+        if turned_on {
+            self.branch_reads += 1;
+        }
+        let task = if turned_on && !self.reading_branch {
+            self.reading_branch = true;
+            let read = self.branch_reads;
             let directory = self.session.terminal().current_directory();
-            let directory = directory.map(std::path::PathBuf::from);
-            Task::batch([task, Task::perform(read_branch(directory), Message::Branch)])
+            let reading = read_branch(directory.map(native_path));
+            let reading = Task::perform(reading, move |branch| Message::Branch(read, branch));
+            Task::batch([task, reading])
         } else {
             task
         };
@@ -551,14 +572,23 @@ impl Pane {
             // they are writing is never replaced.
             Message::EditBlockCommand(id) => {
                 let command = self.session.terminal().block_command(id);
+                let command = command.filter(|command| editor::holds(command));
                 if let Some(command) = command
                     && self.editor_active()
                     && self.editor.is_empty()
-                    && editor::holds(&command)
                 {
-                    let clean = |ch: &char| !ch.is_control() || *ch == '\n';
-                    let command: String = command.chars().filter(clean).collect();
-                    self.set_editor_text(&command);
+                    // The screen is for programs to write: a command that
+                    // reads differently from what it is, is refused.
+                    if is_plain(&command) {
+                        self.set_editor_text(&command);
+                    } else {
+                        self.notice = Some("That command has hidden characters");
+                    }
+                }
+            }
+            Message::StripClicked => {
+                if self.session.terminal_mut().jump_to_block(-1) {
+                    self.refresh();
                 }
             }
             Message::RunClicked => {
@@ -587,7 +617,12 @@ impl Pane {
                     return self.editor_key(EditorKey::Submit, history);
                 }
             }
-            Message::Branch(branch) => self.branch = branch,
+            Message::Branch(read, branch) => {
+                self.reading_branch = false;
+                if read == self.branch_reads {
+                    self.branch = branch;
+                }
+            }
             Message::CopyBlockCommand(id) => {
                 // Read now, from what is displayed, not from what the line
                 // held when the command was submitted.
@@ -678,7 +713,10 @@ impl Pane {
             Some(list) if focused => editor::card_rows(list, self.metrics),
             _ => 0,
         };
-        let used = match crate::view::hidden_prompt(&self.screen, keys.editor_active) {
+        let used = match crate::view::hidden_prompt(
+            &self.screen,
+            keys.editor_active && self.search.is_none(),
+        ) {
             Some(row) => crate::view::used_rows_above(&self.screen, row),
             None => self.used_rows,
         };
@@ -709,14 +747,16 @@ impl Pane {
         let strip = self
             .strip
             .as_ref()
-            .filter(|(_, command)| !command.is_empty() && self.search.is_none())
+            .filter(|(_, command)| self.strip_shown && !command.is_empty() && self.search.is_none())
             .map(|(_, command)| crate::view::strip(command, palette, self.metrics));
         // Only while nothing was run or printed, and nothing is written.
-        let blank = crate::view::hidden_prompt(&self.screen, keys.editor_active).is_some()
-            && used == 0
-            && self.screen.scroll_offset == 0
-            && self.session.terminal().history_size() == 0
-            && self.editor.is_empty();
+        let blank =
+            crate::view::hidden_prompt(&self.screen, keys.editor_active && self.search.is_none())
+                .is_some()
+                && used == 0
+                && self.screen.scroll_offset == 0
+                && self.session.terminal().history_size() == 0
+                && self.editor.is_empty();
         let welcome =
             blank.then(|| crate::ui::welcome(crate::ui::Style::from(palette), &self.bindings));
         let grid = stack![grid, tools].push(strip).push(welcome);
@@ -792,6 +832,7 @@ impl Pane {
     /// Replaces the editor's text, with the cursor at its end. A pending
     /// confirmation no longer applies; a walk through the history goes on.
     fn set_editor_text(&mut self, text: &str) {
+        self.close_completion();
         self.gate.edited();
         self.notice = None;
         self.editor = Content::with_text(text);
@@ -972,6 +1013,7 @@ impl Pane {
                 if self.write(&input::encode_command(&text, mode)) {
                     history.push(&text);
                     self.gate.consume(Consumed::Submitted);
+                    self.close_completion();
                     self.editor = Content::new();
                     self.notice = None;
                 }
@@ -986,6 +1028,7 @@ impl Pane {
                     if self.write(&bytes) {
                         history.stop_walking();
                         self.gate.consume(Consumed::HandedOff);
+                        self.close_completion();
                         self.editor = Content::new();
                         self.notice = None;
                     }
@@ -1342,7 +1385,16 @@ impl Pane {
                 self.write(&bytes.repeat(lines.unsigned_abs() as usize));
             }
         } else {
-            self.session.terminal_mut().scroll(lines);
+            // The output sits lower by the rows of the hidden prompt, so as
+            // many steps would move nothing.
+            let low = self.low_rows();
+            let terminal = self.session.terminal_mut();
+            let before = terminal.scroll_offset();
+            let skip = if before == 0 && lines > 0 { low } else { 0 };
+            terminal.scroll(lines + skip);
+            if lines < 0 && terminal.scroll_offset() <= usize::try_from(low).unwrap_or(0) {
+                terminal.scroll_to_bottom();
+            }
             self.refresh();
         }
     }
@@ -1433,7 +1485,7 @@ impl Pane {
         if self.completion.is_some() || self.suggestible().as_deref() != Some(line) {
             return None;
         }
-        let narrow = |ch: char| ch < '\u{300}';
+        let narrow = |ch: char| ch < '\u{300}' && !ch.is_control() && ch != '\u{ad}';
         let used = line.chars().count();
         // The panel is a little narrower than the grid.
         let room = usize::from(self.size.cols).saturating_sub(used + 4);
@@ -1468,6 +1520,18 @@ impl Pane {
         self.last_command = Some((id, first.unwrap_or_default().to_owned()));
     }
 
+    /// How many rows lower the output sits, at the bottom of the scrollback,
+    /// than the screen says: those of the prompt that is not drawn.
+    fn low_rows(&self) -> i32 {
+        let active = self.editor_active() && self.search.is_none() && self.panel_visible();
+        let Some(prompt) = crate::view::hidden_prompt(&self.screen, active) else {
+            return 0;
+        };
+        let used = crate::view::used_rows_above(&self.screen, prompt);
+        let low = self.screen.rows.saturating_sub(used);
+        i32::try_from(low.min(self.session.terminal().history_size())).unwrap_or(0)
+    }
+
     /// Looks for `text` in what the pane shows and kept, going to the
     /// previous (negative) or next match; nothing is marked without it.
     pub fn search(&mut self, text: &str, direction: i32) -> Found {
@@ -1482,6 +1546,20 @@ impl Pane {
         };
         self.refresh();
         found
+    }
+
+    /// Nothing is searched any more; the match found stays selected.
+    pub fn end_search(&mut self) {
+        self.search = None;
+        self.refresh();
+    }
+
+    /// Copies what is selected.
+    pub fn copy_selection(&self) -> Task<crate::Message> {
+        self.session
+            .terminal()
+            .selection_text()
+            .map_or_else(Task::none, clipboard::write)
     }
 
     /// Goes to the previous (negative) or next command that failed.
@@ -1500,16 +1578,21 @@ impl Pane {
             .first()
             .filter(|block| block.prompt_row.is_none() && block.rows.start == 0)
             .map(|block| block.id);
+        // Kept while it is not shown: output decides when that is, and
+        // reading it again each time would be for output to repeat.
+        self.strip_shown = above.is_some();
         let Some(id) = above else {
-            self.strip = None;
             return;
         };
         if self.strip.as_ref().is_some_and(|(known, _)| *known == id) {
             return;
         }
+        // From the screen, which programs write: cut, and drawn within the
+        // budget for symbols (ADR 0034).
         let command = self.session.terminal().block_command(id);
         let first = command.as_deref().and_then(|text| text.lines().next());
-        self.strip = Some((id, first.unwrap_or_default().to_owned()));
+        let text = crate::glyphs::drawable_text(first.unwrap_or_default(), self.metrics.font);
+        self.strip = Some((id, text));
     }
 
     fn refresh(&mut self) {
@@ -1532,6 +1615,22 @@ fn completes_paths(line: &str, path: &completion::PathRequest) -> bool {
         || path.word.tilde
         || value.starts_with('.')
         || value.contains(|ch| ch == '/' || (ch == '\\' && path.shell == Shell::PowerShell))
+}
+
+/// Whether a command read from the screen is what it looks like.
+fn is_plain(command: &str) -> bool {
+    let hidden = |ch: char| ch != '\n' && (ch.is_control() || completion::is_deceptive(ch));
+    !command.chars().any(hidden)
+}
+
+/// A directory as the shell reported it. Git Bash writes Windows drives as
+/// `/c/Users`.
+fn native_path(reported: &str) -> std::path::PathBuf {
+    let converted = cfg!(windows).then(|| completion::msys_to_native(reported));
+    match converted.flatten() {
+        Some(path) => path.into(),
+        None => reported.into(),
+    }
 }
 
 /// Asks for a folder with the system's own window, starting at `directory`.
@@ -1638,6 +1737,29 @@ mod tests {
         );
         assert_eq!(go("a\nrm b", Shell::Bash), None);
         assert_eq!(go_to(Path::new("relative"), Shell::Bash), None);
+    }
+
+    #[test]
+    fn commands_with_hidden_characters_are_not_brought_back() {
+        assert!(is_plain("git log\n--oneline ñ 漢"));
+        for hidden in [
+            "ls \u{202e}txt",
+            "ls \u{200b}x",
+            "ls\u{1b}[2J",
+            "a\u{2066}b",
+        ] {
+            assert!(!is_plain(hidden), "{hidden:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directories_of_git_bash_are_windows_paths() {
+        assert_eq!(
+            native_path("/c/Users/me"),
+            std::path::PathBuf::from(r"C:\Users\me")
+        );
+        assert_eq!(native_path(r"D:\x"), std::path::PathBuf::from(r"D:\x"));
     }
 
     fn request(line: &str, shell: Shell) -> completion::PathRequest {

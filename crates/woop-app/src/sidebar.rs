@@ -234,7 +234,8 @@ fn detail(entry: &Entry, style: Style) -> Option<(String, Color)> {
             Some((format!("{state} · {}", card.time()), style.muted))
         }
         (None, status) => {
-            let command = entry.command.clone();
+            // Quoted, as notices are: they are not Woop's words.
+            let command = entry.command.as_ref().map(|command| format!("“{command}”"));
             match status {
                 // Not of the session the user is looking at.
                 Status::Failed if !entry.active => {

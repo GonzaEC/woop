@@ -29,6 +29,25 @@ pub enum KeyAction {
     Command(Action),
 }
 
+/// Whether `action`, given `chord` as its shortcut, would run when its keys
+/// are pressed: some keys always mean something else.
+pub fn takes_effect(
+    shortcuts: Shortcuts,
+    action: Action,
+    chord: woop_config::KeyChord,
+    key: &WindowKey,
+    modifiers: WindowModifiers,
+) -> bool {
+    let context = KeyContext {
+        mode: TerminalMode::default(),
+        has_selection: true,
+        shortcuts,
+        editor_active: false,
+        bindings: std::sync::Arc::new(Bindings::new(shortcuts, &[(action, Some(chord))])),
+    };
+    shortcut(key, modifiers, &context) == Some(key_action(action))
+}
+
 /// The modifier that moves the cursor by words on this platform.
 pub fn word_modifier() -> WindowModifiers {
     match Shortcuts::platform() {
@@ -509,6 +528,38 @@ mod tests {
 
     fn input(bytes: &[u8]) -> Option<KeyAction> {
         Some(KeyAction::Input(bytes.to_vec()))
+    }
+
+    #[test]
+    fn shortcuts_that_would_never_run_are_told_apart() {
+        use woop_config::KeyChord;
+        let works = |shortcuts, label: &str, key: &WindowKey, modifiers| {
+            let chord = KeyChord::parse(label).expect("a chord");
+            takes_effect(shortcuts, Action::Settings, chord, key, modifiers)
+        };
+        let character = |ch: &str| WindowKey::Character(ch.into());
+        let (ctrl, shift) = (WindowModifiers::CTRL, WindowModifiers::SHIFT);
+        let (windows, unix, macos) = (Shortcuts::Windows, Shortcuts::Unix, Shortcuts::MacOs);
+        assert!(works(windows, "Ctrl+,", &character(","), ctrl));
+        assert!(works(unix, "Ctrl+Shift+Y", &character("y"), ctrl | shift));
+        // Copy and paste are fixed, each platform's.
+        assert!(!works(windows, "Ctrl+V", &character("v"), ctrl));
+        assert!(!works(unix, "Ctrl+Shift+C", &character("c"), ctrl | shift));
+        assert!(!works(
+            macos,
+            "Cmd+V",
+            &character("v"),
+            WindowModifiers::LOGO
+        ));
+        let insert = WindowKey::Named(Named::Insert);
+        assert!(!works(windows, "Ctrl+Shift+Insert", &insert, ctrl | shift));
+        // Option types characters on macOS.
+        assert!(!works(
+            macos,
+            "Option+Y",
+            &character("y"),
+            WindowModifiers::ALT
+        ));
     }
 
     #[test]

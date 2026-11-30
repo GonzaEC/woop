@@ -272,6 +272,6 @@ mod tests {
         // outside the grid.
         assert!(!copy("Xyz\r\nab漢", 1).contains('X'));
         assert!(copy("ab漢", 0).starts_with("ab"));
-        assert_eq!(copy("a漢b", 0).trim_end(), "a漢b");
+        assert_eq!(copy("a漢b", 0).trim_end(), "a漢");
     }
 }

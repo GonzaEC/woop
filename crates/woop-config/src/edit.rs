@@ -80,28 +80,7 @@ pub fn apply(text: &str, change: &Change) -> Result<String, ConfigError> {
             };
             set(root, "keys", action.name(), item);
         }
-        Change::Agents(agents) => {
-            root.remove("agents");
-            match agents.as_deref() {
-                None => {}
-                Some([]) => {
-                    root.insert("agents", value(Array::new()));
-                }
-                Some(agents) => {
-                    let mut tables = ArrayOfTables::new();
-                    for agent in agents {
-                        let mut table = Table::new();
-                        table.insert("name", value(&agent.name));
-                        table.insert("program", value(&agent.program));
-                        if !agent.args.is_empty() {
-                            table.insert("args", value(array(&agent.args)));
-                        }
-                        tables.push(table);
-                    }
-                    root.insert("agents", Item::ArrayOfTables(tables));
-                }
-            }
-        }
+        Change::Agents(agents) => set_agents(root, agents.as_deref()),
     }
     let text = document.to_string();
     if text.len() as u64 > MAX_FILE_BYTES {
@@ -109,6 +88,72 @@ pub fn apply(text: &str, change: &Change) -> Result<String, ConfigError> {
     }
     crate::parse(&text)?;
     Ok(text)
+}
+
+/// Makes the `[[agents]]` tables those of `agents`: the ones already there
+/// stay as they were written, with their comments.
+fn set_agents(root: &mut Table, agents: Option<&[Agent]>) {
+    let mut tables = match root.remove("agents") {
+        Some(Item::ArrayOfTables(tables)) => tables,
+        _ => ArrayOfTables::new(),
+    };
+    let wanted = agents.unwrap_or_default();
+    // What comes before the first one, such as the file's own heading, is
+    // kept whoever is first afterwards.
+    let heading = |tables: &ArrayOfTables| {
+        let prefix = tables.get(0)?.decor().prefix()?;
+        Some(prefix.as_str()?.to_owned())
+    };
+    let before = heading(&tables);
+    let mut next = 0;
+    let mut kept = ArrayOfTables::new();
+    for (index, table) in tables.iter_mut().enumerate() {
+        if wanted.get(next).is_some_and(|agent| is_agent(table, agent)) {
+            next += 1;
+            let mut table = table.clone();
+            if index > 0 && kept.is_empty() {
+                let own = table.decor().prefix().and_then(|prefix| prefix.as_str());
+                let both = format!("{}{}", before.as_deref().unwrap_or(""), own.unwrap_or(""));
+                table.decor_mut().set_prefix(both);
+            }
+            kept.push(table);
+        }
+    }
+    for agent in &wanted[next..] {
+        let mut table = Table::new();
+        table.insert("name", value(&agent.name));
+        table.insert("program", value(&agent.program));
+        if !agent.args.is_empty() {
+            table.insert("args", value(array(&agent.args)));
+        }
+        if kept.is_empty()
+            && let Some(before) = before.as_deref().filter(|before| !before.trim().is_empty())
+        {
+            table.decor_mut().set_prefix(before);
+        }
+        kept.push(table);
+    }
+    match agents {
+        None => {}
+        Some([]) => {
+            root.insert("agents", value(Array::new()));
+        }
+        Some(_) => {
+            root.insert("agents", Item::ArrayOfTables(kept));
+        }
+    }
+}
+
+/// Whether `table` says the same as `agent`.
+fn is_agent(table: &Table, agent: &Agent) -> bool {
+    let text = |key: &str| table.get(key).and_then(Item::as_str);
+    let args = table.get("args").and_then(Item::as_array);
+    let args: Vec<&str> = args
+        .map(|args| args.iter().filter_map(toml_edit::Value::as_str).collect())
+        .unwrap_or_default();
+    text("name") == Some(&agent.name)
+        && text("program") == Some(&agent.program)
+        && args == agent.args
 }
 
 /// Sets `table.key`, or removes it, keeping the comments around it.
@@ -148,6 +193,9 @@ pub fn save(path: &Path, change: &Change) -> Result<(), ConfigError> {
         path: path.display().to_string(),
         message: error.to_string(),
     };
+    // Where the link is, too: whoever can change that directory chooses
+    // what it points at.
+    crate::check_private_dir(path)?;
     // A link is followed, so the file it points at is the one replaced.
     let target = match std::fs::canonicalize(path) {
         Ok(target) => target,
@@ -305,6 +353,33 @@ mod tests {
         assert_eq!(parse(&text).expect("valid"), Config::default());
         let none = apply("", &Change::Agents(Some(Vec::new()))).expect("valid");
         assert!(parse(&none).expect("valid").agents.is_empty());
+    }
+
+    #[test]
+    fn adding_and_removing_agents_keeps_the_comments() {
+        let text = "# my file\n\n[[agents]]\n# the first\nname = \"A\"\nprogram = \"a\"\n\n# about b\n[[agents]]\nname = \"B\" # second\nprogram = \"b\"\nargs = [\"-x\"]\n";
+        let mut agents = parse(text).expect("valid").agents;
+        agents.push(Agent {
+            name: "C".into(),
+            program: "c".into(),
+            args: Vec::new(),
+        });
+        let more = apply(text, &Change::Agents(Some(agents.clone()))).expect("valid");
+        assert!(more.starts_with(text.trim_end()), "{more}");
+        assert_eq!(parse(&more).expect("valid").agents, agents);
+        // Without the first, the file's heading and the rest stay.
+        let fewer = agents[1..].to_vec();
+        let text = apply(&more, &Change::Agents(Some(fewer.clone()))).expect("valid");
+        assert_eq!(parse(&text).expect("valid").agents, fewer);
+        for comment in ["# my file", "# about b", "# second"] {
+            assert!(text.contains(comment), "{text}");
+        }
+        assert!(!text.contains("# the first"));
+        // Two that are the same: one of them is removed.
+        let twice = vec![fewer[0].clone(), fewer[0].clone()];
+        let text = apply("", &Change::Agents(Some(twice.clone()))).expect("valid");
+        let text = apply(&text, &Change::Agents(Some(twice[1..].to_vec()))).expect("valid");
+        assert_eq!(parse(&text).expect("valid").agents.len(), 1);
     }
 
     #[test]
