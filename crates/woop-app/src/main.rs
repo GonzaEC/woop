@@ -1,6 +1,7 @@
 //! Woop application entry point: the window, its tabs and their panes
 //! (ADR 0019).
 
+mod activity;
 mod bindings;
 mod completion;
 mod editor;
@@ -89,6 +90,8 @@ pub enum Message {
     ToggleAgentMenu,
     /// Time passed while symbols wait to be shaped (ADR 0034).
     GlyphTick,
+    /// Time passed while an agent works: it may be waiting now (ADR 0033).
+    ActivityTick,
     /// A shell's history file was read (ADR 0023).
     ShellHistory(shell_integration::Shell, Arc<[String]>),
     /// The command specifications were read (ADR 0024), with the reasons
@@ -437,6 +440,12 @@ impl Woop {
             Message::NewAgent(_, index) => return self.new_agent(index),
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
             Message::GlyphTick => self.shape_more_glyphs(),
+            // Drawing the window again is all it takes.
+            Message::ActivityTick => {
+                for pane in self.panes.values_mut() {
+                    pane.tick_activity();
+                }
+            }
             Message::ShellHistory(shell, commands) => self.history.set_file(shell, commands),
             // An older read that finished late is dropped.
             Message::SpecsLoaded(load, _, _) if load != self.spec_loads => {}
@@ -591,6 +600,18 @@ impl Woop {
             .any(|id| self.panes.get(&id).is_some_and(Pane::glyphs_pending))
         {
             subscriptions.push(Subscription::run(glyph_ticker));
+        }
+        // Only while a card shown may change: nothing runs once all agents
+        // are quiet.
+        let now = std::time::Instant::now();
+        if self.sidebar_open
+            && self
+                .panes
+                .values()
+                .filter_map(Pane::activity)
+                .any(|activity| activity.changes(now))
+        {
+            subscriptions.push(Subscription::run(activity_ticker));
         }
         Subscription::batch(subscriptions)
     }
@@ -839,32 +860,47 @@ impl Woop {
     /// The sessions shown in the sidebar: each tab, named and described by
     /// its focused pane.
     fn sidebar_entries(&self) -> Vec<sidebar::Entry> {
+        let now = std::time::Instant::now();
         self.tabs
             .iter()
             .enumerate()
             .map(|(index, tab)| {
                 let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
-                let (name, agent) = match &tab.kind {
-                    SessionKind::Terminal => (
+                // Programs choose these texts (ADR 0034).
+                let font = self.metrics.font;
+                // The agent runs in the tab's first pane. Once it exits, what
+                // is left of the tab (a split) is a terminal.
+                let activity = self.panes.get(&tab.id).and_then(Pane::activity);
+                let (name, agent) = match (&tab.kind, activity) {
+                    (
+                        SessionKind::Agent {
+                            name,
+                            started,
+                            directory,
+                        },
+                        Some(activity),
+                    ) => (
+                        name.clone(),
+                        Some(sidebar::AgentCard {
+                            minutes: started.elapsed().as_secs() / 60,
+                            directory: directory
+                                .as_deref()
+                                .map(|directory| glyphs::drawable_name(directory, font)),
+                            state: activity.state(now),
+                            notice: activity
+                                .last_notice()
+                                .map(|notice| glyphs::drawable_text(notice, font)),
+                        }),
+                    ),
+                    _ => (
                         glyphs::drawable_name(
                             &sidebar::session_name(
                                 pane.and_then(Pane::directory_name),
                                 pane.and_then(Pane::title),
                             ),
-                            self.metrics.font,
+                            font,
                         ),
                         None,
-                    ),
-                    SessionKind::Agent {
-                        name,
-                        started,
-                        directory,
-                    } => (
-                        name.clone(),
-                        Some(sidebar::AgentCard {
-                            minutes: started.elapsed().as_secs() / 60,
-                            directory: directory.clone(),
-                        }),
                     ),
                 };
                 sidebar::Entry {
@@ -1111,18 +1147,17 @@ impl Woop {
             }
         };
         self.agent_error = None;
-        self.panes.insert(
+        let mut pane = Pane::new(
             id,
-            Pane::new(
-                id,
-                session,
-                size,
-                self.metrics,
-                Arc::clone(&self.bindings),
-                None,
-                Arc::clone(&self.specs),
-            ),
+            session,
+            size,
+            self.metrics,
+            Arc::clone(&self.bindings),
+            None,
+            Arc::clone(&self.specs),
         );
+        pane.follow_activity();
+        self.panes.insert(id, pane);
         let (grid, focus) = pane_grid::State::new(id);
         self.tabs.push(Tab {
             id,
@@ -1400,23 +1435,41 @@ fn config_listener() -> impl Stream<Item = Message> {
     })
 }
 
-/// Wakes the window while symbols wait to be shaped (ADR 0034). The thread
-/// ends once the subscription is dropped.
+/// How often the window looks again at agents that were working.
+const ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Wakes the window while symbols wait to be shaped (ADR 0034).
 fn glyph_ticker() -> impl Stream<Item = Message> {
-    iced::stream::channel(1, async |mut output| {
+    ticker("woop-glyphs", glyphs::INTERVAL, || Message::GlyphTick)
+}
+
+/// Wakes the window while an agent works, to notice when it goes quiet (ADR
+/// 0033).
+fn activity_ticker() -> impl Stream<Item = Message> {
+    ticker("woop-activity", ACTIVITY_INTERVAL, || Message::ActivityTick)
+}
+
+/// Sends `message` every `interval`, from a thread that ends once the
+/// subscription is dropped.
+fn ticker(
+    name: &'static str,
+    interval: std::time::Duration,
+    message: fn() -> Message,
+) -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async move |mut output| {
         let (sender, mut ticks) = mpsc::unbounded();
         let started = std::thread::Builder::new()
-            .name("woop-glyphs".to_owned())
+            .name(name.to_owned())
             .spawn(move || {
                 while sender.unbounded_send(()).is_ok() {
-                    std::thread::sleep(glyphs::INTERVAL);
+                    std::thread::sleep(interval);
                 }
             });
         if started.is_err() {
             return;
         }
         while ticks.next().await.is_some() {
-            if output.send(Message::GlyphTick).await.is_err() {
+            if output.send(message()).await.is_err() {
                 break;
             }
             // A slow frame must not leave ticks to catch up with.

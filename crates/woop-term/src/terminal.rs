@@ -449,6 +449,17 @@ impl Terminal {
         self.size
     }
 
+    /// The last desktop notice (OSC 9 or 777) the program printed since the
+    /// last call, without control characters and bounded like a title. Any
+    /// output can print one: it is text to show and must never cause an
+    /// action (ADR 0033).
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.marks
+            .take_notice()
+            .map(|notice| sanitize_title(&notice))
+            .filter(|notice| !notice.trim().is_empty())
+    }
+
     /// Returns and clears the events produced since the last call.
     pub fn take_events(&mut self) -> Vec<TerminalEvent> {
         self.events.try_iter().collect()

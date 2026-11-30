@@ -6,6 +6,7 @@ use iced::widget::{Space, button, column, container, row, text};
 use iced::{Background, Border, Element, Length, Padding};
 
 use crate::Message;
+use crate::activity::State;
 use crate::theme::{self, Palette};
 use crate::view::Metrics;
 
@@ -56,6 +57,11 @@ pub struct AgentCard {
     pub minutes: u64,
     /// The directory it started in.
     pub directory: Option<String>,
+    /// Whether it works or waits for the user.
+    pub state: State,
+    /// The last notice it sent, if the user has not typed since. Cleaned,
+    /// but written by the program.
+    pub notice: Option<String>,
 }
 
 impl AgentCard {
@@ -105,6 +111,7 @@ pub fn view<'a>(
     let surface = theme::raised(background, foreground);
     let hover = theme::raised(surface, foreground);
     let muted = theme::dim(foreground, background);
+    let (success, warning) = (palette.success, palette.warning);
     let (accent, selection, failure, border) = (
         palette.cursor,
         palette.selection,
@@ -132,16 +139,27 @@ pub fn view<'a>(
         let card = entry.agent.as_ref()?;
         let active = entry.active;
         let wash = theme::tint(accent, surface);
-        let badge = container(small("running".to_owned(), accent))
+        let (label, color) = match card.state {
+            State::Working => ("working", success),
+            State::Waiting => ("waiting", warning),
+        };
+        let badge_wash = theme::tint(color, surface);
+        let badge = container(small(label.to_owned(), color))
             .padding([0.0, 6.0])
             .style(move |_theme| container::Style {
-                background: Some(Background::Color(wash)),
+                background: Some(Background::Color(badge_wash)),
                 border: Border {
                     radius: 4.0.into(),
                     ..Border::default()
                 },
                 ..container::Style::default()
             });
+        // Quoted: they are the program's words, not Woop's.
+        let notice = card
+            .notice
+            .as_ref()
+            .map(|notice| format!("“{notice}”"))
+            .map(|notice| container(small(notice, warning)).clip(true));
         let content = column![
             row![
                 container(small(entry.name.clone(), foreground))
@@ -152,6 +170,7 @@ pub fn view<'a>(
             .spacing(8),
             container(small(card.detail(), muted)).clip(true),
         ]
+        .push(notice)
         .spacing(2);
         let item = button(content)
             .on_press(Message::SelectTab(entry.index))
@@ -361,6 +380,8 @@ mod tests {
         let card = |minutes, directory: Option<&str>| AgentCard {
             minutes,
             directory: directory.map(str::to_owned),
+            state: State::Working,
+            notice: None,
         };
         assert_eq!(card(0, Some("woop")).detail(), "woop · just started");
         assert_eq!(card(18, Some("woop")).detail(), "woop · 18 min");
