@@ -52,6 +52,7 @@ const INITIAL_SIZE: TerminalSize = TerminalSize {
 const APP_NAME: &str = "Woop";
 
 fn main() -> iced::Result {
+    ui::load_fonts();
     iced::application(Woop::new, Woop::update, Woop::view)
         .title(Woop::title)
         .subscription(Woop::subscription)
@@ -65,7 +66,6 @@ fn main() -> iced::Result {
             exit_on_close_request: false,
             ..iced::window::Settings::default()
         })
-        .font(ui::INTER)
         .default_font(ui::font())
         .run()
 }

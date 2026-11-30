@@ -26,6 +26,6 @@ We will follow the "studio" design, chosen by the user among three drawn directi
 ## Consequences
 
 - Moving, resizing and maximizing the window are now Woop's to get right on Windows and Linux. System gestures tied to the native title bar, such as the layouts shown over the maximize button, are lost.
-- Inter is bundled (`crates/woop-app/fonts`), which adds about 860 KB to the program.
+- Inter is bundled (`crates/woop-app/fonts`), which adds about 860 KB to the program. Its variable file is listed twice, as regular and as semibold, since the text engine finds only one weight in it.
 - Themes keep their settings; colours set by the user still apply.
 - Choosing a folder uses `rfd` (MIT, maintained, widely used, no network access). Its Linux part can run a program found by its name in `PATH`, so it is used on Windows and macOS only; elsewhere the click writes `cd` in the editor. It raises the minimum Rust version to 1.92.

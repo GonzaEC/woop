@@ -29,11 +29,33 @@ pub const fn font() -> Font {
     Font::with_name("Inter Variable")
 }
 
-/// The interface's typeface, for what stands out. The bundled file offers
-/// the text engine its regular weight only, and any other would be drawn
-/// with another typeface: size and colour do it instead.
+/// The interface's typeface, for what stands out.
 pub const fn strong() -> Font {
-    font()
+    Font {
+        weight: iced::font::Weight::Semibold,
+        ..font()
+    }
+}
+
+/// Offers the bundled typeface to the text engine, before the window opens.
+/// The file holds every weight, but is listed with its regular one only, and
+/// any other would be drawn with another typeface: it is listed once more
+/// with the weight of what stands out, which the engine then draws from the
+/// same file.
+pub fn load_fonts() {
+    use iced::advanced::graphics::text::{cosmic_text::fontdb, font_system};
+    let Ok(mut fonts) = font_system().write() else {
+        return;
+    };
+    let database = fonts.raw().db_mut();
+    let faces = database.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(INTER)));
+    for id in faces {
+        let Some(mut face) = database.face(id).cloned() else {
+            continue;
+        };
+        face.weight = fontdb::Weight::SEMIBOLD;
+        database.push_face_info(face);
+    }
 }
 
 /// The colours of the interface, derived from the theme's.
@@ -541,5 +563,54 @@ mod tests {
             "{cut}"
         );
         assert_eq!(super::cut("ññññ", 0.0), "\u{2026}");
+    }
+
+    /// How much ink "Hamburg" takes in `font`, and whether every glyph is of
+    /// the bundled typeface.
+    fn ink(font: Font) -> (u64, bool) {
+        use iced::advanced::graphics::text::{cosmic_text, font_system, to_attributes};
+        let mut fonts = font_system().write().expect("fonts");
+        let fonts = fonts.raw();
+        let mut swash = cosmic_text::SwashCache::new();
+        let mut buffer = cosmic_text::Buffer::new(fonts, cosmic_text::Metrics::new(40.0, 48.0));
+        buffer.set_text(
+            fonts,
+            "Hamburg",
+            &to_attributes(font),
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(fonts, false);
+        let glyphs: Vec<_> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.to_vec())
+            .collect();
+        let mut total = 0;
+        let mut inter = true;
+        for glyph in glyphs {
+            let face = fonts.db().face(glyph.font_id).expect("a face");
+            inter &= face
+                .families
+                .iter()
+                .any(|(name, _)| name == "Inter Variable");
+            let key = glyph.physical((0.0, 0.0), 1.0).cache_key;
+            let image = swash.get_image_uncached(fonts, key).expect("an image");
+            total += image
+                .data
+                .iter()
+                .map(|&value| u64::from(value))
+                .sum::<u64>();
+        }
+        (total, inter)
+    }
+
+    #[test]
+    fn what_stands_out_is_drawn_bolder_with_the_same_typeface() {
+        load_fonts();
+        let (regular, inter) = ink(font());
+        assert!(inter, "the regular weight is another typeface");
+        let (strong, inter) = ink(strong());
+        assert!(inter, "the strong weight is another typeface");
+        assert!(strong * 10 > regular * 11, "{strong} against {regular}");
     }
 }
