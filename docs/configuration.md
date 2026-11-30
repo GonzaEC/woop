@@ -80,6 +80,8 @@ args = ["--model", "opus"]
 
 `program` is looked up like the shell's: an absolute path, or a name found in the absolute directories of `PATH` (on Windows with an extension from `PATHEXT`). An agent that cannot start is reported, and no shell is opened in its place. See [ADR 0031](adr/0031-agent-sessions.md).
 
+Each card says whether its agent is working or waiting for you, worked out from when it prints ([ADR 0033](adr/0033-agent-state-from-output.md)). Agents that ring the bell or send desktop notices (OSC 9 or 777) are noticed sooner, and their last notice is shown on the card; many have a setting for it.
+
 ## Completion specifications
 
 Tab in the command editor completes the subcommands, options and arguments of commands that have a specification. Woop includes specifications for `git`, `cargo`, `rustup`, `npm`, `docker`, `kubectl`, `ssh`, `scp`, `gh` and `pip`. You can add your own, or replace an included one, with TOML files in the `completions` directory next to `config.toml`. A file whose `name` matches an included specification replaces it. Woop reads them when it starts and when you reload the configuration.

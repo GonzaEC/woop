@@ -2,6 +2,7 @@
 //! editor (ADR 0019).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use iced::widget::text_editor::{self, Content};
 use iced::widget::{canvas, column, container, stack};
@@ -12,6 +13,7 @@ use woop_term::{
 
 use woop_term::shell_integration::Shell;
 
+use crate::activity::Activity;
 use crate::bindings::Bindings;
 use woop_config::spec::Arg;
 
@@ -159,6 +161,8 @@ pub struct Pane {
     drawn: std::cell::Cell<Option<(usize, bool)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
     glyphs: Glyphs,
+    /// What the program is doing, for agent sessions only (ADR 0033).
+    activity: Option<Activity>,
 }
 
 /// A completion waiting for its directory listing.
@@ -232,6 +236,7 @@ impl Pane {
             used_rows: 0,
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
+            activity: None,
             specs,
         }
     }
@@ -324,6 +329,23 @@ impl Pane {
         }
     }
 
+    /// Follows what the program is doing, for a session that runs an agent.
+    pub fn follow_activity(&mut self) {
+        self.activity = Some(Activity::started(Instant::now()));
+    }
+
+    /// What the program is doing, if it is followed.
+    pub fn activity(&self) -> Option<&Activity> {
+        self.activity.as_ref()
+    }
+
+    /// Time passed while its card may change.
+    pub fn tick_activity(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.tick(Instant::now());
+        }
+    }
+
     /// The last part of the directory the shell reported (ADR 0022), as
     /// written, for naming the session; the file system is not checked.
     pub fn directory_name(&self) -> Option<&str> {
@@ -367,11 +389,25 @@ impl Pane {
                 Vec::new()
             }
         };
+        let now = Instant::now();
+        // Taken also when nobody follows them, so an old one never shows up.
+        let notice = self.session.terminal_mut().take_notice();
+        if let Some(activity) = &mut self.activity {
+            activity.output(now);
+            if let Some(notice) = notice {
+                activity.notice(&notice, now);
+            }
+        }
         for event in events {
             match event {
                 TerminalEvent::Title(title) => self.title = Some(title),
                 TerminalEvent::ResetTitle => self.title = None,
-                TerminalEvent::Bell | TerminalEvent::Reply(_) => {}
+                TerminalEvent::Bell => {
+                    if let Some(activity) = &mut self.activity {
+                        activity.bell(now);
+                    }
+                }
+                TerminalEvent::Reply(_) => {}
             }
         }
         if shown {
@@ -459,6 +495,9 @@ impl Pane {
             Message::Scroll(lines) => self.scroll(lines),
             Message::Resized(size) => {
                 self.size = size;
+                if let Some(activity) = &mut self.activity {
+                    activity.resized(Instant::now());
+                }
                 if let Err(error) = self.session.resize(size) {
                     eprintln!("woop: failed to resize: {error}");
                 }
@@ -1178,6 +1217,9 @@ impl Pane {
 
     /// Queues input for the shell. Returns whether it was accepted.
     fn write(&mut self, bytes: &[u8]) -> bool {
+        if let Some(activity) = &mut self.activity {
+            activity.input(Instant::now());
+        }
         match self.session.write(bytes) {
             Ok(()) => true,
             Err(error) => {

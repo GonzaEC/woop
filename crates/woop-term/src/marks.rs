@@ -80,6 +80,9 @@ pub(crate) struct MarkScanner {
     /// until taken (ADR 0022): `Some(None)` when that mark had no usable
     /// one.
     directory: Option<Option<String>>,
+    /// The last desktop notice, until taken: only the last one is kept, so
+    /// a flood of them costs no memory (ADR 0033).
+    notice: Option<String>,
 }
 
 /// Shows only the scanner's state: the token, and the payload of a mark
@@ -104,6 +107,7 @@ impl Default for MarkScanner {
             csi_other: false,
             token: None,
             directory: None,
+            notice: None,
         }
     }
 }
@@ -128,9 +132,23 @@ impl MarkScanner {
         self.directory.take()
     }
 
-    /// Parses a complete OSC payload into a mark, checking the token.
-    fn mark(&self, payload: &[u8]) -> Option<Mark> {
-        parse(payload, self.token.as_deref())
+    /// The last desktop notice printed since the last call, if any (ADR
+    /// 0033). Its text is untrusted and not yet cleaned for display.
+    pub(crate) fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
+    /// Reads the OSC that just ended: the mark it is, if its token is right,
+    /// noting the directory of a prompt and the text of a notice.
+    fn end_osc(&mut self) -> Option<Mark> {
+        let mark = parse(&self.payload, self.token.as_deref());
+        if mark == Some(Mark::PromptStart) {
+            self.directory = Some(directory(&self.payload));
+        }
+        if let Some(notice) = notice(&self.payload) {
+            self.notice = Some(notice);
+        }
+        mark
     }
 
     /// Scans `bytes` and returns each mark found, with the index just after
@@ -199,10 +217,7 @@ impl MarkScanner {
                 // sequence.
                 (State::Csi, _) => State::Csi,
                 (State::Osc, BEL) => {
-                    if let Some(mark) = self.mark(&self.payload) {
-                        if mark == Mark::PromptStart {
-                            self.directory = Some(directory(&self.payload));
-                        }
+                    if let Some(mark) = self.end_osc() {
                         marks.push((index + 1, mark));
                     }
                     State::Ground
@@ -218,10 +233,7 @@ impl MarkScanner {
                     State::Osc
                 }
                 (State::OscEscape, b'\\') => {
-                    if let Some(mark) = self.mark(&self.payload) {
-                        if mark == Mark::PromptStart {
-                            self.directory = Some(directory(&self.payload));
-                        }
+                    if let Some(mark) = self.end_osc() {
                         marks.push((index + 1, mark));
                     }
                     State::Ground
@@ -243,6 +255,59 @@ impl MarkScanner {
         }
         marks
     }
+}
+
+/// Longest notice kept, in bytes of its sequence; longer ones are cut.
+const MAX_NOTICE_BYTES: usize = 512;
+
+/// The text of a desktop notice: `OSC 9 ; <text>`, or `OSC 777 ; notify ;
+/// <title> ; <body>` (ADR 0033). `OSC 9` followed by a number is something
+/// else (progress, the working directory) and is not a notice. Anyone can
+/// print one, so its text is only ever shown.
+fn notice(payload: &[u8]) -> Option<String> {
+    // The emulator's parser drops these bytes inside a sequence, so the
+    // notice it would read is the one without them.
+    let cleaned: Vec<u8>;
+    let payload = if payload.iter().any(|byte| *byte < 0x20) {
+        cleaned = payload
+            .iter()
+            .copied()
+            .filter(|byte| *byte >= 0x20)
+            .collect();
+        &cleaned[..]
+    } else {
+        payload
+    };
+    let text = if let Some(rest) = payload.strip_prefix(b"9;") {
+        let first = rest.split(|&byte| byte == b';').next().unwrap_or(rest);
+        if !first.is_empty() && first.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        cut(rest)
+    } else {
+        let rest = payload.strip_prefix(b"777;notify;")?;
+        let mut fields = rest.splitn(2, |&byte| byte == b';');
+        let title = cut(fields.next()?);
+        match fields.next().map(cut) {
+            Some(body) if !body.is_empty() && !title.is_empty() => format!("{title}: {body}"),
+            Some(body) if !body.is_empty() => body,
+            _ => title,
+        }
+    };
+    // A title and a body, or replaced bytes, may have made it longer.
+    let mut end = text.len().min(MAX_NOTICE_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = text[..end].to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The start of `bytes` as text, at most [`MAX_NOTICE_BYTES`] of them.
+fn cut(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_NOTICE_BYTES)])
+        .trim_end_matches('\u{fffd}')
+        .to_owned()
 }
 
 /// Parses an OSC payload such as `133;D;0;woop=<token>`. With a `token`,
@@ -426,6 +491,66 @@ mod tests {
         assert_eq!(scanner.take_directory(), Some(None));
         scanner.scan(b"\x1b]133;A;woop=t0k;cwd=%FF\x1b\\");
         assert_eq!(scanner.take_directory(), Some(None));
+    }
+
+    #[test]
+    fn desktop_notices_are_read_and_only_the_last_is_kept() {
+        let read = |output: &[u8]| {
+            let mut scanner = MarkScanner::default();
+            assert!(scanner.scan(output).is_empty(), "never a mark");
+            scanner.take_notice()
+        };
+        let text = |text: &str| Some(text.to_owned());
+        assert_eq!(read(b"\x1b]9;needs you\x07"), text("needs you"));
+        assert_eq!(read(b"\x1b]9;needs you\x1b\\"), text("needs you"));
+        assert_eq!(read(b"\x1b]9;a; b\x07"), text("a; b"));
+        assert_eq!(
+            read(b"\x1b]777;notify;Agent;done; ok\x07"),
+            text("Agent: done; ok")
+        );
+        assert_eq!(read(b"\x1b]777;notify;Agent\x07"), text("Agent"));
+        assert_eq!(read(b"\x1b]777;notify;;done\x07"), text("done"));
+        // Control bytes the emulator drops do not change what it is.
+        assert_eq!(read(b"\x1b]\x019;x\x07"), text("x"));
+        assert_eq!(read(b"\x1b]9;4\x01;3\x07"), None);
+        assert_eq!(read(b"\x1b]9;one\x07\x1b]9;two\x07"), text("two"));
+        // Progress and other numbered commands, other sequences, unfinished
+        // and cancelled ones.
+        for other in [
+            &b"\x1b]9;4;3;0\x07"[..],
+            b"\x1b]9;9;C:/x\x07",
+            b"\x1b]9;\x07",
+            b"\x1b]777;notify;\x07",
+            b"\x1b]777;other;x\x07",
+            b"\x1b]99;;x\x07",
+            b"\x1b]9;cut",
+            b"\x1b]9;cancelled\x18\x07",
+        ] {
+            assert_eq!(read(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_and_a_body_together_are_bounded() {
+        let mut scanner = MarkScanner::default();
+        let long = "é".repeat(400);
+        scanner.scan(format!("\x1b]777;notify;{long};{long}\x07").as_bytes());
+        let notice = scanner.take_notice().expect("a notice");
+        assert!(notice.len() <= MAX_NOTICE_BYTES, "{}", notice.len());
+    }
+
+    #[test]
+    fn notices_are_bounded_taken_once_and_survive_split_reads() {
+        let mut scanner = MarkScanner::default();
+        let long = "é".repeat(1_000);
+        scanner.scan(format!("\x1b]9;x{long}\x07").as_bytes());
+        let notice = scanner.take_notice().expect("a notice");
+        assert!(notice.len() <= MAX_NOTICE_BYTES && notice.ends_with('é'));
+        assert_eq!(scanner.take_notice(), None);
+        for byte in b"\x1b]9;split\x1b\\" {
+            scanner.scan(&[*byte]);
+        }
+        assert_eq!(scanner.take_notice().as_deref(), Some("split"));
     }
 
     #[test]

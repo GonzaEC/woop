@@ -23,6 +23,11 @@ fn token() -> impl Strategy<Value = Vec<u8>> {
         b"\x1b]133;D;0\x07",
         b"\x1b]133;D;1\x1b\\",
         b"\x1b]0;title\x07",
+        b"\x1b]9;notice\x07",
+        b"\x1b]9;a\x01\x7fb\x07",
+        b"\x1b]777;notify;title;body\x1b\\",
+        b"\x1b]9;4;3;0\x07",
+        b"\x1b]9;",
         b"\x1b]",
         b"\x1b[",
         b"\x1b",
@@ -277,6 +282,29 @@ proptest! {
         term.advance(b"recovered");
 
         prop_assert!(term.screen_text().contains("recovered"), "{:?}", term.screen_text());
+    }
+
+    /// Anyone can print a notice: whatever the output, its text has no
+    /// control characters, is bounded, is taken once, and does not depend
+    /// on how the output was split into reads.
+    #[test]
+    fn notices_are_clean_bounded_and_independent_of_reads(
+        bytes in output(120),
+        cut in any::<prop::sample::Index>(),
+    ) {
+        let mut whole = Terminal::new(TerminalSize::new(10, 40));
+        whole.advance(&bytes);
+        let notice = whole.take_notice();
+        prop_assert_eq!(whole.take_notice(), None);
+        if let Some(notice) = &notice {
+            prop_assert!(!notice.chars().any(char::is_control));
+            prop_assert!(notice.chars().count() <= 256);
+        }
+        let (first, second) = bytes.split_at(cut.index(bytes.len() + 1));
+        let mut split = Terminal::new(TerminalSize::new(10, 40));
+        split.advance(first);
+        split.advance(second);
+        prop_assert_eq!(split.take_notice(), notice);
     }
 
     /// With a session token required, output that does not know it can

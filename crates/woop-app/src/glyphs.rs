@@ -43,6 +43,9 @@ const MAX_KNOWN: usize = 65_536;
 /// Longest session name, in characters.
 const MAX_NAME: usize = 32;
 
+/// Longest text of a card, in characters.
+const MAX_TEXT: usize = 64;
+
 /// Most milliseconds a character of a name, and a whole name, may take.
 const NAME_CHARACTER: f64 = 0.5;
 const NAME: f64 = 1.0;
@@ -286,13 +289,25 @@ pub fn forget() {
 /// and the characters no font has, or that take long, are replaced: all of
 /// them if it takes long as a whole, as marks no font has with their base.
 pub fn drawable_name(name: &str, font: Font) -> String {
+    drawable(name, MAX_NAME, font)
+}
+
+/// The text of a notice, as [`drawable_name`] does with names.
+pub fn drawable_text(text: &str, font: Font) -> String {
+    drawable(text, MAX_TEXT, font)
+}
+
+fn drawable(text: &str, max: usize, font: Font) -> String {
     BUDGET.with_borrow_mut(|budget| {
-        drawable_name_with(name, budget, Instant::now(), |text| try_symbol(text, font))
+        drawable_with(text, max, budget, Instant::now(), |text| {
+            try_symbol(text, font)
+        })
     })
 }
 
-fn drawable_name_with(
+fn drawable_with(
     name: &str,
+    max: usize,
     budget: &mut Budget,
     now: Instant,
     mut try_it: impl FnMut(&str) -> (Cost, f64),
@@ -300,7 +315,7 @@ fn drawable_name_with(
     budget.refill(now);
     let name: String = name
         .chars()
-        .take(MAX_NAME)
+        .take(max)
         .map(|ch| {
             if ch.is_ascii() {
                 return ch;
@@ -483,12 +498,12 @@ mod tests {
             "ꯀ" => (Some(0.6), 0.6),
             _ => (None, 0.35),
         };
-        let name = drawable_name_with("añ漢ꯀ\u{f0000}", &mut budget, start, costs);
+        let name = drawable_with("añ漢ꯀ\u{f0000}", MAX_NAME, &mut budget, start, costs);
         assert_eq!(name, "añ漢??");
         // A hostile title costs a bounded time, however long.
         let title: String = ('\u{30000}'..'\u{30100}').collect();
         let mut spent = 0.0;
-        let name = drawable_name_with(&title, &mut budget, start, |_| {
+        let name = drawable_with(&title, MAX_NAME, &mut budget, start, |_| {
             spent += 2.0;
             (None, 2.0)
         });
@@ -537,10 +552,12 @@ mod tests {
             _ => (Some(5.8), 11.6),
         };
         let name = "漢\u{941}".repeat(16);
-        let drawn = drawable_name_with(&name, &mut budget, start, costs);
+        let drawn = drawable_with(&name, MAX_NAME, &mut budget, start, costs);
         assert_eq!(drawn, "?".repeat(32));
         // And never tried again.
-        let again = drawable_name_with(&name, &mut budget, start, |_| panic!("tried again"));
+        let again = drawable_with(&name, MAX_NAME, &mut budget, start, |_| {
+            panic!("tried again")
+        });
         assert_eq!(again, drawn);
     }
 

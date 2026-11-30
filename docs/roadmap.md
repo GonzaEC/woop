@@ -75,9 +75,11 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Directory names from signed marks may hold bidirectional characters that reorder the sidebar's text; filter them when the mark is read.
 - [ ] **Hardening from the symbol shaping review** (low findings):
   - The emulator stores every combining mark of a cell, with no limit, in the screen and the scrollback; only the snapshot is bounded. Bounding the storage needs a change in the emulation library, or a filter before it that reads output exactly as its parser does.
-  - File names in the completion list, agent directories on cards and window text other than the grid and session names are shaped with fallback fonts without a budget.
+  - File names in the completion list and window text other than the grid and the sidebar are shaped with fallback fonts without a budget.
   - If the timer that lets symbols take their turn cannot start, they wait for the next output.
   - A symbol whose trial the system interrupted is remembered as slow until the font changes; a pane that always prints unknown symbols can delay the first trials of others.
+- [ ] **Hardening from the agent state review** (low findings):
+  - If the timer's thread cannot start, an agent's badge stays at "working" until something else redraws the window.
 
 ## Milestones
 
