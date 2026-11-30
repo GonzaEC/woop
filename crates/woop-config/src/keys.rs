@@ -54,11 +54,13 @@ pub enum Action {
     NextAttention,
     /// Give the shown session a name.
     RenameSession,
+    /// Open the settings.
+    Settings,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -83,6 +85,7 @@ impl Action {
         Self::ToggleSidebar,
         Self::NextAttention,
         Self::RenameSession,
+        Self::Settings,
     ];
 
     /// The name used in the configuration file.
@@ -112,6 +115,7 @@ impl Action {
             Self::ToggleSidebar => "toggle-sidebar",
             Self::NextAttention => "next-attention",
             Self::RenameSession => "rename-session",
+            Self::Settings => "settings",
         }
     }
 

@@ -52,6 +52,7 @@ pub fn label(command: Command) -> &'static str {
         Command::ToggleSidebar => "Show or hide the sidebar",
         Command::NextAttention => "Go to the next session that needs you",
         Command::RenameSession => "Rename session",
+        Command::Settings => "Open settings",
     }
 }
 

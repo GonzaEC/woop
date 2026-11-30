@@ -5,7 +5,7 @@
 
 ## Context
 
-The interface was drawn with the terminal's font at one size, without icons, in the system's frame. Nothing stood out from anything else, and each part had its own spacing. [ADR 0027](0027-one-visual-language.md) and [ADR 0030](0030-sessions-sidebar.md) set colours and structure, but not a typographic scale or a set of components.
+The interface was drawn with the terminal's font at one size, without icons, in the system's frame. Nothing stood out from anything else, and each part had its own spacing. [ADR 0027](0027-one-visual-language-for-the-window.md) and [ADR 0030](0030-sessions-sidebar.md) set colours and structure, but not a typographic scale or a set of components.
 
 ## Decision
 

@@ -46,7 +46,7 @@ pub struct Colors {
 }
 
 /// Names of the built-in themes, the first being the default.
-pub const THEMES: [&str; 2] = ["dark", "light"];
+pub const THEMES: [&str; 5] = ["dark", "ink", "dusk", "light", "paper"];
 
 impl Colors {
     /// The default dark theme: a neutral graphite (ADR 0035).
@@ -111,10 +111,113 @@ impl Colors {
         }
     }
 
+    /// Every built-in theme, with its name.
+    pub fn all() -> impl Iterator<Item = (&'static str, Self)> {
+        THEMES
+            .into_iter()
+            .filter_map(|name| Self::named(name).map(|colors| (name, colors)))
+    }
+
+    /// A deep blue-black theme with a teal accent (ADR 0028).
+    const fn ink() -> Self {
+        Self {
+            foreground: Rgb::hex(0xd8dee9),
+            background: Rgb::hex(0x0e1116),
+            cursor: Rgb::hex(0x3ddbd9),
+            selection: Rgb::hex(0x1d3b4a),
+            separator: Rgb::hex(0x232a33),
+            success: Rgb::hex(0x57d38c),
+            failure: Rgb::hex(0xff6b7a),
+            ansi: [
+                Rgb::hex(0x161b22),
+                Rgb::hex(0xff6b7a),
+                Rgb::hex(0x57d38c),
+                Rgb::hex(0xf2cc60),
+                Rgb::hex(0x58a6ff),
+                Rgb::hex(0xd2a8ff),
+                Rgb::hex(0x3ddbd9),
+                Rgb::hex(0xc9d1d9),
+                Rgb::hex(0x6e7681),
+                Rgb::hex(0xff8f9b),
+                Rgb::hex(0x7ee2a8),
+                Rgb::hex(0xf7da84),
+                Rgb::hex(0x82bcff),
+                Rgb::hex(0xe2c5ff),
+                Rgb::hex(0x74e8e6),
+                Rgb::hex(0xf0f3f6),
+            ],
+        }
+    }
+
+    /// A warm dark theme, plum and copper.
+    const fn dusk() -> Self {
+        Self {
+            foreground: Rgb::hex(0xe6dcd8),
+            background: Rgb::hex(0x231c22),
+            cursor: Rgb::hex(0xe39a72),
+            selection: Rgb::hex(0x4a3540),
+            separator: Rgb::hex(0x382d35),
+            success: Rgb::hex(0x9dbf7a),
+            failure: Rgb::hex(0xe8786f),
+            ansi: [
+                Rgb::hex(0x382d35),
+                Rgb::hex(0xe8786f),
+                Rgb::hex(0x9dbf7a),
+                Rgb::hex(0xe6b566),
+                Rgb::hex(0x8fa8d8),
+                Rgb::hex(0xc993c0),
+                Rgb::hex(0x7fbcb0),
+                Rgb::hex(0xd6cac6),
+                Rgb::hex(0x93838b),
+                Rgb::hex(0xf09a92),
+                Rgb::hex(0xb7d398),
+                Rgb::hex(0xf0c98a),
+                Rgb::hex(0xaec1e6),
+                Rgb::hex(0xdbb1d4),
+                Rgb::hex(0xa2d2c8),
+                Rgb::hex(0xf7efec),
+            ],
+        }
+    }
+
+    /// A light theme on warm paper.
+    const fn paper() -> Self {
+        Self {
+            foreground: Rgb::hex(0x33302a),
+            background: Rgb::hex(0xfbf8f1),
+            cursor: Rgb::hex(0x9a5a12),
+            selection: Rgb::hex(0xeadfc6),
+            separator: Rgb::hex(0xe3dccb),
+            success: Rgb::hex(0x47702a),
+            failure: Rgb::hex(0xad3426),
+            ansi: [
+                Rgb::hex(0x33302a),
+                Rgb::hex(0xad3426),
+                Rgb::hex(0x47702a),
+                Rgb::hex(0x8a5a00),
+                Rgb::hex(0x2c5d94),
+                Rgb::hex(0x84477f),
+                Rgb::hex(0x1f6f6c),
+                Rgb::hex(0x7a7466),
+                Rgb::hex(0x645e52),
+                Rgb::hex(0x8c2418),
+                Rgb::hex(0x35581d),
+                Rgb::hex(0x6d4600),
+                Rgb::hex(0x1e4a7a),
+                Rgb::hex(0x6b3567),
+                Rgb::hex(0x125654),
+                Rgb::hex(0x948d7d),
+            ],
+        }
+    }
+
     fn named(name: &str) -> Option<Self> {
         match name {
             "dark" => Some(Self::dark()),
             "light" => Some(Self::light()),
+            "ink" => Some(Self::ink()),
+            "dusk" => Some(Self::dusk()),
+            "paper" => Some(Self::paper()),
             _ => None,
         }
     }
@@ -133,6 +236,11 @@ pub(crate) struct RawColors {
 }
 
 impl RawColors {
+    /// The name of the theme, if given.
+    pub(crate) fn theme(&self) -> Option<&str> {
+        self.theme.as_deref()
+    }
+
     /// The named theme (the default one if none), with the overrides.
     pub(crate) fn resolve(self) -> Result<Colors, ConfigError> {
         let mut colors = match self.theme.as_deref() {

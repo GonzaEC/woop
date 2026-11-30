@@ -12,6 +12,7 @@ mod keys;
 mod lookup;
 mod palette;
 mod pane;
+mod settings;
 mod shell_history;
 mod sidebar;
 mod specs;
@@ -113,6 +114,12 @@ pub enum Message {
     WindowMaximize,
     /// The window's close button was clicked.
     WindowClose,
+    /// The title bar's settings button was clicked.
+    SettingsClicked,
+    /// Something happened in the settings.
+    Settings(settings::Event),
+    /// Time to draw the next step of a movement.
+    Frame,
     /// The window got or lost the focus.
     WindowFocused(bool),
     /// The dots of a tab's session, at this place, were clicked.
@@ -237,6 +244,10 @@ struct Woop {
     /// then takes every key.
     renaming: Option<(u64, String)>,
     window_focused: bool,
+    /// The settings, while they are open in place of the panes.
+    settings: Option<settings::Settings>,
+    /// When the palette or menu that is open was opened.
+    opened: Option<std::time::Instant>,
     window_size: iced::Size,
     /// How far the list of sessions is scrolled.
     sidebar_scrolled: f32,
@@ -286,6 +297,8 @@ impl Woop {
             sidebar_grabbed: false,
             renaming: None,
             window_focused: true,
+            settings: None,
+            opened: None,
             window_size: iced::Size::new(1100.0, 700.0),
             sidebar_scrolled: 0.0,
             session_menu: None,
@@ -379,7 +392,7 @@ impl Woop {
 
     /// Whether something takes every key, so none may reach a pane.
     fn takes_keys(&self) -> bool {
-        self.command_palette.is_some() || self.renaming.is_some() || self.session_menu.is_some()
+        self.overlay_open() || self.renaming.is_some() || self.settings.is_some()
     }
 
     /// Whether the agent of tab `tab` waits for the user, who has not seen
@@ -439,6 +452,66 @@ impl Woop {
             Some(index) => self.handle(Message::SelectTab(index)),
             None => Task::none(),
         }
+    }
+
+    /// Opens the settings, or closes them.
+    fn toggle_settings(&mut self) -> Task<Message> {
+        self.command_palette = None;
+        self.session_menu = None;
+        self.renaming = None;
+        self.settings = match self.settings {
+            Some(_) => None,
+            None => Some(settings::Settings::new(&self.config)),
+        };
+        self.focus_current()
+    }
+
+    /// Something happened in the settings.
+    fn settings_event(&mut self, event: settings::Event) -> Task<Message> {
+        // Its own shortcut closes them, unless one is being recorded.
+        if let settings::Event::Key(key, modifiers) = &event
+            && keys::key_press(key, *modifiers, None, &self.idle_key_context())
+                == Some(KeyAction::Command(Command::Settings))
+        {
+            return self.toggle_settings();
+        }
+        let Some(settings) = &mut self.settings else {
+            return Task::none();
+        };
+        match settings.update(event, &self.config) {
+            settings::Outcome::Stay => Task::none(),
+            settings::Outcome::Close => self.toggle_settings(),
+            settings::Outcome::Save(change) => {
+                let result = match woop_config::path() {
+                    Some(path) => woop_config::edit::save(&path, &change),
+                    None => return Task::none(),
+                };
+                let saved = result.is_ok();
+                if let Some(settings) = &mut self.settings {
+                    settings.saved(result.map_err(|error| error.to_string()));
+                }
+                if !saved {
+                    return Task::none();
+                }
+                self.reload_config();
+                self.find_agents()
+            }
+        }
+    }
+
+    /// How far what opened last has come in, from 0 to 1.
+    fn entrance(&self) -> f32 {
+        match self.opened {
+            Some(opened) if self.config.animations => {
+                ui::entrance(std::time::Instant::now().saturating_duration_since(opened))
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// Whether the palette or a menu is open over the window.
+    fn overlay_open(&self) -> bool {
+        self.command_palette.is_some() || self.session_menu.is_some()
     }
 
     /// What was chosen in a session's menu.
@@ -628,6 +701,7 @@ impl Woop {
                 }
             }
             Message::SelectTab(index) => {
+                self.settings = None;
                 if index < self.tabs.len() {
                     // The close request was for a pane no longer shown.
                     self.pending_close = None;
@@ -663,16 +737,23 @@ impl Woop {
                 }
             }
             Message::PaletteClose => return self.close_palette(),
-            Message::NewTabClicked => return self.new_tab(),
+            Message::NewTabClicked => {
+                self.settings = None;
+                return self.new_tab();
+            }
             // An older search that finished late is dropped.
             Message::AgentsFound(search, _) if search != self.agent_searches => {}
             Message::AgentsFound(_, found) => self.agents = found,
             // A choice from a list that a newer search replaced is dropped:
             // the same place may now hold another agent.
             Message::NewAgent(search, _) if search != self.agent_searches => {}
-            Message::NewAgent(_, index) => return self.new_agent(index),
+            Message::NewAgent(_, index) => {
+                self.settings = None;
+                return self.new_agent(index);
+            }
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
             Message::OpenPalette => {
+                self.settings = None;
                 if !self.takes_keys() {
                     return self.workspace(WorkspaceAction::CommandPalette);
                 }
@@ -698,8 +779,12 @@ impl Woop {
             Message::WindowClose => {
                 return iced::window::latest().and_then(iced::window::close);
             }
+            Message::SettingsClicked => return self.toggle_settings(),
+            Message::Settings(event) => return self.settings_event(event),
+            Message::Frame => {}
             Message::WindowFocused(focused) => self.window_focused = focused,
             Message::SessionMenu(index, place) => {
+                self.settings = None;
                 if let Some(tab) = self.tabs.get(index)
                     && !self.takes_keys()
                 {
@@ -818,7 +903,12 @@ impl Woop {
         }
         // Keyed by the tab, so switching tabs gives each its own widget
         // state (grid sizes, editor focus) instead of reusing another's.
-        let grid = keyed_column([(tab.id, Element::from(grid))]).height(Length::Fill);
+        let grid = match &self.settings {
+            Some(settings) => settings::view(settings, &self.config, &self.bindings, style),
+            None => keyed_column([(tab.id, Element::from(grid))])
+                .height(Length::Fill)
+                .into(),
+        };
         // The terminal is a panel set into the window (ADR 0035). Its edge
         // keeps the grid off the rounded corners.
         let panel = container(layout.push(grid))
@@ -901,6 +991,12 @@ impl Woop {
             Subscription::run(config_listener),
             iced::window::events().filter_map(window_focus),
         ];
+        if self.settings.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(settings_key_press));
+        }
+        if self.overlay_open() && self.entrance() < 1.0 {
+            subscriptions.push(iced::window::frames().map(|_| Message::Frame));
+        }
         if self.session_menu.is_some() {
             subscriptions.push(keyboard::listen().filter_map(menu_key_press));
         }
@@ -1006,6 +1102,7 @@ impl Woop {
                 Task::none()
             }
             Command::NextAttention => self.next_attention(),
+            Command::Settings => self.toggle_settings(),
             Command::RenameSession => {
                 self.rename(self.active);
                 Task::none()
@@ -1035,6 +1132,7 @@ impl Woop {
     /// The command palette, drawn over the panes. A click outside it closes
     /// it.
     fn palette_view<'a>(&'a self, command_palette: &'a CommandPalette) -> Element<'a, Message> {
+        let entrance = self.entrance();
         /// Commands shown at once; the list follows the chosen one.
         const VISIBLE: usize = 12;
         let style = ui::Style::from(&self.palette);
@@ -1103,13 +1201,13 @@ impl Woop {
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Center)
             .padding(iced::Padding {
-                top: 48.0,
+                top: 48.0 - 10.0 * (1.0 - entrance),
                 ..iced::Padding::ZERO
             })
             // The window behind it is dimmed, so the palette stands out.
-            .style(|_theme| container::Style {
+            .style(move |_theme| container::Style {
                 background: Some(Background::Color(iced::Color {
-                    a: 0.45,
+                    a: 0.45 * entrance,
                     ..iced::Color::BLACK
                 })),
                 ..container::Style::default()
@@ -1223,6 +1321,7 @@ impl Woop {
         match action {
             WorkspaceAction::NewTab => self.new_tab(),
             WorkspaceAction::CommandPalette => {
+                self.opened = Some(std::time::Instant::now());
                 self.command_palette = Some(CommandPalette::default());
                 self.palette_target = self.focused();
                 Task::none()
@@ -1601,6 +1700,16 @@ fn menu_key_press(event: keyboard::Event) -> Option<Message> {
     }
 }
 
+/// A key press while the settings are open.
+fn settings_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            Some(Message::Settings(settings::Event::Key(key, modifiers)))
+        }
+        _ => None,
+    }
+}
+
 /// A key press while a session is renamed.
 fn rename_key_press(event: keyboard::Event) -> Option<Message> {
     match event {
@@ -1644,6 +1753,7 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::ReloadConfig
         | Command::NextAttention
         | Command::RenameSession
+        | Command::Settings
         | Command::ToggleSidebar => false,
         Command::ClosePane
         | Command::SplitRight

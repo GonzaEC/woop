@@ -1,0 +1,698 @@
+//! The settings, shown in place of the panes (ADR 0036). Each change is
+//! saved to the configuration file at once and applied from there, so the
+//! file and what is shown never differ.
+
+use iced::keyboard::key::Named;
+use iced::keyboard::{Key, Modifiers};
+use iced::widget::{Space, button, column, container, row, scrollable, text_input, toggler};
+use iced::{Background, Border, Element, Length, Padding, alignment};
+use woop_config::edit::{Change, Shortcut};
+use woop_config::{Action, Agent, Colors, Config, Shell};
+
+use crate::bindings::{self, Bindings};
+use crate::keys::Shortcuts;
+use crate::theme::Palette;
+use crate::ui::{self, Icon, Style};
+use crate::{Message, palette};
+
+/// Longest text typed in a field.
+const MAX_FIELD: usize = 1_000;
+
+/// The parts of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// Theme, font and movement.
+    Appearance,
+    /// The shell.
+    Terminal,
+    /// The agents.
+    Agents,
+    /// The shortcuts.
+    Shortcuts,
+}
+
+/// A text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The font family.
+    Font,
+    /// The shell and its arguments.
+    Shell,
+    /// The name of a new agent.
+    AgentName,
+    /// The program of a new agent and its arguments.
+    AgentCommand,
+}
+
+/// What happened in the settings.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// Show another part.
+    Show(Section),
+    /// Text was typed in a field.
+    Typed(Field, String),
+    /// Enter was pressed in a field, or its button clicked.
+    Submit(Field),
+    /// Save this.
+    Change(Change),
+    /// Wait for the new shortcut of an action.
+    Record(Action),
+    /// Remove an agent.
+    RemoveAgent(usize),
+    /// A key was pressed.
+    Key(Key, Modifiers),
+    /// Close the settings.
+    Close,
+}
+
+/// What the window does after an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// Nothing.
+    Stay,
+    /// Save a change.
+    Save(Change),
+    /// Close the settings.
+    Close,
+}
+
+/// The state of the settings while they are open.
+#[derive(Debug)]
+pub struct Settings {
+    section: Section,
+    font: String,
+    shell: String,
+    agent_name: String,
+    agent_command: String,
+    recording: Option<Action>,
+    error: Option<String>,
+}
+
+impl Settings {
+    /// The settings, with the fields as `config` says.
+    pub fn new(config: &Config) -> Self {
+        Self {
+            section: Section::Appearance,
+            font: config.font.family.clone().unwrap_or_default(),
+            shell: config.shell.as_ref().map(command_line).unwrap_or_default(),
+            agent_name: String::new(),
+            agent_command: String::new(),
+            recording: None,
+            error: None,
+        }
+    }
+
+    /// Whether a saved change worked, or why not.
+    pub fn saved(&mut self, result: Result<(), String>) {
+        self.error = result.err();
+    }
+
+    /// Handles an event, with the settings in effect.
+    pub fn update(&mut self, event: Event, config: &Config) -> Outcome {
+        match event {
+            Event::Show(section) => {
+                self.section = section;
+                self.recording = None;
+                self.error = None;
+            }
+            Event::Typed(field, text) => {
+                let text = text.chars().filter(|ch| !ch.is_control());
+                *self.field(field) = text.take(MAX_FIELD).collect();
+            }
+            Event::Submit(field) => return self.submit(field, config),
+            Event::Change(change) => {
+                self.recording = None;
+                return Outcome::Save(change);
+            }
+            Event::Record(action) => {
+                self.recording = Some(action);
+                self.error = None;
+            }
+            Event::RemoveAgent(index) => {
+                let mut agents = config.agents.clone();
+                if index < agents.len() {
+                    agents.remove(index);
+                    return Outcome::Save(Change::Agents(Some(agents)));
+                }
+            }
+            Event::Key(key, modifiers) => return self.key(&key, modifiers),
+            Event::Close => return Outcome::Close,
+        }
+        Outcome::Stay
+    }
+
+    fn field(&mut self, field: Field) -> &mut String {
+        match field {
+            Field::Font => &mut self.font,
+            Field::Shell => &mut self.shell,
+            Field::AgentName => &mut self.agent_name,
+            Field::AgentCommand => &mut self.agent_command,
+        }
+    }
+
+    fn submit(&mut self, field: Field, config: &Config) -> Outcome {
+        let text = self.field(field).trim().to_owned();
+        match field {
+            Field::Font => Outcome::Save(Change::FontFamily((!text.is_empty()).then_some(text))),
+            Field::Shell => match split_command(&text) {
+                Ok(command) => Outcome::Save(Change::Shell(
+                    command.map(|(program, args)| Shell { program, args }),
+                )),
+                Err(error) => self.refuse(error),
+            },
+            Field::AgentName | Field::AgentCommand => {
+                let name = self.agent_name.trim().to_owned();
+                match split_command(self.agent_command.trim()) {
+                    Err(error) => self.refuse(error),
+                    Ok(Some((program, args))) if !name.is_empty() => {
+                        let mut agents = config.agents.clone();
+                        agents.push(Agent {
+                            name,
+                            program,
+                            args,
+                        });
+                        self.agent_name.clear();
+                        self.agent_command.clear();
+                        Outcome::Save(Change::Agents(Some(agents)))
+                    }
+                    Ok(_) => self.refuse("An agent needs a name and a command"),
+                }
+            }
+        }
+    }
+
+    fn refuse(&mut self, error: &str) -> Outcome {
+        self.error = Some(error.to_owned());
+        Outcome::Stay
+    }
+
+    fn key(&mut self, key: &Key, modifiers: Modifiers) -> Outcome {
+        let Some(action) = self.recording else {
+            return match key {
+                Key::Named(Named::Escape) => Outcome::Close,
+                _ => Outcome::Stay,
+            };
+        };
+        if *key == Key::Named(Named::Escape) && modifiers.is_empty() {
+            self.recording = None;
+            return Outcome::Stay;
+        }
+        // A modifier on its own is the start of a shortcut.
+        let Some(chord) = bindings::chord(key, modifiers) else {
+            return Outcome::Stay;
+        };
+        // The same rules as in the file.
+        match woop_config::KeyChord::parse(&chord.label(false)) {
+            Ok(chord) => {
+                self.recording = None;
+                Outcome::Save(Change::Key(action, Shortcut::Chord(chord)))
+            }
+            Err(reason) => {
+                let label = chord.label(false);
+                self.refuse(&format!("{label} {reason}"))
+            }
+        }
+    }
+}
+
+/// A program and its arguments on one line; quoted where needed.
+fn command_line(shell: &Shell) -> String {
+    let quoted = |text: &String| {
+        if text.is_empty() || text.contains(char::is_whitespace) {
+            format!("\"{text}\"")
+        } else {
+            text.clone()
+        }
+    };
+    let parts: Vec<_> = std::iter::once(&shell.program)
+        .chain(&shell.args)
+        .map(quoted)
+        .collect();
+    parts.join(" ")
+}
+
+/// A program and its arguments from one line, separated by spaces, with
+/// double quotes around those that hold spaces. `None` if it is empty.
+fn split_command(line: &str) -> Result<Option<(String, Vec<String>)>, &'static str> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for ch in line.chars() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            ch if ch.is_whitespace() && !quoted => words.extend(word.take()),
+            ch => word.get_or_insert_default().push(ch),
+        }
+    }
+    if quoted {
+        return Err("A quote is not closed");
+    }
+    words.extend(word);
+    let mut words = words.into_iter();
+    Ok(words.next().map(|program| (program, words.collect())))
+}
+
+/// Draws the settings.
+pub fn view<'a>(
+    settings: &'a Settings,
+    config: &'a Config,
+    keys: &'a Bindings,
+    style: Style,
+) -> Element<'a, Message> {
+    let sections = [
+        (Section::Appearance, "Appearance"),
+        (Section::Terminal, "Terminal"),
+        (Section::Agents, "Agents"),
+        (Section::Shortcuts, "Shortcuts"),
+    ];
+    let links = sections.into_iter().map(|(section, name)| {
+        let chosen = settings.section == section;
+        let name = if chosen {
+            ui::title(name, style.text)
+        } else {
+            ui::label(name, ui::TEXT, style.muted)
+        };
+        button(name)
+            .on_press(send(Event::Show(section)))
+            .width(Length::Fill)
+            .padding([7.0, 10.0])
+            .style(ui::row_style(style, chosen))
+            .into()
+    });
+    let links = column(links).spacing(2).width(150);
+    let content = match settings.section {
+        Section::Appearance => appearance(settings, config, style),
+        Section::Terminal => terminal(settings, style),
+        Section::Agents => agents(settings, config, style),
+        Section::Shortcuts => shortcuts(settings, config, keys, style),
+    };
+    let mut page = column![content].spacing(16);
+    if let Some(error) = &settings.error {
+        // May quote the file; the configuration cleans what it quotes.
+        page = page.push(ui::label(
+            error.replace('\n', "  "),
+            ui::TEXT,
+            style.failure,
+        ));
+    }
+    let page = container(page).max_width(640.0).padding(Padding {
+        right: 16.0,
+        bottom: 24.0,
+        ..Padding::ZERO
+    });
+    let head = row![
+        ui::heading("Settings", style.text),
+        Space::new().width(Length::Fill),
+        ui::icon_button(Icon::Close, style, send(Event::Close)),
+    ]
+    .align_y(alignment::Vertical::Center);
+    let body = row![
+        links,
+        scrollable(page).width(Length::Fill).height(Length::Fill)
+    ]
+    .spacing(28);
+    container(column![head, body].spacing(20))
+        .padding([18.0, 22.0])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn send(event: Event) -> Message {
+    Message::Settings(event)
+}
+
+/// A setting: its name, what it does, and what changes it.
+fn setting<'a>(
+    name: &'a str,
+    about: &'a str,
+    style: Style,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let words = column![
+        ui::title(name, style.text),
+        ui::label(about, ui::SMALL, style.muted)
+    ]
+    .spacing(2);
+    row![
+        container(words).width(Length::Fill).clip(true),
+        control.into()
+    ]
+    .spacing(16)
+    .align_y(alignment::Vertical::Center)
+    .into()
+}
+
+fn field<'a>(hint: &str, value: &str, field: Field, style: Style) -> Element<'a, Message> {
+    text_input(hint, value)
+        .on_input(move |text| send(Event::Typed(field, text)))
+        .on_submit(send(Event::Submit(field)))
+        .font(ui::font())
+        .size(ui::TEXT)
+        .padding([6.0, 10.0])
+        .width(Length::Fixed(260.0))
+        .style(move |_theme, status| {
+            let focused = matches!(status, text_input::Status::Focused { .. });
+            text_input::Style {
+                background: Background::Color(style.card),
+                border: Border {
+                    color: if focused { style.accent } else { style.line },
+                    width: 1.0,
+                    radius: ui::RADIUS.into(),
+                },
+                icon: style.muted,
+                placeholder: style.muted,
+                value: style.text,
+                selection: style.chosen,
+            }
+        })
+        .into()
+}
+
+fn small_button<'a>(name: &str, event: Event, style: Style) -> Element<'a, Message> {
+    button(ui::label(name.to_owned(), ui::SMALL, style.text))
+        .on_press(send(event))
+        .padding([5.0, 10.0])
+        .style(move |theme, status| button::Style {
+            border: Border {
+                color: style.line,
+                width: 1.0,
+                radius: ui::RADIUS.into(),
+            },
+            ..ui::row_style(style, false)(theme, status)
+        })
+        .into()
+}
+
+fn appearance<'a>(
+    settings: &'a Settings,
+    config: &'a Config,
+    style: Style,
+) -> Element<'a, Message> {
+    let cards = Colors::all().map(|(name, colors)| {
+        theme_card(name, &Palette::from(&colors), config.theme == name, style)
+    });
+    let size = config.font.size;
+    let resize = |size: f32| Event::Change(Change::FontSize(size));
+    let sizes = row![
+        small_button("-", resize(size - 1.0), style),
+        ui::label(format!("{size}"), ui::TEXT, style.text),
+        small_button("+", resize(size + 1.0), style),
+    ]
+    .spacing(10)
+    .align_y(alignment::Vertical::Center);
+    let moves = toggler(config.animations)
+        .on_toggle(|on| send(Event::Change(Change::Animations(on))))
+        .size(18)
+        .style(move |_theme, status| {
+            let on = matches!(
+                status,
+                toggler::Status::Active { is_toggled: true }
+                    | toggler::Status::Hovered { is_toggled: true }
+            );
+            toggler::Style {
+                background: Background::Color(if on { style.accent } else { style.chosen }),
+                background_border_width: 0.0,
+                background_border_color: style.line,
+                foreground: Background::Color(if on { style.panel } else { style.muted }),
+                foreground_border_width: 0.0,
+                foreground_border_color: style.line,
+                text_color: None,
+                border_radius: None,
+                padding_ratio: 0.15,
+            }
+        });
+    column![
+        ui::title("Theme", style.text),
+        row(cards).spacing(12).wrap().vertical_spacing(12),
+        setting(
+            "Terminal font",
+            "Leave it empty for the system's monospace font",
+            style,
+            field("Font family", &settings.font, Field::Font, style),
+        ),
+        setting("Font size", "From 6 to 72", style, sizes),
+        setting(
+            "Animations",
+            "Short movements when menus open",
+            style,
+            moves
+        ),
+    ]
+    .spacing(18)
+    .into()
+}
+
+/// A theme as a small window drawn with its own colours.
+fn theme_card<'a>(
+    name: &'static str,
+    palette: &Palette,
+    chosen: bool,
+    style: Style,
+) -> Element<'a, Message> {
+    let its = Style::from(palette);
+    let bar = |width: f32, color| {
+        container(Space::new().width(width).height(4)).style(ui::surface(color, color, 2.0))
+    };
+    let lines = column![
+        row![bar(14.0, its.accent), bar(46.0, its.text)].spacing(5),
+        bar(74.0, its.muted),
+        row![bar(28.0, palette.ansi[2]), bar(34.0, its.muted)].spacing(5),
+        row![bar(20.0, palette.ansi[1]), bar(26.0, palette.ansi[3])].spacing(5),
+    ]
+    .spacing(7);
+    let panel = container(lines)
+        .padding(9)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(ui::surface(its.panel, its.line, 5.0));
+    let window = container(panel)
+        .padding(Padding {
+            top: 8.0,
+            right: 5.0,
+            bottom: 5.0,
+            left: 24.0,
+        })
+        .width(Length::Fixed(150.0))
+        .height(Length::Fixed(88.0))
+        .style(ui::surface(its.chrome, its.line, 7.0));
+    let mut title: String = name.to_owned();
+    if let Some(first) = title.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let color = if chosen { style.text } else { style.muted };
+    button(column![window, ui::label(title, ui::TEXT, color)].spacing(6))
+        .on_press(send(Event::Change(Change::Theme(name.to_owned()))))
+        .padding(6)
+        .style(move |theme, status| button::Style {
+            border: Border {
+                color: if chosen { style.accent } else { style.panel },
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..ui::row_style(style, false)(theme, status)
+        })
+        .into()
+}
+
+fn terminal(settings: &Settings, style: Style) -> Element<'_, Message> {
+    let control = row![
+        field("Default shell", &settings.shell, Field::Shell, style),
+        small_button("Save", Event::Submit(Field::Shell), style),
+    ]
+    .spacing(8)
+    .align_y(alignment::Vertical::Center);
+    column![
+        setting(
+            "Shell",
+            "Program and arguments, for new terminals",
+            style,
+            control
+        ),
+        ui::label(
+            "With arguments Woop does not know, the shell starts without its integration.",
+            ui::SMALL,
+            style.muted
+        ),
+    ]
+    .spacing(12)
+    .into()
+}
+
+fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Element<'a, Message> {
+    let mut list = column![ui::title("Agents", style.text)].spacing(10);
+    for (index, agent) in config.agents.iter().enumerate() {
+        let command = command_line(&Shell {
+            program: agent.program.clone(),
+            args: agent.args.clone(),
+        });
+        let words = column![
+            ui::label(agent.name.clone(), ui::TEXT, style.text),
+            ui::label(command, ui::SMALL, style.muted)
+        ]
+        .spacing(1);
+        list = list.push(
+            row![
+                Icon::Agent.view(16.0, style.muted),
+                container(words).width(Length::Fill).clip(true),
+                small_button("Remove", Event::RemoveAgent(index), style),
+            ]
+            .spacing(12)
+            .align_y(alignment::Vertical::Center),
+        );
+    }
+    list.push(Space::new().height(8))
+        .push(ui::title("Add an agent", style.text))
+        .push(
+            row![
+                field("Name", &settings.agent_name, Field::AgentName, style),
+                field(
+                    "Command, such as claude --continue",
+                    &settings.agent_command,
+                    Field::AgentCommand,
+                    style
+                ),
+                small_button("Add", Event::Submit(Field::AgentCommand), style),
+            ]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center),
+        )
+        .push(small_button(
+            "Restore the default agents",
+            Event::Change(Change::Agents(None)),
+            style,
+        ))
+        .into()
+}
+
+fn shortcuts<'a>(
+    settings: &'a Settings,
+    config: &'a Config,
+    keys: &'a Bindings,
+    style: Style,
+) -> Element<'a, Message> {
+    let lines = Action::ALL.into_iter().map(|action| {
+        let recording = settings.recording == Some(action);
+        let current = if recording {
+            "Press the new shortcut".to_owned()
+        } else {
+            palette::shortcut(action, Shortcuts::platform(), keys)
+                .unwrap_or_else(|| "None".to_owned())
+        };
+        let changed = config.keys.iter().any(|(changed, _)| *changed == action);
+        let mut line = row![
+            container(ui::label(palette::label(action), ui::TEXT, style.text))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(8)
+        .align_y(alignment::Vertical::Center);
+        if changed {
+            let reset = Event::Change(Change::Key(action, Shortcut::Default));
+            line = line.push(small_button("Reset", reset, style));
+        }
+        if recording {
+            let remove = Event::Change(Change::Key(action, Shortcut::Removed));
+            line = line.push(small_button("Remove", remove, style));
+        }
+        line.push(small_button(&current, Event::Record(action), style))
+            .into()
+    });
+    column![
+        ui::title("Shortcuts", style.text),
+        ui::label(
+            "Click one and press the new keys. Escape leaves it as it was.",
+            ui::SMALL,
+            style.muted
+        ),
+        column(lines).spacing(6),
+    ]
+    .spacing(12)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use woop_config::{ChordKey, KeyChord};
+
+    #[test]
+    fn commands_are_split_and_joined_alike() {
+        let split = |line| split_command(line).expect("valid");
+        assert_eq!(split("   "), None);
+        let (program, args) = split("\"C:\\Program Files\\x.exe\" -a  \"b c\" \"\"").expect("some");
+        assert_eq!(program, "C:\\Program Files\\x.exe");
+        assert_eq!(args, ["-a", "b c", ""]);
+        let shell = Shell { program, args };
+        let (program, args) = split(&command_line(&shell)).expect("some");
+        assert_eq!(Shell { program, args }, shell);
+        assert!(split_command("a \"b").is_err());
+    }
+
+    #[test]
+    fn a_shortcut_is_recorded_from_the_keys() {
+        let config = Config::default();
+        let mut settings = Settings::new(&config);
+        let press = |settings: &mut Settings, key: Key, modifiers| {
+            settings.update(Event::Key(key, modifiers), &config)
+        };
+        let letter = || Key::Character("Y".into());
+        // Not while nothing is recorded.
+        let both = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(press(&mut settings, letter(), both), Outcome::Stay);
+        settings.update(Event::Record(Action::Paste), &config);
+        // A key that types is refused, with a reason, and it goes on.
+        assert_eq!(
+            press(&mut settings, letter(), Modifiers::empty()),
+            Outcome::Stay
+        );
+        assert!(settings.error.is_some());
+        let chord = KeyChord::ctrl(ChordKey::Char('y')).shift();
+        assert_eq!(
+            press(&mut settings, letter(), both),
+            Outcome::Save(Change::Key(Action::Paste, Shortcut::Chord(chord)))
+        );
+        // Escape ends a recording first, and then the settings.
+        settings.update(Event::Record(Action::Paste), &config);
+        let escape = || Key::Named(Named::Escape);
+        let none = Modifiers::empty();
+        assert_eq!(press(&mut settings, escape(), none), Outcome::Stay);
+        assert_eq!(press(&mut settings, escape(), none), Outcome::Close);
+    }
+
+    #[test]
+    fn agents_are_added_and_removed() {
+        let config = Config::default();
+        let mut settings = Settings::new(&config);
+        assert_eq!(
+            settings.update(Event::Submit(Field::AgentName), &config),
+            Outcome::Stay
+        );
+        settings.update(
+            Event::Typed(Field::AgentName, "My\u{7} agent".into()),
+            &config,
+        );
+        settings.update(
+            Event::Typed(Field::AgentCommand, "claude --continue".into()),
+            &config,
+        );
+        let Outcome::Save(Change::Agents(Some(agents))) =
+            settings.update(Event::Submit(Field::AgentName), &config)
+        else {
+            panic!("not saved");
+        };
+        assert_eq!(agents.len(), config.agents.len() + 1);
+        let added = agents.last().expect("added");
+        assert_eq!(
+            (added.name.as_str(), added.program.as_str()),
+            ("My agent", "claude")
+        );
+        assert_eq!(
+            settings.update(Event::RemoveAgent(99), &config),
+            Outcome::Stay
+        );
+    }
+}

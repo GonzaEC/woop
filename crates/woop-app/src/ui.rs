@@ -98,6 +98,18 @@ pub fn title<'a, M: 'a>(value: impl Into<String>, color: Color) -> Element<'a, M
     label_in(value, TEXT, color, strong())
 }
 
+/// How far something that opened `elapsed` ago has come in, from 0 to 1:
+/// quickly at first, and then slowing down.
+pub fn entrance(elapsed: std::time::Duration) -> f32 {
+    let done = (elapsed.as_secs_f32() / 0.14).min(1.0);
+    1.0 - (1.0 - done).powi(3)
+}
+
+/// The name of a page.
+pub fn heading<'a, M: 'a>(value: impl Into<String>, color: Color) -> Element<'a, M> {
+    label_in(value, 18.0, color, strong())
+}
+
 fn label_in<'a, M: 'a>(
     value: impl Into<String>,
     size: f32,
@@ -283,6 +295,8 @@ pub enum Icon {
     Branch,
     /// Run a command.
     Enter,
+    /// The settings.
+    Settings,
     /// A directory.
     Folder,
 }
@@ -410,6 +424,12 @@ impl Icon {
             Self::Enter => &[
                 &[(13.0, 3.5), (13.0, 9.0), (3.5, 9.0)],
                 &[(6.8, 5.5), (3.3, 9.0), (6.8, 12.5)],
+            ],
+            Self::Settings => &[
+                &[(2.5, 5.0), (13.5, 5.0)],
+                &[(2.5, 11.0), (13.5, 11.0)],
+                &[(10.0, 3.0), (10.0, 7.0)],
+                &[(6.0, 9.0), (6.0, 13.0)],
             ],
             Self::Folder => &[&[
                 (2.5, 12.5),

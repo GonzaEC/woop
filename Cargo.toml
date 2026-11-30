@@ -26,6 +26,8 @@ iced = { version = "0.14.0", features = ["canvas", "advanced"] }
 rfd = { version = "0.18.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2.2", default-features = false, features = ["std", "serde", "parse"] }
+# Changing the configuration file without losing its comments (ADR 0036).
+toml_edit = "0.25.20"
 
 # Test-only dependencies; never part of the application.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

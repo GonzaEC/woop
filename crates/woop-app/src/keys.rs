@@ -57,6 +57,7 @@ fn key_action(action: Action) -> KeyAction {
         | Action::ReloadConfig
         | Action::NextAttention
         | Action::RenameSession
+        | Action::Settings
         | Action::ToggleSidebar => KeyAction::Command(action),
     }
 }

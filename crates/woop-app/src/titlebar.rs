@@ -49,6 +49,11 @@ pub fn view<'a>(style: Style, palette_shortcut: Option<String>) -> Element<'a, M
     ]
     .spacing(4)
     .align_y(alignment::Vertical::Center);
+    buttons = buttons.push(ui::icon_button(
+        Icon::Settings,
+        style,
+        Message::SettingsClicked,
+    ));
     if OWN_FRAME {
         buttons = buttons
             .push(ui::icon_button(
