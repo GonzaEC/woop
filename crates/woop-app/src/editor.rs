@@ -9,6 +9,7 @@ use crate::gate::Status as GateStatus;
 use crate::keys::{self, EditorContext, EditorKey, KeyContext};
 use crate::pane::Message;
 use crate::pane::PaneId;
+use crate::syntax;
 use crate::theme::{self, Palette};
 use crate::ui::{self, Icon, Style};
 use crate::view::Metrics;
@@ -52,6 +53,10 @@ pub struct Panel<'a> {
     pub directory: Option<String>,
     /// The git branch there, as it may be drawn.
     pub branch: Option<String>,
+    /// How the command is coloured.
+    pub colors: Option<syntax::Settings>,
+    /// What is suggested after the line, and the columns before it.
+    pub suggestion: Option<(usize, String)>,
 }
 
 /// Most entries of the completion list shown at once.
@@ -243,6 +248,8 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         completing,
         directory,
         branch,
+        colors,
+        suggestion,
     } = panel;
     let active = takes_keys && matches!(status, GateStatus::Active | GateStatus::Confirm);
     let context = context(content, keys, completing);
@@ -255,7 +262,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         GateStatus::Running => "Running…",
     };
 
-    let mut editor = iced::widget::text_editor(content)
+    let editor = iced::widget::text_editor(content)
         .id(editor_id(id))
         .placeholder(placeholder)
         .font(metrics.font)
@@ -275,10 +282,34 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
             },
             selection,
         });
-    if active {
-        editor = editor
+    let editor = if active {
+        editor
             .on_action(Message::EditorAction)
-            .key_binding(move |press| binding(press, context.clone()));
+            .key_binding(move |press| binding(press, context.clone()))
+    } else {
+        editor
+    };
+    let editor: Element<'_, Message> = match colors {
+        // Always the same widget, active or not, so it keeps the focus.
+        Some(colors) => editor
+            .highlight_with::<syntax::Colors>(colors, syntax::format)
+            .into(),
+        _ => editor.into(),
+    };
+    // After the text, on the editor's first line.
+    let mut editor = iced::widget::stack![editor];
+    if let Some((columns, rest)) = suggestion {
+        let ghost = text(rest)
+            .font(metrics.font)
+            .size(metrics.font_size)
+            .line_height(text::LineHeight::Absolute(metrics.cell_height.into()))
+            .color(crate::theme::mix(style.card, style.text, 0.35))
+            .wrapping(text::Wrapping::None);
+        editor = editor.push(container(ghost).padding(Padding {
+            top: PADDING,
+            left: PADDING + columns as f32 * metrics.cell_width,
+            ..Padding::ZERO
+        }));
     }
     let message = match (status, notice) {
         (GateStatus::Confirm, _) => {

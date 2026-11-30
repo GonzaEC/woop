@@ -16,6 +16,7 @@ mod settings;
 mod shell_history;
 mod sidebar;
 mod specs;
+mod syntax;
 mod theme;
 mod titlebar;
 mod ui;

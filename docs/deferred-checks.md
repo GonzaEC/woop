@@ -21,6 +21,8 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - **Search (ADR 0037):** the cost of one search over a full scrollback, and of marking matches and reading the strip on each refresh, in release; robustness properties for `Terminal::find`.
 
+- **Editor colours and suggestions (ADR 0038):** time per key with a long line and a full history, in release; contrast of each theme.
+
 ## Pending manual tests
 
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
@@ -31,3 +33,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The session menu (rename, split, move, close, its place when the list is scrolled), the folder picker on Windows and macOS, and the button that runs the command.
 - The settings: every control, shortcut recording on each platform, editing the file by hand meanwhile, and the animations on and off.
 - The search, the strip with the command, and going to failed commands.
+- The colours and the grey suggestion while typing: its place next to the cursor, Right and Ctrl+Right, long and wrapped lines, changing theme.

@@ -29,6 +29,14 @@ pub enum KeyAction {
     Command(Action),
 }
 
+/// The modifier that moves the cursor by words on this platform.
+pub fn word_modifier() -> WindowModifiers {
+    match Shortcuts::platform() {
+        Shortcuts::MacOs => WindowModifiers::ALT,
+        Shortcuts::Windows | Shortcuts::Unix => WindowModifiers::CTRL,
+    }
+}
+
 /// What a bound action means for the keyboard.
 fn key_action(action: Action) -> KeyAction {
     use WorkspaceAction as W;

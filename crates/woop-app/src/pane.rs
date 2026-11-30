@@ -180,6 +180,9 @@ pub struct Pane {
     glyphs: Glyphs,
     /// What is searched in the pane.
     search: Option<Query>,
+    /// What is suggested to follow the line, and the line it is for.
+    suggestion: Option<String>,
+    suggested_for: Option<String>,
     /// The block whose prompt is above the view, and its command.
     strip: Option<(u64, String)>,
     /// The git branch of the directory, at the last prompt.
@@ -260,6 +263,8 @@ impl Pane {
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
             search: None,
+            suggestion: None,
+            suggested_for: None,
             strip: None,
             branch: None,
             activity: None,
@@ -406,6 +411,7 @@ impl Pane {
         let clicked = message.is_click();
         let was_active = self.editor_active();
         let task = self.handle(message, history);
+        self.suggest(history);
         self.after_change(task, was_active, clicked)
     }
 
@@ -701,6 +707,10 @@ impl Pane {
             palette,
             metrics: self.metrics,
             completing: self.completion.is_some(),
+            colors: self
+                .shell
+                .map(|shell| crate::syntax::Settings::new(shell, Arc::clone(&self.specs), palette)),
+            suggestion: self.drawn_suggestion().filter(|_| focused),
             branch: self
                 .branch
                 .as_deref()
@@ -836,6 +846,13 @@ impl Pane {
         let refocus = !matches!(press.status, text_editor::Status::Focused { .. });
         press.status = text_editor::Status::Focused { is_hovered: false };
 
+        if self.take_suggestion(&press, history) {
+            return if refocus {
+                editor::focus(self.id)
+            } else {
+                Task::none()
+            };
+        }
         let context = editor::context(&self.editor, keys, self.completion.is_some());
         let key = keys::editor_key(&press.key, press.modifiers, press.text.as_deref(), context);
         if !matches!(
@@ -1331,6 +1348,81 @@ impl Pane {
                 false
             }
         }
+    }
+
+    /// The editor's only line, if the cursor is at its end and nothing is
+    /// selected: where a suggestion may follow.
+    fn suggestible(&self) -> Option<String> {
+        let cursor = self.editor.cursor();
+        if !self.editor_active() || cursor.selection.is_some() || self.editor.line_count() != 1 {
+            return None;
+        }
+        let line = self.editor.line(0)?.text.into_owned();
+        (cursor.position.column == line.len()).then_some(line)
+    }
+
+    /// Looks for what to suggest, if the line changed since the last time.
+    fn suggest(&mut self, history: &History) {
+        let line = self.suggestible();
+        if self.suggested_for == line {
+            return;
+        }
+        self.suggestion = match (&line, self.shell) {
+            (Some(line), Some(shell)) => {
+                crate::syntax::suggestion(line, history, shell, &self.specs)
+            }
+            _ => None,
+        };
+        self.suggested_for = line;
+    }
+
+    /// Takes the suggestion, or its first word, if `press` asks for it.
+    fn take_suggestion(&mut self, press: &text_editor::KeyPress, history: &mut History) -> bool {
+        use iced::keyboard::{Key, key::Named};
+        let modifiers = press.modifiers;
+        let word = if modifiers.is_empty() {
+            false
+        } else if modifiers == keys::word_modifier() {
+            true
+        } else {
+            return false;
+        };
+        if press.key != Key::Named(Named::ArrowRight)
+            || self.completion.is_some()
+            || self.drawn_suggestion().is_none()
+        {
+            return false;
+        }
+        let Some(rest) = self.suggestion.clone() else {
+            return false;
+        };
+        let taken = if word {
+            crate::syntax::first_word(&rest)
+        } else {
+            &rest
+        };
+        let paste = text_editor::Edit::Paste(Arc::new(taken.to_owned()));
+        self.edit(text_editor::Action::Edit(paste), history);
+        true
+    }
+
+    /// The suggestion as it may be drawn after the line: if there is room
+    /// for all of it, and only with characters one cell wide.
+    fn drawn_suggestion(&self) -> Option<(usize, String)> {
+        let rest = self.suggestion.as_deref()?;
+        let line = self.suggested_for.as_deref()?;
+        if self.completion.is_some() || self.suggestible().as_deref() != Some(line) {
+            return None;
+        }
+        let narrow = |ch: char| ch < '\u{300}';
+        let used = line.chars().count();
+        // The panel is a little narrower than the grid.
+        let room = usize::from(self.size.cols).saturating_sub(used + 4);
+        if !line.chars().all(narrow) || !rest.chars().all(narrow) {
+            return None;
+        }
+        // All of it or nothing: what is taken is what was shown.
+        (rest.chars().count() <= room).then(|| (used, rest.to_owned()))
     }
 
     /// Looks for `text` in what the pane shows and kept, going to the
