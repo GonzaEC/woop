@@ -44,13 +44,19 @@ pub fn view<'a>(style: Style, palette_shortcut: Option<String>) -> Element<'a, M
         ..ui::row_style(style, false)(theme, status)
     });
     let mut buttons = row![
-        ui::icon_button(Icon::Sidebar, style, Message::SidebarClicked),
+        ui::icon_button(
+            Icon::Sidebar,
+            "Show or hide the sidebar",
+            style,
+            Message::SidebarClicked
+        ),
         Space::new().width(Length::Fill),
     ]
     .spacing(4)
     .align_y(alignment::Vertical::Center);
     buttons = buttons.push(ui::icon_button(
         Icon::Settings,
+        "Settings",
         style,
         Message::SettingsClicked,
     ));
@@ -58,15 +64,22 @@ pub fn view<'a>(style: Style, palette_shortcut: Option<String>) -> Element<'a, M
         buttons = buttons
             .push(ui::icon_button(
                 Icon::Minimize,
+                "Minimize",
                 style,
                 Message::WindowMinimize,
             ))
             .push(ui::icon_button(
                 Icon::Maximize,
+                "Maximize or restore",
                 style,
                 Message::WindowMaximize,
             ))
-            .push(ui::icon_button(Icon::Close, style, Message::WindowClose));
+            .push(ui::icon_button(
+                Icon::Close,
+                "Close",
+                style,
+                Message::WindowClose,
+            ));
     }
     let buttons = container(buttons)
         .height(HEIGHT)

@@ -306,7 +306,7 @@ pub fn view<'a>(
     let head = row![
         ui::heading("Settings", style.text),
         Space::new().width(Length::Fill),
-        ui::icon_button(Icon::Close, style, send(Event::Close)),
+        ui::icon_button(Icon::Close, "Close the settings", style, send(Event::Close)),
     ]
     .align_y(alignment::Vertical::Center);
     let body = row![

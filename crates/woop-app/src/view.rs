@@ -634,7 +634,7 @@ impl TerminalView<'_> {
                 // The current match is the selected one.
                 let current = self.screen.cell(row, columns.start).selected;
                 let wash = Color {
-                    a: if current { 0.6 } else { 0.22 },
+                    a: if current { 0.45 } else { 0.18 },
                     ..wash
                 };
                 frame.fill_rectangle(
@@ -775,6 +775,30 @@ impl TerminalView<'_> {
             return;
         };
         let under = self.tool_at(position, frame.width());
+        if let Some((_, tool)) = under {
+            let name = match tool {
+                Icon::Output => "Copy output",
+                Icon::Rerun => "Edit and run again",
+                Icon::Fold => "Collapse or expand",
+                _ => "Copy command",
+            };
+            let width = name.len() as f32 * crate::ui::SMALL * 0.56 + 16.0;
+            let left = Point::new(place.x - width - 4.0, place.y);
+            let back = Size::new(width, place.height);
+            let back = canvas::Path::rounded_rectangle(left, back, 5.0.into());
+            frame.fill(&back, theme::mix(style.panel, style.text, 0.06));
+            frame.fill_text(canvas::Text {
+                content: name.to_owned(),
+                position: Point::new(left.x + width / 2.0, place.center_y()),
+                color: style.text,
+                size: Pixels(crate::ui::SMALL),
+                font: crate::ui::font(),
+                align_x: text::Alignment::Center,
+                align_y: Vertical::Center,
+                shaping: text::Shaping::Basic,
+                ..canvas::Text::default()
+            });
+        }
         let card = canvas::Path::rounded_rectangle(place.position(), place.size(), 5.0.into());
         frame.fill(&card, theme::mix(style.panel, style.text, 0.06));
         for (index, icon) in TOOLS.into_iter().enumerate() {

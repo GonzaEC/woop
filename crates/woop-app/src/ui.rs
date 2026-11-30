@@ -172,14 +172,24 @@ pub fn row_style(
     }
 }
 
-/// A square button with an icon.
-pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, style: Style, message: M) -> Element<'a, M> {
-    button(container(icon.view(16.0, style.muted)).center(Length::Fill))
+/// A square button with an icon, which says what it does under the pointer.
+pub fn icon_button<'a, M: Clone + 'a>(
+    icon: Icon,
+    tip: &'a str,
+    style: Style,
+    message: M,
+) -> Element<'a, M> {
+    let button = button(container(icon.view(16.0, style.muted)).center(Length::Fill))
         .on_press(message)
         .padding(0)
         .width(28)
         .height(28)
-        .style(row_style(style, false))
+        .style(row_style(style, false));
+    let tip = container(label(tip, SMALL, style.text))
+        .padding([3.0, 8.0])
+        .style(surface(style.card, style.line, RADIUS));
+    iced::widget::tooltip(button, tip, iced::widget::tooltip::Position::Bottom)
+        .gap(4)
         .into()
 }
 
@@ -339,6 +349,34 @@ pub fn cut(text: &str, width: f32) -> String {
     }
     let kept: String = text.chars().take(most.saturating_sub(1)).collect();
     format!("{}\u{2026}", kept.trim_end())
+}
+
+/// What a terminal in which nothing ran yet shows instead of a blank panel:
+/// a few things to do, with the shortcuts in effect.
+pub fn welcome<'a>(
+    style: Style,
+    bindings: &crate::bindings::Bindings,
+) -> Element<'a, crate::pane::Message> {
+    use woop_config::Action;
+    let shortcuts = crate::keys::Shortcuts::platform();
+    let hints = [
+        ("Search every command", Action::CommandPalette),
+        ("New terminal", Action::NewTab),
+        ("Split to the right", Action::SplitRight),
+        ("Search in the output", Action::Search),
+        ("Settings", Action::Settings),
+    ];
+    let lines = hints.into_iter().filter_map(|(name, action)| {
+        let shortcut = crate::palette::shortcut(action, shortcuts, bindings)?;
+        let name = container(label(name, TEXT, style.muted)).width(Length::Fill);
+        Some(
+            iced::widget::row![name, label(shortcut, SMALL, style.muted)]
+                .align_y(iced::alignment::Vertical::Center)
+                .into(),
+        )
+    });
+    let list = iced::widget::column(lines).spacing(9).width(250);
+    container(list).center(Length::Fill).into()
 }
 
 /// The icons, drawn with lines on a 16 by 16 grid.

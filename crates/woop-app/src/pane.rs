@@ -711,7 +711,15 @@ impl Pane {
             .as_ref()
             .filter(|(_, command)| !command.is_empty() && self.search.is_none())
             .map(|(_, command)| crate::view::strip(command, palette, self.metrics));
-        let grid = stack![grid, tools].push(strip);
+        // Only while nothing was run or printed, and nothing is written.
+        let blank = crate::view::hidden_prompt(&self.screen, keys.editor_active).is_some()
+            && used == 0
+            && self.screen.scroll_offset == 0
+            && self.session.terminal().history_size() == 0
+            && self.editor.is_empty();
+        let welcome =
+            blank.then(|| crate::ui::welcome(crate::ui::Style::from(palette), &self.bindings));
+        let grid = stack![grid, tools].push(strip).push(welcome);
 
         if !self.panel_visible() {
             return grid.into();

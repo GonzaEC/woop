@@ -618,9 +618,14 @@ impl Woop {
             ui::Icon::Search.view(15.0, style.muted),
             container(text).width(Length::Fixed(190.0)).clip(true),
             ui::label(count, ui::SMALL, style.muted),
-            ui::icon_button(ui::Icon::Up, style, Message::SearchGo(-1)),
-            ui::icon_button(ui::Icon::Down, style, Message::SearchGo(1)),
-            ui::icon_button(ui::Icon::Close, style, Message::SearchClose),
+            ui::icon_button(ui::Icon::Up, "Previous match", style, Message::SearchGo(-1)),
+            ui::icon_button(ui::Icon::Down, "Next match", style, Message::SearchGo(1)),
+            ui::icon_button(
+                ui::Icon::Close,
+                "Close the search",
+                style,
+                Message::SearchClose
+            ),
         ]
         .spacing(6)
         .align_y(iced::alignment::Vertical::Center);
