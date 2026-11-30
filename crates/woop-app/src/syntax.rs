@@ -297,7 +297,7 @@ pub fn suggestion(line: &str, history: &History, shell: Shell, specs: &Specs) ->
     let usable = |rest: &str| {
         let mut chars = rest.chars();
         !rest.trim().is_empty()
-            && rest.chars().count() <= MAX_SUGGESTION
+            && rest.chars().take(MAX_SUGGESTION + 1).count() <= MAX_SUGGESTION
             && !chars.any(|ch| ch.is_control() || completion::is_deceptive(ch) || ch == '\u{a0}')
     };
     history

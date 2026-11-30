@@ -13,7 +13,7 @@ Finding something in a long output meant scrolling and reading, and while scroll
 - **Marks on the screen only.** What the screen shows is searched when it is drawn, so its matches are always right.
 - **The current match is the selection**, which the emulator already keeps in place while text scrolls, and which can be copied. A match in a collapsed block expands it.
 - **Plain text, whatever its case**, row by row. There are no patterns, whose cost a crafted output could make large.
-- **The command of the first block in view** is kept on a strip at the top once its prompt scrolled away. Its text is read once per block. Clicking it goes to the prompt.
+- **The command of the first block in view** is kept on a strip at the top once its prompt scrolled away. It is the start of what was submitted, noted then, so it costs nothing to read and output cannot rewrite it. Clicking it goes to the prompt.
 - **Failed commands** have actions to go to the previous and the next one.
 - The search opens with Ctrl+Shift+F (Cmd+F on macOS): Ctrl+F alone belongs to the shell.
 

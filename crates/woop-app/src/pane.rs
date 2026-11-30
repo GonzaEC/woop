@@ -357,15 +357,15 @@ impl Pane {
         !self.integration || self.session.terminal().command_running()
     }
 
-    /// What the sessions sidebar shows for this pane (ADR 0030): whether a
-    /// command runs, or how the last one ended. Read from the terminal's
-    /// blocks, without any file system access.
     /// The last command submitted, as it was displayed.
     pub fn last_command(&self) -> Option<&str> {
         let (_, command) = self.last_command.as_ref()?;
         Some(command.as_str()).filter(|command| !command.is_empty())
     }
 
+    /// What the sessions sidebar shows for this pane (ADR 0030): whether a
+    /// command runs, or how the last one ended. Read from the terminal's
+    /// blocks, without any file system access.
     pub fn status(&self) -> crate::sidebar::Status {
         let terminal = self.session.terminal();
         if self.integration && terminal.command_running() {
@@ -1500,24 +1500,13 @@ impl Pane {
     fn read_last_command(&mut self) {
         let terminal = self.session.terminal();
         let submitted = |block: &&woop_term::Block| block.state() != woop_term::BlockState::Prompt;
-        let Some(id) = terminal
-            .blocks()
-            .iter()
-            .rfind(submitted)
-            .map(woop_term::Block::id)
-        else {
+        let Some(block) = terminal.blocks().iter().rfind(submitted) else {
             return;
         };
-        if self
-            .last_command
-            .as_ref()
-            .is_some_and(|(known, _)| *known == id)
-        {
-            return;
+        let known = self.last_command.as_ref().map(|(known, _)| *known);
+        if known != Some(block.id()) {
+            self.last_command = Some((block.id(), block.title().to_owned()));
         }
-        let command = terminal.block_command(id);
-        let first = command.as_deref().and_then(|text| text.lines().next());
-        self.last_command = Some((id, first.unwrap_or_default().to_owned()));
     }
 
     /// How many rows lower the output sits, at the bottom of the scrollback,
@@ -1546,6 +1535,12 @@ impl Pane {
         };
         self.refresh();
         found
+    }
+
+    /// Looks for other text, from the latest output.
+    pub fn search_again(&mut self, text: &str) -> Found {
+        self.session.terminal_mut().clear_selection();
+        self.search(text, -1)
     }
 
     /// Nothing is searched any more; the match found stays selected.
@@ -1587,11 +1582,14 @@ impl Pane {
         if self.strip.as_ref().is_some_and(|(known, _)| *known == id) {
             return;
         }
-        // From the screen, which programs write: cut, and drawn within the
-        // budget for symbols (ADR 0034).
-        let command = self.session.terminal().block_command(id);
-        let first = command.as_deref().and_then(|text| text.lines().next());
-        let text = crate::glyphs::drawable_text(first.unwrap_or_default(), self.metrics.font);
+        // Of the block, not of the screen, which programs write over; drawn
+        // within the budget for symbols (ADR 0034).
+        let blocks = self.session.terminal().blocks();
+        let title = match blocks.binary_search_by_key(&id, woop_term::Block::id) {
+            Ok(index) => blocks[index].title(),
+            Err(_) => "",
+        };
+        let text = crate::glyphs::drawable_text(title, self.metrics.font);
         self.strip = Some((id, text));
     }
 

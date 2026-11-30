@@ -104,7 +104,7 @@ pub enum Message {
     PaletteRun(Command),
     /// The command palette was dismissed with a click outside it.
     PaletteClose,
-    /// The tab bar's + was clicked.
+    /// The sidebar's New terminal was clicked.
     NewTabClicked,
     /// The installed agents were found (ADR 0031): the search they answer,
     /// and the agents whose program is in `PATH`.
@@ -112,7 +112,7 @@ pub enum Message {
     /// An agent of the sidebar's menu was chosen: the search that listed it
     /// and its place in that list.
     NewAgent(u64, usize),
-    /// The sidebar's + Agent was clicked: show or hide the agents.
+    /// The sidebar's New agent was clicked: show or hide the agents.
     ToggleAgentMenu,
     /// Time passed while symbols wait to be shaped (ADR 0034).
     GlyphTick,
@@ -629,12 +629,11 @@ impl Woop {
 
     /// The text changed: searched again from the latest output.
     fn search_again(&mut self) {
-        if let Some(search) = &self.search
+        if let Some(search) = &mut self.search
             && let Some(pane) = self.panes.get_mut(&search.pane)
         {
-            pane.search("", -1);
+            search.found = pane.search_again(&search.text);
         }
-        self.search_go(-1);
     }
 
     /// The search's bar, over the top right of the panel.
@@ -1688,7 +1687,7 @@ impl Woop {
                     _ if place.is_some() => ("Terminal".to_owned(), place, None),
                     _ => (
                         glyphs::drawable_name(
-                            &sidebar::session_name(None, pane.and_then(Pane::title)),
+                            &sidebar::session_name(pane.and_then(Pane::title)),
                             font,
                         ),
                         None,

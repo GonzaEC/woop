@@ -80,6 +80,19 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A symbol whose trial the system interrupted is remembered as slow until the font changes; a pane that always prints unknown symbols can delay the first trials of others.
 - [ ] **Hardening from the agent state review** (low findings):
   - If the timer's thread cannot start, an agent's badge stays at "working" until something else redraws the window.
+- [ ] **Hardening from the audit of milestones 8 to 11** (low findings):
+  - Windows: a replaced `config.toml` takes the permissions of its directory, so tighter ones set on the file are lost. A dangling link is replaced rather than followed.
+  - Links in the sidebar, the session menu and the settings carry positions that output or a reload can shift before the click; they should carry identifiers.
+  - Restoring opens every session at once on the interface thread (10 ms each measured); the shown one should open first. Remembering writes to disk on that thread (2 ms measured).
+  - The folder picker looks at the current directory on the interface thread, which a dead drive holds up. A mapped network drive counts as local when sessions are restored.
+  - `prompt_cells` trusts where the command started after output rewrote its row, so part of a command can look dimmed.
+  - Icons, dots and a layer for each session make the sidebar's drawing grow with the sessions (measured before the drawings were kept; to be measured again).
+  - Reserved rows: at the bottom of the scrollback, the rows of the hidden prompt stay blank at the top instead of showing history.
+  - Settings: fields do not follow a change made by hand, and the font size says nothing at its limits. Without a configuration directory, changes do nothing and say nothing. Ctrl+, inside a field may type a comma.
+  - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
+  - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
+  - Batch files as agents or shell receive their arguments through `cmd.exe` (also in the agent sessions review).
+
 
 ## Milestones
 

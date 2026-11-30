@@ -563,10 +563,18 @@ impl TerminalView<'_> {
         );
         let metrics = self.metrics;
         let style = crate::ui::Style::from(self.palette);
-        for block in &self.screen.blocks {
+        let mut blocks = self.screen.blocks.iter().peekable();
+        while let Some(block) = blocks.next() {
             let Some(row) = block.prompt_row else {
                 continue;
             };
+            // Of several blocks on a row, the last one.
+            if blocks
+                .peek()
+                .is_some_and(|next| next.prompt_row == Some(row))
+            {
+                continue;
+            }
             if hidden == Some(row) {
                 continue;
             }
@@ -624,17 +632,22 @@ impl TerminalView<'_> {
         let Some(query) = self.search else {
             return;
         };
-        let wash = Color {
-            a: 0.28,
-            ..self.palette.warning
-        };
         for row in 0..self.screen.rows {
+            let mut spans: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
             for columns in query.columns(self.screen.row(row)) {
                 // The current match is the selected one.
                 let current = self.screen.cell(row, columns.start).selected;
+                match spans.last_mut() {
+                    Some((last, same)) if last.end == columns.start && *same == current => {
+                        last.end = columns.end;
+                    }
+                    _ => spans.push((columns, current)),
+                }
+            }
+            for (columns, current) in spans {
                 let wash = Color {
                     a: if current { 0.45 } else { 0.18 },
-                    ..wash
+                    ..self.palette.warning
                 };
                 frame.fill_rectangle(
                     self.origin(row, columns.start),
@@ -651,10 +664,13 @@ impl TerminalView<'_> {
     /// Washes the prompt row of failed blocks, under the text.
     fn draw_failures(&self, frame: &mut Frame) {
         let tint = theme::mix(self.palette.background, self.palette.failure, 0.1);
+        let mut washed = None;
         for block in &self.screen.blocks {
             if let Some(row) = block.prompt_row
+                && washed != Some(row)
                 && block.exit_code.is_some_and(|code| code != 0)
             {
+                washed = Some(row);
                 let place = Point::new(PADDING - 8.0, self.origin(row, 0).y - 2.0);
                 let size = Size::new(
                     frame.width() - 2.0 * (PADDING - 8.0),

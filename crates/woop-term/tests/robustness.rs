@@ -246,6 +246,55 @@ proptest! {
         }
     }
 
+    /// Searching any output finds only what is there, selects it in view
+    /// and never panics.
+    #[test]
+    fn searching_any_output_selects_what_it_found(
+        rows in 1u16..20,
+        cols in 1u16..60,
+        ops in prop::collection::vec(op(), 1..8),
+        query in "[a-e ñ漢;]{1,4}",
+        directions in prop::collection::vec(prop::sample::select(vec![-1, 1]), 1..6),
+    ) {
+        let mut term = Terminal::new(TerminalSize::new(rows, cols));
+        for op in ops {
+            match op {
+                Op::Output(bytes) => term.advance(&bytes),
+                Op::Resize(rows, cols) => term.resize(TerminalSize::new(rows, cols)),
+                Op::Scroll(lines) => term.scroll(lines),
+                Op::Collapse(index) => {
+                    if let Some(id) = term.blocks().get(index).map(|block| block.id()) {
+                        let _ = term.toggle_collapsed(id);
+                    }
+                }
+                Op::Select(kind, r1, c1, r2, c2) => {
+                    term.start_selection(kind, SelectionPoint::new(r1, c1));
+                    term.extend_selection(SelectionPoint::new(r2, c2));
+                }
+            }
+        }
+        let query = woop_term::Query::new(&query).expect("a query");
+        let mut total = None;
+        for direction in directions {
+            let found = term.find(&query, direction);
+            prop_assert_eq!(*total.get_or_insert(found.total), found.total);
+            prop_assert!(found.index <= found.total);
+            prop_assert_eq!(found.index == 0, found.total == 0);
+            check_invariants(&term);
+            if found.total > 0 {
+                // The match is in view, marked and selected.
+                let screen = term.screen();
+                let shown = (0..screen.rows).any(|row| {
+                    query
+                        .columns(screen.row(row))
+                        .iter()
+                        .any(|columns| screen.cell(row, columns.start).selected)
+                });
+                prop_assert!(shown, "{found:?}");
+            }
+        }
+    }
+
     /// How output is split into reads never changes the result: the mark
     /// scanner and the emulator stay in step across read boundaries.
     #[test]

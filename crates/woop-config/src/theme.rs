@@ -80,7 +80,7 @@ impl Colors {
         }
     }
 
-    /// A light theme, with the dark theme's teal accent (ADR 0028).
+    /// A light theme, with the dark theme's teal accent.
     pub const fn light() -> Self {
         Self {
             foreground: Rgb::hex(0x24292f),
@@ -118,7 +118,7 @@ impl Colors {
             .filter_map(|name| Self::named(name).map(|colors| (name, colors)))
     }
 
-    /// A deep blue-black theme with a teal accent (ADR 0028).
+    /// A deep blue-black theme with a teal accent.
     const fn ink() -> Self {
         Self {
             foreground: Rgb::hex(0xd8dee9),

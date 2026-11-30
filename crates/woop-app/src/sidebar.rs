@@ -1,6 +1,5 @@
-//! The sessions sidebar (ADR 0030): every tab as a session, with its name
-//! and status, in place of a strip of tabs. Agent sessions are drawn as
-//! cards above the terminals once they exist (milestone 8).
+//! The sessions sidebar (ADR 0030, 0035): every session, with its name and
+//! what it is doing, grouped by project.
 
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable};
@@ -111,20 +110,20 @@ impl AgentCard {
     }
 }
 
-/// The name of a session: the directory its shell reported, or else the
-/// title its program set (the last part of a path), or else `Terminal`.
-pub fn session_name(directory: Option<&str>, title: Option<&str>) -> String {
-    let last = |text: &str| {
-        text.trim_end_matches(['/', '\\'])
+/// The name of a session whose directory is not known: the title its program
+/// set (the last part of a path), or else `Terminal`.
+pub fn session_name(title: Option<&str>) -> String {
+    let last = |title: &'_ str| {
+        let title = title.trim_end_matches(['/', '\\']);
+        title
             .rsplit(['/', '\\'])
             .next()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
             .map(str::to_owned)
     };
-    directory
+    title
         .and_then(last)
-        .or_else(|| title.and_then(last))
+        .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Terminal".to_owned())
 }
 
@@ -469,16 +468,14 @@ mod tests {
     }
 
     #[test]
-    fn sessions_are_named_after_their_directory_then_their_title() {
-        assert_eq!(session_name(Some("/home/me/woop"), Some("bash")), "woop");
-        assert_eq!(session_name(Some(r"C:\Users\me\woop\"), None), "woop");
+    fn sessions_without_a_directory_are_named_after_their_title() {
         assert_eq!(
-            session_name(None, Some(r"C:\WINDOWS\System32\powershell.exe")),
+            session_name(Some(r"C:\WINDOWS\powershell.exe")),
             "powershell.exe"
         );
-        assert_eq!(session_name(Some("/"), Some("vim")), "vim");
-        assert_eq!(session_name(None, Some("   ")), "Terminal");
-        assert_eq!(session_name(None, None), "Terminal");
+        assert_eq!(session_name(Some("vim")), "vim");
+        assert_eq!(session_name(Some("   ")), "Terminal");
+        assert_eq!(session_name(None), "Terminal");
     }
 
     #[test]

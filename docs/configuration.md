@@ -7,7 +7,7 @@ Woop reads its settings from `config.toml`:
 | Windows | `%APPDATA%\woop\config.toml` |
 | macOS and Linux | `$XDG_CONFIG_HOME/woop/config.toml`, or `~/.config/woop/config.toml` |
 
-The file is optional; Woop never creates or changes it. Changes apply while Woop runs, within about two seconds: colours and the font at once in every pane, the shell in panes opened afterwards. If the file has a mistake, Woop keeps the settings it was using and shows the error at the top of the window until the file is fixed.
+The file is optional. The settings (Ctrl+, or Cmd+,) change it, one setting at a time, and keep the rest as it is written, comments included ([ADR 0036](adr/0036-settings-write-the-configuration.md)). Changes apply while Woop runs, within about two seconds: colours and the font at once in every pane, the shell in panes opened afterwards. If the file has a mistake, Woop keeps the settings it was using and shows the error at the top of the window until the file is fixed.
 
 Every setting is optional. A complete example:
 
@@ -39,7 +39,7 @@ ansi = [
 ]
 ```
 
-`cursor` is also the interface's accent: the focused pane and the chosen completion. The yellow of `ansi` (the fourth colour) marks notices. The raised surfaces of the tabs, the editor and the panels are derived from `background` and `foreground`. The colours of successful and failed commands come from the theme.
+`cursor` is also the interface's accent: the focused pane and the chosen completion. The yellow of `ansi` (the fourth colour) marks notices. The surfaces of the window, the editor and the menus are derived from `background` and `foreground`. The colour of failed commands comes from the theme.
 
 Unknown settings are reported as mistakes, so a misspelt name does not go unnoticed.
 
@@ -69,7 +69,7 @@ The decisions behind this are in [ADR 0020](adr/0020-toml-configuration.md).
 
 ## Agents
 
-Command-line agents run in sessions of their own: `+ Agent` at the bottom of the sidebar lists those installed, and choosing one opens it in the focused session's directory. Their sessions are shown as cards at the top of the sidebar. Without an `[[agents]]` list, Woop offers Claude Code (`claude`), Codex (`codex`) and Gemini (`gemini`) when their programs are found in `PATH`. A list replaces them:
+Command-line agents run in sessions of their own: `New agent` at the bottom of the sidebar lists those installed, and choosing one opens it in the focused session's directory. Their sessions are listed with the others, by project, with what they are doing. Without an `[[agents]]` list, Woop offers Claude Code (`claude`), Codex (`codex`) and Gemini (`gemini`) when their programs are found in `PATH`. A list replaces them:
 
 ```toml
 [[agents]]

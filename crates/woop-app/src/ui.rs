@@ -256,11 +256,11 @@ pub fn dots<'a, M: 'a>(
 }
 
 impl<M> canvas::Program<M> for Dots<M> {
-    type State = bool;
+    type State = (bool, Kept<Color>);
 
     fn update(
         &self,
-        lit: &mut bool,
+        (lit, _): &mut Self::State,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -282,7 +282,7 @@ impl<M> canvas::Program<M> for Dots<M> {
 
     fn mouse_interaction(
         &self,
-        _lit: &bool,
+        _state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
@@ -295,19 +295,19 @@ impl<M> canvas::Program<M> for Dots<M> {
 
     fn draw(
         &self,
-        lit: &bool,
+        (lit, kept): &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
         let color = if *lit { self.lit } else { self.color };
-        for step in [-5.0, 0.0, 5.0] {
-            let center = Point::new(bounds.width / 2.0 + step, bounds.height / 2.0);
-            frame.fill(&Path::circle(center, 1.4), color);
-        }
-        vec![frame.into_geometry()]
+        kept.draw(color, renderer, bounds.size(), |frame| {
+            for step in [-5.0, 0.0, 5.0] {
+                let center = Point::new(bounds.width / 2.0 + step, bounds.height / 2.0);
+                frame.fill(&Path::circle(center, 1.4), color);
+            }
+        })
     }
 }
 
@@ -576,21 +576,51 @@ struct Drawing {
     color: Color,
 }
 
+/// A drawing kept until what it shows changes.
+pub struct Kept<K> {
+    cache: canvas::Cache,
+    of: std::cell::Cell<Option<K>>,
+}
+
+impl<K> Default for Kept<K> {
+    fn default() -> Self {
+        Self {
+            cache: canvas::Cache::new(),
+            of: std::cell::Cell::new(None),
+        }
+    }
+}
+
+impl<K: Copy + PartialEq> Kept<K> {
+    fn draw(
+        &self,
+        of: K,
+        renderer: &Renderer,
+        size: iced::Size,
+        draw: impl FnOnce(&mut canvas::Frame),
+    ) -> Vec<canvas::Geometry> {
+        if self.of.replace(Some(of)) != Some(of) {
+            self.cache.clear();
+        }
+        vec![self.cache.draw(renderer, size, draw)]
+    }
+}
+
 impl<M> canvas::Program<M> for Drawing {
-    type State = ();
+    type State = Kept<(Icon, Color)>;
 
     fn draw(
         &self,
-        _state: &(),
+        kept: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        self.icon
-            .draw(&mut frame, Point::ORIGIN, bounds.width, self.color);
-        vec![frame.into_geometry()]
+        kept.draw((self.icon, self.color), renderer, bounds.size(), |frame| {
+            self.icon
+                .draw(frame, Point::ORIGIN, bounds.width, self.color);
+        })
     }
 }
 
