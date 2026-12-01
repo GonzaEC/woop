@@ -20,6 +20,9 @@ const MAX_CHARS: usize = 8_000;
 /// presses Enter at once has not read it.
 const TOO_SOON: Duration = Duration::from_millis(500);
 
+/// Height of the question without its text, and of what is around it.
+const CHROME: f32 = 180.0;
+
 /// What a key press leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -44,24 +47,50 @@ pub struct Ask {
     lines: usize,
     /// Part of the text is not shown.
     cut: bool,
-    opened: Instant,
+    /// When it was first drawn.
+    seen: Option<Instant>,
 }
 
-/// A character as it is shown: those that could make the text read
-/// differently from what it is, by their number.
-fn push_shown(line: &mut String, ch: char) {
-    match ch {
-        '\t' => line.push_str("    "),
-        ' '..='~' => line.push(ch),
-        // Letters with accents.
-        '\u{a1}'..='\u{24f}' if !completion::is_deceptive(ch) => line.push(ch),
-        _ => line.push_str(&format!("<U+{:04X}>", u32::from(ch))),
+/// Runs of spaces longer than this are shown as their number.
+const MAX_SPACES: usize = 8;
+
+/// Characters and lines that surely fit without scrolling.
+const FITS: (usize, usize) = (48, 12);
+
+/// A line as it is shown. What could make it read differently from what it
+/// is (characters that are invisible or look like others, tabs, which are
+/// keys, and spaces that push the rest away) is shown by its name.
+fn shown_line(source: &str) -> String {
+    let mut line = String::new();
+    let mut spaces = 0;
+    for ch in source.chars().chain(['\0']) {
+        if ch == ' ' {
+            spaces += 1;
+            continue;
+        }
+        if spaces > MAX_SPACES {
+            line.push_str(&format!("<{spaces} spaces>"));
+        } else {
+            line.extend(std::iter::repeat_n(' ', spaces));
+        }
+        spaces = 0;
+        match ch {
+            '\0' => {}
+            '\t' => line.push_str("<Tab>"),
+            '!'..='~' => line.push(ch),
+            // Signs that a code page turns into control characters.
+            '\u{a7}' | '\u{b6}' => line.push_str(&format!("<U+{:04X}>", u32::from(ch))),
+            // Letters with accents.
+            '\u{a1}'..='\u{24f}' if !completion::is_deceptive(ch) => line.push(ch),
+            _ => line.push_str(&format!("<U+{:04X}>", u32::from(ch))),
+        }
     }
+    line
 }
 
 impl Ask {
     /// The question for `text`, pasted into `pane`.
-    pub fn new(pane: u64, text: String, now: Instant) -> Self {
+    pub fn new(pane: u64, text: String) -> Self {
         // What would be sent, not what was copied.
         let plain = TerminalMode {
             bracketed_paste: false,
@@ -75,16 +104,11 @@ impl Ask {
         let mut cut = lines > MAX_LINES;
         let mut shown = Vec::new();
         for source in body.split('\r').take(MAX_LINES) {
-            let mut line = String::new();
-            for ch in source.chars() {
-                if room == 0 {
-                    cut = true;
-                    break;
-                }
-                room -= 1;
-                push_shown(&mut line, ch);
-            }
-            shown.push(line);
+            let length = source.chars().count();
+            let part: String = source.chars().take(room).collect();
+            cut |= length > room;
+            room = room.saturating_sub(length);
+            shown.push(shown_line(&part));
             if room == 0 {
                 cut |= shown.len() < lines;
                 break;
@@ -96,25 +120,55 @@ impl Ask {
             shown,
             lines,
             cut,
-            opened: now,
+            seen: None,
         }
+    }
+
+    /// It is on the screen.
+    pub fn seen(&mut self, now: Instant) {
+        self.seen.get_or_insert(now);
+    }
+
+    /// Whether it waits to be drawn.
+    pub fn is_unseen(&self) -> bool {
+        self.seen.is_none()
+    }
+
+    /// The user looks at it again: the time to read it starts over.
+    pub fn look_again(&mut self) {
+        self.seen = None;
+    }
+
+    /// Whether there was time to read it.
+    pub fn may_accept(&self, now: Instant) -> bool {
+        self.seen
+            .is_some_and(|seen| now.saturating_duration_since(seen) >= TOO_SOON)
+    }
+
+    /// Whether part of it may be below what is in view.
+    fn scrolls(&self) -> bool {
+        let rows = |line: &String| line.chars().count() / FITS.0 + 1;
+        self.shown.iter().map(rows).sum::<usize>() > FITS.1
     }
 
     /// A key was pressed. `repeat` if it is held down.
     pub fn key(&self, key: &Key, repeat: bool, now: Instant) -> Outcome {
         match key {
             Key::Named(Named::Escape) => Outcome::Cancel,
-            Key::Named(Named::Enter)
-                if !repeat && now.saturating_duration_since(self.opened) >= TOO_SOON =>
-            {
-                Outcome::Paste
-            }
+            Key::Named(Named::Enter) if !repeat && self.may_accept(now) => Outcome::Paste,
             _ => Outcome::Stay,
         }
     }
 
-    /// The question; `there` unless the session ended.
-    pub fn view(&self, font: Font, there: bool, style: ui::Style) -> Element<'_, Message> {
+    /// The question; `there` unless the session ended. `height` is that of
+    /// the window: the buttons always have room.
+    pub fn view(
+        &self,
+        font: Font,
+        there: bool,
+        height: f32,
+        style: ui::Style,
+    ) -> Element<'_, Message> {
         let title = if !there {
             "The session ended".to_owned()
         } else if self.lines == 1 {
@@ -152,14 +206,18 @@ impl Ask {
         let body = scrollable(container(lines).width(Length::Fill).padding([10.0, 16.0]))
             .direction(ui::scroll_down())
             .style(ui::scroll_style(style));
-        let body = container(body).max_height(320.0);
+        let body = container(body).max_height((height - CHROME).clamp(40.0, 320.0));
         let choice = |name: &'static str, color, message| {
             button(ui::label(name, ui::TEXT, color))
                 .on_press(message)
                 .padding([6.0, 12.0])
                 .style(ui::row_style(style, true))
         };
-        let hint = ui::label("Enter pastes \u{b7} Escape cancels", ui::SMALL, style.muted);
+        let hint = if self.scrolls() {
+            ui::label("There is more: scroll to read it", ui::SMALL, style.warning)
+        } else {
+            ui::label("Enter pastes \u{b7} Escape cancels", ui::SMALL, style.muted)
+        };
         let mut foot = row![
             container(hint).width(Length::Fill),
             choice("Cancel", style.text, Message::PasteCancel),
@@ -183,7 +241,7 @@ mod tests {
     use super::*;
 
     fn ask(text: &str) -> Ask {
-        Ask::new(1, text.to_owned(), Instant::now())
+        Ask::new(1, text.to_owned())
     }
 
     #[test]
@@ -206,6 +264,48 @@ mod tests {
     }
 
     #[test]
+    fn nothing_reads_as_something_else() {
+        assert_eq!(ask("rm fo\t\n").shown, ["rm fo<Tab>"]);
+        assert_eq!(ask("a  b\n").shown, ["a  b"]);
+        let pushed = format!("ls{}; rm x  \n", " ".repeat(3_000));
+        assert_eq!(ask(&pushed).shown, ["ls<3000 spaces>; rm x  "]);
+        assert_eq!(ask("\u{a7}\u{b6}\n").shown, ["<U+00A7><U+00B6>"]);
+        assert!(!ask("ls\nls\n").scrolls());
+        assert!(ask(&"x".repeat(1_000)).scrolls());
+        assert!(ask(&"x\n".repeat(20)).scrolls());
+    }
+
+    #[test]
+    fn the_buttons_have_room_in_the_smallest_window() {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::{layout, widget::Tree};
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Font::MONOSPACE,
+            iced::Pixels(14.0),
+            Some("tiny-skia"),
+        ))
+        .expect("software renderer");
+        let long = "x\n".repeat(30);
+        for text in ["ls\n", long.as_str()] {
+            let asked = ask(text);
+            for (width, height) in [(480.0, 320.0), (1100.0, 700.0)] {
+                let style = ui::Style::from(&crate::theme::Palette::default());
+                let mut view = asked.view(Font::MONOSPACE, true, height, style);
+                let mut tree = Tree::new(&view);
+                // Less the edges and the place of the panel in the window.
+                let room = iced::Size::new(width - 32.0, height - 48.0);
+                let limits = layout::Limits::new(iced::Size::ZERO, room);
+                let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                let parts = node.children()[0].children();
+                let foot = parts.last().expect("foot").bounds();
+                assert!(foot.height > 40.0, "{foot:?} in {height}");
+                assert!(foot.y + foot.height <= room.height, "{foot:?}");
+                assert!(parts[2].bounds().height >= 20.0, "text in {height}");
+            }
+        }
+    }
+
+    #[test]
     fn what_is_shown_is_bounded_and_says_so() {
         let many = ask(&"x\n".repeat(100_000));
         assert_eq!((many.shown.len(), many.lines), (MAX_LINES, 100_000));
@@ -220,15 +320,18 @@ mod tests {
 
     #[test]
     fn enter_pastes_only_if_pressed_after_there_was_time_to_read() {
-        let asked = ask("ls\n");
+        let mut asked = ask("ls\n");
+        let opened = Instant::now();
+        assert!(!asked.may_accept(opened + TOO_SOON), "not drawn yet");
+        asked.seen(opened);
         let enter = Key::Named(Named::Enter);
-        let soon = asked.opened + TOO_SOON - Duration::from_millis(1);
-        let later = asked.opened + TOO_SOON;
+        let soon = opened + TOO_SOON - Duration::from_millis(1);
+        let later = opened + TOO_SOON;
         assert_eq!(asked.key(&enter, false, soon), Outcome::Stay);
         assert_eq!(asked.key(&enter, true, later), Outcome::Stay);
         assert_eq!(asked.key(&enter, false, later), Outcome::Paste);
         let escape = Key::Named(Named::Escape);
-        assert_eq!(asked.key(&escape, false, asked.opened), Outcome::Cancel);
+        assert_eq!(asked.key(&escape, false, opened), Outcome::Cancel);
         let other = Key::Character("y".into());
         assert_eq!(asked.key(&other, false, later), Outcome::Stay);
     }

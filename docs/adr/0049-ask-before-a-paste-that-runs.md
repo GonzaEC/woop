@@ -1,6 +1,6 @@
 # 0049. Ask before a paste that runs
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0050](0050-believe-the-paste-mode-only-from-who-set-it.md)
 - **Date:** 2026-12-01
 
 ## Context

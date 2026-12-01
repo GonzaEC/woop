@@ -15,12 +15,12 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 ## Pending reviews and measurements
 
 - Before each release: newer versions of `cargo-deny`, which nothing proposes (ADR 0045).
-- A security review of the fixes of ADR 0048.
-- A security review of the question before a paste (ADR 0049).
+- A security review of the fixes of ADR 0050.
 - Contrast of secondary text in each theme.
 
 ## Pending manual tests
 
+- A command of several lines from the editor in PowerShell, also after printing the sequence of the bracketed paste mode.
 - The question before a paste, in `cmd.exe` and in a program that reads lines: how it looks in both themes, Enter at once and held, Escape, both buttons, a click outside, and many and very long lines.
 - Copying from the palette what is selected in the editor and an output; the notice of a pane without the integration.
 - Typing while a session ends by itself, and Escape held on each panel. A shell or agent that is an alias of the system's store, and one that is a batch file.

@@ -10,7 +10,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Osc52, TermMode};
-use alacritty_terminal::vte::ansi::{Processor, Timeout};
+use alacritty_terminal::vte::ansi::{Handler, NamedPrivateMode, Processor, Timeout};
 
 use crate::blocks::{self, Block, BlockList, BlockRows, ViewLine};
 use crate::marks::{Mark, MarkScanner};
@@ -290,7 +290,13 @@ impl Terminal {
                 _ => None,
             };
             match mark {
-                Mark::OutputStart => self.command_running = true,
+                Mark::OutputStart => {
+                    self.command_running = true;
+                    // Left on by what ran before, or printed: the command
+                    // that starts now has not asked for it.
+                    let mode = NamedPrivateMode::BracketedPaste.into();
+                    Handler::unset_private_mode(&mut self.term, mode);
+                }
                 Mark::CommandFinished(_) | Mark::PromptStart => self.command_running = false,
                 _ => {}
             }
@@ -1123,6 +1129,20 @@ mod tests {
         assert!(title.starts_with("abc"));
         assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
         assert!(!title.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn a_mode_left_on_is_not_that_of_the_next_command() {
+        for end in ["\x07", "\x1b\\"] {
+            let mut terminal = Terminal::new(TerminalSize::new(5, 20));
+            terminal.advance(b"\x1b[?2004h");
+            assert!(terminal.mode().bracketed_paste);
+            terminal.advance(format!("\x1b]133;C{end}x").as_bytes());
+            assert!(!terminal.mode().bracketed_paste);
+            assert_eq!(terminal.screen_text().trim_end(), "x");
+            terminal.advance(b"\x1b[?2004h");
+            assert!(terminal.mode().bracketed_paste, "the command's own");
+        }
     }
 
     #[test]

@@ -42,7 +42,7 @@ const PIECE: usize = 1024;
 /// Most input waiting for the process at once. Writes are done on a
 /// separate thread, because they block while the process is not reading;
 /// beyond this backlog, new input is refused instead of piling up.
-const MAX_PENDING_INPUT: usize = 16 * 1024 * 1024;
+pub const MAX_PENDING_INPUT: usize = 16 * 1024 * 1024;
 
 /// Most bytes of replies to terminal queries written per pump. Replies are
 /// produced by program output, so a flood of queries must not turn into an

@@ -133,11 +133,43 @@ pub fn encode_paste(text: &str, mode: TerminalMode) -> Vec<u8> {
     }
 }
 
+/// Whether `ch` may act in an application even if it was not asked for: on
+/// Windows, programs that read the console in an older code page are given
+/// control characters for these, a carriage return and Escape among them.
+fn acts(ch: char) -> bool {
+    cfg!(windows)
+        && matches!(
+            ch,
+            '\u{2190}'..='\u{2195}'
+                | '\u{203c}'
+                | '\u{21a8}'
+                | '\u{221f}'
+                | '\u{2302}'
+                | '\u{25ac}'
+                | '\u{25b2}'
+                | '\u{25ba}'
+                | '\u{25bc}'
+                | '\u{25c4}'
+                | '\u{25cb}'
+                | '\u{25d8}'
+                | '\u{25d9}'
+                | '\u{263a}'..='\u{263c}'
+                | '\u{2640}'
+                | '\u{2642}'
+                | '\u{2660}'
+                | '\u{2663}'
+                | '\u{2665}'
+                | '\u{2666}'
+                | '\u{266a}'
+                | '\u{266b}'
+        )
+}
+
 /// Whether pasting `text` would run it: it has line breaks, and the
 /// application did not ask to be told what is pasted, so that each of them
 /// reaches it as Enter does.
 pub fn runs_when_pasted(text: &str, mode: TerminalMode) -> bool {
-    !mode.bracketed_paste && text.contains(['\r', '\n'])
+    !mode.bracketed_paste && text.contains(|ch| matches!(ch, '\r' | '\n') || acts(ch))
 }
 
 /// Encodes a command written in Woop's editor and submitted with Enter: the
@@ -313,6 +345,15 @@ mod tests {
         assert_eq!(encode(Key::F(1), NONE), b"\x1bOP");
         assert_eq!(encode(Key::F(5), NONE), b"\x1b[15~");
         assert_eq!(encode(Key::F(12), CTRL), b"\x1b[24;5~");
+    }
+
+    #[test]
+    fn what_a_code_page_turns_into_control_characters_is_asked_about() {
+        for ch in ['\u{25d9}', '\u{266a}', '\u{2190}', '\u{2665}'] {
+            let text = format!("a{ch}b");
+            assert_eq!(runs_when_pasted(&text, normal()), cfg!(windows), "{ch}");
+        }
+        assert!(!runs_when_pasted("caf\u{e9} \u{2022} \u{a7}", normal()));
     }
 
     #[test]

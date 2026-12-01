@@ -158,6 +158,8 @@ pub struct Pane {
     notice: Option<&'static str>,
     /// Text that was pasted and that the user is to be asked about.
     to_ask: Option<String>,
+    /// It runs `cmd.exe`.
+    is_cmd: bool,
     #[cfg(test)]
     written: Vec<Vec<u8>>,
     /// The keyboard shortcuts in effect (ADR 0021).
@@ -268,6 +270,7 @@ impl Pane {
             panel_lines: 1,
             notice: None,
             to_ask: None,
+            is_cmd: false,
             #[cfg(test)]
             written: Vec::new(),
             bindings,
@@ -877,26 +880,49 @@ impl Pane {
         };
     }
 
-    /// Whether pasting `text` could run it: it has line breaks, and nothing
-    /// says that the program tells a paste from keys. Output can turn that
-    /// mode on, so at the prompt of a shell that never does it counts for
-    /// nothing.
-    fn may_run(&self, text: &str) -> bool {
+    /// The terminal's mode, as far as it can be believed. At the prompt of
+    /// PowerShell, which never asks to be told what is pasted, something it
+    /// printed did: told all the same, it would put the lines one above the
+    /// other and run them backwards (ADR 0050).
+    fn mode(&self) -> woop_term::TerminalMode {
         let terminal = self.session.terminal();
+        let mut mode = terminal.mode();
         let at_prompt = self.integration && !terminal.command_running();
-        let forged = at_prompt && self.shell == Some(Shell::PowerShell);
-        input::runs_when_pasted(text, terminal.mode())
-            || forged && input::runs_when_pasted(text, woop_term::TerminalMode::default())
+        if at_prompt && self.shell == Some(Shell::PowerShell) {
+            mode.bracketed_paste = false;
+        }
+        mode
+    }
+
+    /// Whether pasting `text` could run it: it has line breaks, and nothing
+    /// says that the program tells a paste from keys. `cmd.exe` never does,
+    /// and does not say when a program of its own runs, so it counts for
+    /// nothing there.
+    fn may_run(&self, text: &str) -> bool {
+        let mut mode = self.mode();
+        mode.bracketed_paste &= !self.is_cmd;
+        input::runs_when_pasted(text, mode)
+    }
+
+    /// The program the session was started with.
+    pub fn runs(&mut self, program: &str) {
+        let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+        let name = name.to_ascii_lowercase();
+        self.is_cmd = matches!(name.as_str(), "cmd" | "cmd.exe");
     }
 
     /// Pastes text into the shell, as on the grid, or leaves it to be asked
     /// about if it could run. Returns whether it was sent.
     fn paste_into_shell(&mut self, text: String, confirmed: bool) -> bool {
+        if text.len() > woop_term::MAX_PENDING_INPUT {
+            self.notice = Some("That is too much to paste at once");
+            return false;
+        }
         if !confirmed && self.may_run(&text) {
             self.to_ask = Some(text);
             return false;
         }
-        let bytes = input::encode_paste(&text, self.session.terminal().mode());
+        let bytes = input::encode_paste(&text, self.mode());
         self.scroll_to_bottom();
         let sent = self.write(&bytes);
         if !sent {
@@ -1054,7 +1080,7 @@ impl Pane {
     }
 
     fn editor_key(&mut self, key: EditorKey, history: &mut History) -> Task<Message> {
-        let mode = self.session.terminal().mode();
+        let mode = self.mode();
         match key {
             EditorKey::Submit => {
                 // Output may have moved the cursor since the editor turned
@@ -1472,6 +1498,15 @@ impl Pane {
     #[cfg(test)]
     pub fn text_for_tests(&self) -> String {
         self.editor.text()
+    }
+
+    #[cfg(test)]
+    pub fn submit_for_tests(&mut self, text: &str, history: &mut History) {
+        self.set_editor_text(text);
+        self.turn_editor_on_for_tests();
+        // Asked to confirm, since no prompt is on the screen.
+        drop(self.editor_key(EditorKey::Submit, history));
+        drop(self.editor_key(EditorKey::Submit, history));
     }
 
     /// Copies the output of block `id`. Selected only to read it: left so,

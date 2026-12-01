@@ -240,8 +240,8 @@ fn check_program(
 }
 
 /// Keeps `program` from being replaced or removed while it is started: with
-/// it gone, the library would look for another file. Programs that may not
-/// be read, and aliases of the store, which cannot, are started unkept.
+/// it gone, the library would look for another file. Aliases of the store,
+/// which cannot be kept, are started without it.
 #[cfg(windows)]
 fn keep(program: &std::path::Path) -> std::result::Result<Option<std::fs::File>, String> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -251,17 +251,25 @@ fn keep(program: &std::path::Path) -> std::result::Result<Option<std::fs::File>,
     const SHARING_VIOLATION: i32 = 32;
     const CANNOT_ACCESS: i32 = 1920;
     // Something that looks at new files, such as an antivirus, is soon done.
+    /// The right to run it, and to wait for it.
+    const EXECUTE: u32 = 0x10_0020;
+    let mut may_read = true;
     for attempt in 0.. {
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ)
-            .open(program);
-        let error = match opened {
+        let mut how = std::fs::OpenOptions::new();
+        if may_read {
+            how.read(true);
+        } else {
+            how.access_mode(EXECUTE);
+        }
+        let error = match how.share_mode(SHARE_READ).open(program) {
             Ok(file) => return Ok(Some(file)),
             Err(error) => error,
         };
         match error.raw_os_error() {
-            Some(ACCESS_DENIED | CANNOT_ACCESS) => return Ok(None),
+            // Also what the system says of a file that is being deleted,
+            // which may not be run either.
+            Some(ACCESS_DENIED) if may_read => may_read = false,
+            Some(CANNOT_ACCESS) => return Ok(None),
             Some(SHARING_VIOLATION) if attempt < 5 => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -785,6 +793,70 @@ mod tests {
         let long = vec!["a".repeat(9_000).into()];
         assert!(check_program("C:\\x.cmd".as_ref(), &long).is_err());
         assert!(check_program("C:\\x.exe".as_ref(), &long).is_ok());
+    }
+
+    /// Runs `script` in Windows PowerShell and gives what it prints.
+    #[cfg(windows)]
+    fn powershell(script: &str) -> String {
+        let output = std::process::Command::new(
+            find_program("powershell.exe").expect("Windows PowerShell is installed"),
+        )
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .expect("run");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_whose_deletion_is_pending_is_not_started() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = dir_with_program("pending", "pending.exe");
+        let program = dir.join("pending.exe");
+        const DELETE: u32 = 0x1_0000;
+        // Another handle keeps it there once it is marked as deleted.
+        let open = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(7)
+            .open(&program)
+            .expect("open");
+        let path = program.display();
+        // The older way to delete, after which the name goes on being there.
+        let script = format!(
+            r#"Add-Type 'using System; using System.Runtime.InteropServices;
+public class K {{
+ [DllImport("kernel32", CharSet=CharSet.Unicode)] public static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+ [DllImport("kernel32")] public static extern bool SetFileInformationByHandle(IntPtr h, int c, ref int v, uint n);
+ [DllImport("kernel32")] public static extern bool CloseHandle(IntPtr h); }}'
+$h = [K]::CreateFileW('{path}', 0x10000, 7, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero); $one = 1
+[K]::SetFileInformationByHandle($h, 4, [ref]$one, 4); [void][K]::CloseHandle($h)"#
+        );
+        assert!(powershell(&script).contains("True"));
+        let read = std::fs::File::open(&program).expect_err("pending");
+        assert_eq!(read.raw_os_error(), Some(5), "as if it might not be read");
+        assert!(keep(&program).is_err());
+        drop(open);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_may_only_be_run_is_kept() {
+        let dir = dir_with_program("unreadable", "unreadable.exe");
+        let program = dir.join("unreadable.exe");
+        // The rights to read and to run are different ones.
+        let path = program.display();
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; $a = [IO.File]::GetAccessControl('{path}'); $me = [Security.Principal.WindowsIdentity]::GetCurrent().User; \
+             $r = New-Object Security.AccessControl.FileSystemAccessRule($me, 'ReadData', 'Deny'); \
+             $a.AddAccessRule($r); [IO.File]::SetAccessControl('{path}', $a); 'done'"
+        );
+        assert!(powershell(&script).contains("done"));
+        assert!(std::fs::File::open(&program).is_err());
+        let kept = keep(&program).expect("may be run");
+        assert!(kept.is_some());
+        assert!(std::fs::remove_file(&program).is_err(), "kept");
+        drop(kept);
+        std::fs::remove_file(&program).expect("no longer kept");
     }
 
     #[cfg(windows)]

@@ -24,7 +24,7 @@ pub use blocks::{Block, BlockRows, BlockState, ScreenBlock};
 pub use screen::{Cell, CellStyle, Color, Cursor, CursorShape, Screen};
 pub use search::{Found, MAX_QUERY_CHARS, Query};
 pub use selection::{SelectionKind, SelectionPoint};
-pub use session::Session;
+pub use session::{MAX_PENDING_INPUT, Session};
 pub use terminal::{
     CursorPosition, MIN_COLUMNS, Terminal, TerminalEvent, TerminalMode, TerminalSize,
 };
