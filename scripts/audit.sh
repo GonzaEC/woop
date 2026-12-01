@@ -33,6 +33,7 @@ if cargo deny --version > /dev/null 2>&1; then
 else
     echo "dependencies             SKIPPED (cargo-deny is not installed)" | tee -a "$summary"
 fi
+check measure cargo run --release -p woop-term --example measure
 export PROPTEST_CASES="$cases"
 check search-term-release cargo test --release -p woop-term --test robustness
 check search-app-release cargo test --release -p woop-app -p woop-config

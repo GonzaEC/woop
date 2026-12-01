@@ -60,6 +60,16 @@ enum State {
     Csi,
 }
 
+/// A mark found in a piece of output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// Just after its last byte.
+    pub(crate) end: usize,
+    pub(crate) mark: Mark,
+    /// Its first byte, if all of it is in the piece.
+    pub(crate) start: Option<usize>,
+}
+
 /// Incremental scanner for OSC 133 marks.
 pub(crate) struct MarkScanner {
     state: State,
@@ -81,6 +91,8 @@ pub(crate) struct MarkScanner {
     takes_pastes: bool,
     /// A prompt was marked.
     prompted: bool,
+    /// Where the sequence being read starts, if it is in this scan.
+    osc_start: Option<usize>,
     /// The working directory reported by the last accepted prompt mark,
     /// until taken (ADR 0022): `Some(None)` when that mark had no usable
     /// one.
@@ -116,6 +128,7 @@ impl Default for MarkScanner {
             token: None,
             takes_pastes: true,
             prompted: false,
+            osc_start: None,
             directory: None,
             places: Vec::new(),
             notice: None,
@@ -186,9 +199,10 @@ impl MarkScanner {
     /// Scans `bytes` and returns each mark found, with the index just after
     /// its terminator. Feeding the emulator up to that index and then
     /// handling the mark keeps marks in step with the text around them.
-    pub(crate) fn scan(&mut self, bytes: &[u8]) -> Vec<(usize, Mark)> {
+    pub(crate) fn scan(&mut self, bytes: &[u8]) -> Vec<Found> {
         let mut marks = Vec::new();
         self.places.clear();
+        self.osc_start = None;
         for (index, &byte) in bytes.iter().enumerate() {
             self.state = match (self.state, byte) {
                 (State::Ground, ESC) => State::Escape,
@@ -196,6 +210,10 @@ impl MarkScanner {
                 // An ESC inside an OSC also ends it and starts a new
                 // sequence, except for the `ESC \` terminator handled below.
                 (State::Escape | State::OscEscape | State::SkipEscape, b']') => {
+                    // Right after its ESC, and whole in these bytes: nothing
+                    // else is inside it.
+                    let escape = index.checked_sub(1).filter(|&at| bytes[at] == ESC);
+                    self.osc_start = escape;
                     self.payload.clear();
                     State::Osc
                 }
@@ -206,7 +224,11 @@ impl MarkScanner {
                     State::Csi
                 }
                 (State::Escape | State::OscEscape | State::SkipEscape, b'c') => {
-                    marks.push((index + 1, Mark::HistoryCleared));
+                    marks.push(Found {
+                        end: index + 1,
+                        mark: Mark::HistoryCleared,
+                        start: None,
+                    });
                     State::Ground
                 }
                 // C0 controls, DEL and high bytes do not end an escape
@@ -224,7 +246,11 @@ impl MarkScanner {
                     // Only the first parameter counts, as a number: `3J`,
                     // `03J`, `3;J` and `3:1J` all erase the scrollback.
                     if byte == b'J' && !self.csi_other && self.csi_first == 3 {
-                        marks.push((index + 1, Mark::HistoryCleared));
+                        marks.push(Found {
+                            end: index + 1,
+                            mark: Mark::HistoryCleared,
+                            start: None,
+                        });
                     }
                     State::Ground
                 }
@@ -251,7 +277,11 @@ impl MarkScanner {
                 (State::Csi, _) => State::Csi,
                 (State::Osc, BEL) => {
                     if let Some(mark) = self.end_osc() {
-                        marks.push((index + 1, mark));
+                        marks.push(Found {
+                            end: index + 1,
+                            mark,
+                            start: self.osc_start,
+                        });
                     }
                     State::Ground
                 }
@@ -267,7 +297,11 @@ impl MarkScanner {
                 }
                 (State::OscEscape, b'\\') => {
                     if let Some(mark) = self.end_osc() {
-                        marks.push((index + 1, mark));
+                        marks.push(Found {
+                            end: index + 1,
+                            mark,
+                            start: self.osc_start,
+                        });
                     }
                     State::Ground
                 }
@@ -277,7 +311,11 @@ impl MarkScanner {
                 (State::Skip, _) => {
                     self.osc_len += 1;
                     if self.osc_len >= MAX_OSC_BYTES {
-                        marks.push((index + 1, Mark::SequenceTooLong));
+                        marks.push(Found {
+                            end: index + 1,
+                            mark: Mark::SequenceTooLong,
+                            start: None,
+                        });
                         State::Ground
                     } else {
                         State::Skip
@@ -425,7 +463,16 @@ mod tests {
 
     fn scan(chunks: &[&[u8]]) -> Vec<Vec<(usize, Mark)>> {
         let mut scanner = MarkScanner::default();
-        chunks.iter().map(|chunk| scanner.scan(chunk)).collect()
+        chunks
+            .iter()
+            .map(|chunk| {
+                scanner
+                    .scan(chunk)
+                    .into_iter()
+                    .map(|found| (found.end, found.mark))
+                    .collect()
+            })
+            .collect()
     }
 
     #[test]
@@ -635,7 +682,11 @@ mod tests {
         scanner.require_token(b"t0k");
         let bytes = b"\x1b]133;A\x07\x1b]133;A;woop=t0k\x07\x1b[3J";
         assert_eq!(
-            scanner.scan(bytes),
+            scanner
+                .scan(bytes)
+                .iter()
+                .map(|found| (found.end, found.mark))
+                .collect::<Vec<_>>(),
             [
                 (bytes.len() - 4, Mark::PromptStart),
                 // History clears are not marks and need no token.

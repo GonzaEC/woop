@@ -185,6 +185,7 @@ impl Screen {
         term: &Term<T>,
         view: &[ViewLine],
         cols: usize,
+        mut cells: Vec<Cell>,
     ) -> Self {
         let rows = view.len();
         let content = term.renderable_content();
@@ -206,7 +207,10 @@ impl Screen {
 
         let grid = term.grid();
         let grid_cols = grid.columns().min(cols);
-        let mut cells = vec![Cell::default(); rows * cols];
+        // A large one comes straight from the system, which fills it with
+        // zeroes page by page: reused, it costs a third.
+        cells.clear();
+        cells.resize(rows * cols, Cell::default());
         let mut wrapped = vec![false; rows];
         for (row, entry) in view.iter().enumerate() {
             let line = match *entry {

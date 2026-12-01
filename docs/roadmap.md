@@ -13,7 +13,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
 - [x] **Robustness tests.** Property-based tests showing that the emulator, the mark scanner and the input encoders never panic or hang on arbitrary input ([ADR 0014](adr/0014-property-based-robustness-tests.md)).
 - [x] **Replies off the interface thread.** Input, paste and replies to terminal queries are written by a dedicated thread with a bounded backlog, and replies are limited per pump, so a process that does not read its input cannot stall the window ([ADR 0015](adr/0015-write-input-on-a-dedicated-thread.md)).
 - [x] **Signed shell integration marks.** Marks count only if they carry a per-session token that Woop passes to its integration scripts, so displayed files, remote hosts and background jobs cannot forge blocks or exit codes, or turn the command editor on or off ([ADR 0018](adr/0018-per-session-mark-token.md)).
-- [ ] **Benchmarks.** Measured throughput of parsing and snapshotting, startup time and memory use in release builds, tracked over time.
+- [x] **Benchmarks.** The core is measured by `crates/woop-term/examples/measure.rs`, which the audit runs: throughput, snapshots and search. Startup and memory of the window are measured by hand before a release.
 
 ## Left before the first release
 
@@ -30,15 +30,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 3. Performance and memory
 
-- [ ] Benchmarks (above), run by `scripts/audit.sh`.
-- [ ] One budget for the history of every pane: each keeps up to 10,000 lines, about 60 MB at 200 columns when full.
-- [ ] One budget per frame for panes that flood at once, the focused one first.
-- [ ] `Terminal::screen` at 100x300 takes eight times what it takes at 50x200: find out why. The used rows are found in the same walk, and the folds are kept between snapshots.
-- [ ] The caret of the editor redraws twice per second at an idle prompt: measure it, or draw one that does not.
-- [ ] Sessions are restored one at a time, the shown one first; what is remembered is written off the interface thread.
-- [ ] A frame with 32 sessions costs 0.9 to 2.4 ms more than before the studio interface.
-- [ ] Marks are formatted by the emulator for a message it never prints, which caps output heavy in them at about 30 MB/s.
-- [ ] History matching at its worst takes 360 µs; the files of specifications have no total limit.
+- [x] Done: one budget of history and one of time for all the panes, snapshots, marks, restoring, remembering and a benchmark ([ADR 0054](adr/0054-share-the-time-and-the-memory.md)).
 
 ### 4. Tests and upkeep
 
@@ -65,6 +57,9 @@ Accepted as they are, with the reason:
 - A symbol whose trial the system interrupted is remembered as slow until the font changes, and a pane that always prints unknown symbols can delay those of others: the budget keeps the window responsive.
 - The nesting check before parsing a specification can be fooled; the TOML parser's own limit still refuses such files (tested).
 - The thread that watches the configuration lives as long as the program.
+- The editor's caret redraws the window twice per second, only while it has the focus.
+- A frame with 32 sessions costs 0.9 to 2.4 ms more than before the studio interface: building only those that changed needs a dependency.
+- Matching the history takes 360 µs at its worst, and a snapshot with 2,000 collapsed blocks half again as much as without them.
 - Windows: the owner and access rights of the configuration are not looked at, and a replaced `config.toml` takes those of its directory. The standard library does neither.
 - The bits of a session's token come from a hash keyed by the system, not from the system directly: no output of it is known before.
 - Windows: a shell starts in the directory of its session, where libraries could be planted. With one under the name of each of the system's 3,525, PowerShell, `cmd.exe` and Git Bash loaded none.

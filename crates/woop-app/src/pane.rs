@@ -8,8 +8,8 @@ use iced::widget::text_editor::{self, Content};
 use iced::widget::{canvas, column, container, stack};
 use iced::{Element, Length, Task, clipboard};
 use woop_term::{
-    Found, Query, Screen, SelectionKind, SelectionPoint, Session, Terminal, TerminalEvent,
-    TerminalSize, input,
+    Found, Query, Screen, SelectionKind, SelectionPoint, Session, TerminalEvent, TerminalSize,
+    input,
 };
 
 use woop_term::shell_integration::Shell;
@@ -185,6 +185,8 @@ pub struct Pane {
     used_rows: usize,
     /// Rows of the history shown where those of the hidden prompt would be.
     above: Option<Screen>,
+    /// Lines of scrollback it keeps.
+    history_lines: usize,
     /// The shift and focus the cached drawing was made with.
     drawn: std::cell::Cell<Option<(usize, bool)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
@@ -284,6 +286,7 @@ impl Pane {
             listing: false,
             used_rows: 0,
             above: None,
+            history_lines: 10_000,
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
             search: None,
@@ -468,13 +471,9 @@ impl Pane {
     /// output, also while the pane is not shown: the snapshot drawn from is
     /// then only taken once it is `shown` again, since it costs far more than
     /// a small update of the screen.
-    pub fn process_output(&mut self, shown: bool) -> Task<Message> {
+    pub fn process_output(&mut self, shown: bool, limit: std::time::Duration) -> Task<Message> {
         let was_active = self.editor_active();
-        let pumped = if shown {
-            self.session.pump()
-        } else {
-            self.session.pump_hidden()
-        };
+        let pumped = self.session.pump_within(limit);
         let events = match pumped {
             Ok(events) => events,
             Err(error) => {
@@ -931,6 +930,15 @@ impl Pane {
     /// Says something until a key is typed.
     pub fn tell(&mut self, notice: &'static str) {
         self.notice = Some(notice);
+    }
+
+    /// Keeps about `lines` of scrollback.
+    pub fn keep_history(&mut self, lines: usize) {
+        if std::mem::replace(&mut self.history_lines, lines) == lines {
+            return;
+        }
+        self.session.terminal_mut().set_history_lines(lines);
+        self.stale = true;
     }
 
     /// The program the session was started with.
@@ -1582,6 +1590,11 @@ impl Pane {
         drop(self.after_change(Task::none(), was_active, false));
     }
 
+    #[cfg(test)]
+    pub fn history_for_tests(&self) -> usize {
+        self.history_lines
+    }
+
     /// Copies the output of block `id`. Selected only to read it: left so,
     /// the next Ctrl+C would copy it again instead of interrupting.
     fn copy_output(&mut self, id: u64) -> Task<Message> {
@@ -1871,7 +1884,7 @@ impl Pane {
 
     fn refresh(&mut self) {
         self.stale = false;
-        self.screen = Terminal::screen(self.session.terminal());
+        self.session.terminal().screen_into(&mut self.screen);
         self.used_rows = crate::view::used_rows(&self.screen);
         self.above = self.read_above();
         self.read_strip();
