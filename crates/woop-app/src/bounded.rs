@@ -15,6 +15,10 @@ const MAX_THREADS: usize = 16;
 pub static DIRECTORIES: AtomicUsize = AtomicUsize::new(0);
 /// See [`DIRECTORIES`].
 pub static PROGRAMS: AtomicUsize = AtomicUsize::new(0);
+/// See [`DIRECTORIES`]: those of the sessions that are opened again.
+pub static REMEMBERED: AtomicUsize = AtomicUsize::new(0);
+/// See [`DIRECTORIES`]: the searches for agents.
+pub static AGENTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts a thread for as long as it runs, however it ends.
 struct Running(&'static AtomicUsize);
@@ -32,6 +36,25 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Starts `work` on a thread of its own, unless `most` of `count` run
+/// already. Returns whether it started.
+pub fn start(
+    count: &'static AtomicUsize,
+    most: usize,
+    work: impl FnOnce() + Send + 'static,
+) -> bool {
+    let Some(running) = Running::start(count, most) else {
+        return false;
+    };
+    std::thread::Builder::new()
+        .name("woop-bounded".to_owned())
+        .spawn(move || {
+            let _running = running;
+            work();
+        })
+        .is_ok()
 }
 
 /// What `work` gives, unless it takes longer than `limit`: then it goes on
@@ -57,6 +80,25 @@ pub fn within<T: Send + 'static>(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn no_more_than_so_many_run_at_once() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let (release, wait) = mpsc::channel::<()>();
+        let (ended, end) = mpsc::channel();
+        assert!(start(&COUNT, 1, move || {
+            let _ = wait.recv();
+            let _ = ended.send(());
+        }));
+        assert!(!start(&COUNT, 1, || {}));
+        drop(release);
+        end.recv_timeout(Duration::from_secs(10)).expect("ended");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !start(&COUNT, 1, || {}) {
+            assert!(Instant::now() < deadline, "it ended, so another may start");
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn work_that_never_ends_is_left_behind_and_its_threads_are_bounded() {

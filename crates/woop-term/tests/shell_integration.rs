@@ -352,6 +352,64 @@ fn zsh_marks_blocks() {
     );
 }
 
+/// A configuration that exports the prompt gives no program the token.
+#[cfg(unix)]
+fn an_exported_prompt_has_no_token(command: ShellCommand) {
+    let mut session = start(command);
+    run_block(&mut session, "export PS1; echo exported");
+    let (_, code) = run_block(
+        &mut session,
+        "printenv PS1 | grep -c 'woop=[0-9a-f]' | sed 's/^/found /'",
+    );
+    assert_eq!(code, Some(0));
+    let screen = session.terminal().screen_text();
+    assert!(
+        screen.lines().any(|line| line.trim_end() == "found 0"),
+        "{screen}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_exports_no_token_with_the_prompt() {
+    if in_path("bash") {
+        an_exported_prompt_has_no_token(
+            ShellCommand::new("bash").env("HOME", empty_home("bash-export")),
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn zsh_exports_no_token_with_the_prompt() {
+    if in_path("zsh") {
+        an_exported_prompt_has_no_token(
+            ShellCommand::new("zsh").env("HOME", empty_home("zsh-export")),
+        );
+    }
+}
+
+/// bash 3.2 (macOS) says that it never asks for bracketed paste; later ones
+/// do not.
+#[test]
+#[cfg(unix)]
+fn bash_says_whether_it_takes_pastes() {
+    if !in_path("bash") {
+        return;
+    }
+    let mut session = start(ShellCommand::new("bash").env("HOME", empty_home("bash-paste")));
+    run_block(
+        &mut session,
+        "echo \"v$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))\"",
+    );
+    let screen = session.terminal().screen_text();
+    let version = screen
+        .lines()
+        .find_map(|line| line.trim_end().strip_prefix('v')?.parse::<u32>().ok())
+        .expect("version");
+    assert_eq!(session.terminal().prompt_takes_pastes(), version >= 404);
+}
+
 /// A fresh home directory, so the user's own configuration does not affect
 /// the test.
 #[cfg(unix)]

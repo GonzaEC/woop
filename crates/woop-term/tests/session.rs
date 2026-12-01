@@ -136,3 +136,12 @@ fn writing_never_blocks_the_caller() {
         .expect("writing 2 MiB blocked the caller");
     assert!(elapsed < Duration::from_secs(2), "writing took {elapsed:?}");
 }
+
+#[test]
+fn a_session_started_without_the_integration_takes_no_marks() {
+    let mut session = Session::spawn(&idle_process(), size()).expect("spawn");
+    session
+        .terminal_mut()
+        .advance(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert!(session.terminal().blocks().is_empty());
+}

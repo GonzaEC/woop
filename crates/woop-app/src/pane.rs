@@ -888,7 +888,8 @@ impl Pane {
         let terminal = self.session.terminal();
         let mut mode = terminal.mode();
         let at_prompt = self.integration && !terminal.command_running();
-        if at_prompt && self.shell == Some(Shell::PowerShell) {
+        let never = self.shell == Some(Shell::PowerShell) || !terminal.prompt_takes_pastes();
+        if at_prompt && never {
             mode.bracketed_paste = false;
         }
         mode
@@ -1507,6 +1508,16 @@ impl Pane {
         // Asked to confirm, since no prompt is on the screen.
         drop(self.editor_key(EditorKey::Submit, history));
         drop(self.editor_key(EditorKey::Submit, history));
+    }
+
+    /// A prompt mark, as the shell's integration prints it.
+    #[cfg(test)]
+    pub fn prompt_for_tests(&mut self, mark: &[u8]) {
+        let token = woop_term::shell_integration::MarkToken::generate();
+        let terminal = self.session.terminal_mut();
+        terminal.require_mark_token(&token);
+        let kind = String::from_utf8_lossy(mark);
+        terminal.advance(format!("\x1b]133;{kind};woop={}\x07", token.as_str()).as_bytes());
     }
 
     /// Copies the output of block `id`. Selected only to read it: left so,

@@ -249,14 +249,19 @@ fn write_files(files: &[(&str, &str)]) -> Option<PathBuf> {
 
 /// Writes `files` into `dir`, creating it if needed. On Unix the directory
 /// and the files are made private to the user (modes 700 and 600), also
-/// when they already existed with wider permissions: the shell runs these
-/// files at start-up, so nobody else may be able to change them.
+/// when they already existed with wider permissions, and nobody else may be
+/// able to change the directories above: the shell runs these files at
+/// start-up. A link in the place of a file is replaced, never followed.
 fn write_files_in(dir: &Path, files: &[(&str, &str)]) -> io::Result<()> {
     create_private_dir(dir)?;
+    if !only_the_user_writes(dir) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     for (name, contents) in files {
         let path = dir.join(name);
+        let regular = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file());
         // Skip the write when the file is already up to date.
-        if fs::read_to_string(&path).ok().as_deref() != Some(*contents) {
+        if !regular || fs::read_to_string(&path).ok().as_deref() != Some(*contents) {
             write_private(&path, contents)?;
         }
         make_private(&path, 0o600)?;
@@ -264,16 +269,60 @@ fn write_files_in(dir: &Path, files: &[(&str, &str)]) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes a file that is private from the moment it is created on Unix.
+/// Whether `dir` and those above it belong to the user or the administrator
+/// and nobody else can replace what is in them.
+#[cfg(unix)]
+fn only_the_user_writes(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let owner = |path: &Path| fs::metadata(path).ok().map(|metadata| metadata.uid());
+    // Who runs this: the system says it on Linux; elsewhere, whose the home
+    // is.
+    let user =
+        owner(Path::new("/proc/self")).or_else(|| owner(Path::new(&std::env::var_os("HOME")?)));
+    let private = |path: &Path| {
+        fs::metadata(path).is_ok_and(|metadata| {
+            let others = metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0;
+            (metadata.uid() == 0 || Some(metadata.uid()) == user) && !others
+        })
+    };
+    // As it is written, and where its links lead.
+    let Ok(real) = fs::canonicalize(dir) else {
+        return false;
+    };
+    dir.ancestors().chain(real.ancestors()).all(private)
+}
+
+/// Elsewhere, directories in the user's profile are private to the user.
+#[cfg(not(unix))]
+fn only_the_user_writes(_dir: &Path) -> bool {
+    true
+}
+
+/// Writes a file that is private from the moment it is created on Unix, and
+/// that takes the place of what was there at once.
 fn write_private(path: &Path, contents: &str) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    io::Write::write_all(&mut options.open(path)?, contents.as_bytes())
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!(".new-{}-{unique}", std::process::id());
+    let temporary = path.with_file_name(name);
+    // Left by one that ended halfway and had the same number.
+    let _ = fs::remove_file(&temporary);
+    let written = options
+        .open(&temporary)
+        .and_then(|mut file| io::Write::write_all(&mut file, contents.as_bytes()))
+        .and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
 }
 
 fn create_private_dir(dir: &Path) -> io::Result<()> {

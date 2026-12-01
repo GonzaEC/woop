@@ -62,14 +62,11 @@ pub fn load(shell: Shell) -> Vec<String> {
 
 /// The last [`MAX_BYTES`] of the file at `path`, starting at a line.
 fn read_tail(path: &Path) -> std::io::Result<Vec<u8>> {
-    // A pipe or a device would block or never end; the path is checked
-    // before opening, the open file again after.
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    }
-    let mut file = std::fs::File::open(path)?;
+    let mut file = woop_config::open_regular(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || writable_by_others(&metadata) {
+    // Others could plant commands in a history file they can change, for
+    // the user to pick and run.
+    if !woop_config::only_the_user_writes(path, &metadata) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     let start = metadata.len().saturating_sub(MAX_BYTES);
@@ -85,19 +82,6 @@ fn read_tail(path: &Path) -> std::io::Result<Vec<u8>> {
         bytes.drain(..first);
     }
     Ok(bytes)
-}
-
-/// Others could plant commands in a history file they can write, for the
-/// user to pick and run.
-#[cfg(unix)]
-fn writable_by_others(metadata: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o022 != 0
-}
-
-#[cfg(not(unix))]
-fn writable_by_others(_metadata: &std::fs::Metadata) -> bool {
-    false
 }
 
 /// Decodes a history file of `shell`, oldest command first, keeping the

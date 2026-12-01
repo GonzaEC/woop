@@ -67,6 +67,12 @@ if [[ -z $__woop_integrated ]]; then
         fi
         __woop_prefix=$'%{\e]133;A;woop='"$__woop_token$directory"$'\a%}'
         __woop_suffix=$'%{\e]133;B;woop='"$__woop_token"$'\a%}'
+        # The prompt holds the token: were it exported, every program would
+        # be given it.
+        local name
+        for name in PS1 PROMPT prompt; do
+            [[ ${(Pt)name} == *export* ]] && typeset -g +x $name
+        done
         PS1=$__woop_prefix$PS1$__woop_suffix
     }
 

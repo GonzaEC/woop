@@ -76,6 +76,9 @@ pub(crate) struct MarkScanner {
     /// When set, OSC 133 marks count only if they carry this token as a
     /// `woop=<token>` option (ADR 0018).
     token: Option<Vec<u8>>,
+    /// Whether the shell that printed the last prompt ever asks to be told
+    /// what is pasted.
+    takes_pastes: bool,
     /// The working directory reported by the last accepted prompt mark,
     /// until taken (ADR 0022): `Some(None)` when that mark had no usable
     /// one.
@@ -109,6 +112,7 @@ impl Default for MarkScanner {
             csi_after_first: false,
             csi_other: false,
             token: None,
+            takes_pastes: true,
             directory: None,
             places: Vec::new(),
             notice: None,
@@ -142,6 +146,11 @@ impl MarkScanner {
         std::mem::take(&mut self.places)
     }
 
+    /// Whether the shell of the last prompt ever asks for bracketed paste.
+    pub(crate) fn takes_pastes(&self) -> bool {
+        self.takes_pastes
+    }
+
     /// The last desktop notice printed since the last call, if any (ADR
     /// 0033). Its text is untrusted and not yet cleaned for display.
     pub(crate) fn take_notice(&mut self) -> Option<String> {
@@ -153,6 +162,8 @@ impl MarkScanner {
     fn end_osc(&mut self) -> Option<Mark> {
         let mark = parse(&self.payload, self.token.as_deref());
         if mark == Some(Mark::PromptStart) {
+            let mut options = self.payload.split(|&byte| byte == b';').skip(2);
+            self.takes_pastes = !options.any(|option| option == b"paste=no");
             let directory = directory(&self.payload);
             self.places.push(directory.as_deref().and_then(last_part));
             self.directory = Some(directory);

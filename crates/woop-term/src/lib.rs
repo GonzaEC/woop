@@ -10,6 +10,7 @@
 //! - [`input`] translates key presses and pasted text into terminal input.
 
 mod blocks;
+mod guard;
 pub mod input;
 mod marks;
 mod output;

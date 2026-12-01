@@ -50,7 +50,7 @@ pub struct CellStyle {
 
 /// Most combining marks of one cell in a snapshot. Output can pile any
 /// number of them on a cell, and each is copied and shaped (ADR 0034).
-const MAX_COMBINING: usize = 8;
+pub(crate) const MAX_COMBINING: usize = 8;
 
 /// One character cell of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]

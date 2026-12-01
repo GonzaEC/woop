@@ -26,7 +26,7 @@ Security is Woop's first priority ([ADR 0012](docs/adr/0012-security-tests-perfo
 - Command blocks come only from marks signed with the token of the session, which output and remote machines do not know ([ADR 0018](docs/adr/0018-per-session-mark-token.md)).
 - The window waits a limited time for drives that do not answer ([ADR 0046](docs/adr/0046-nothing-waits-without-limit.md)).
 - Property-based tests feed the terminal, the mark scanner and the input encoders arbitrary input on every CI run ([ADR 0014](docs/adr/0014-property-based-robustness-tests.md)).
-- Shell integration files are private to the user on Unix.
+- On Unix, the configuration, the shell history and the integration files count only if nobody else can change them or a directory above them ([ADR 0051](docs/adr/0051-close-the-security-list.md)).
 - Woop's own code contains no `unsafe`; the compiler rejects it across the workspace.
 - Every pull request, and a weekly scheduled run, checks all dependencies (direct and transitive) against the RustSec advisory database for vulnerabilities, unsound code, unmaintained crates and yanked versions, and checks their licences and sources, with the policy in [`deny.toml`](deny.toml). Accepted exceptions are listed there, each with its reason; today they all come from upstream crates that Woop cannot update on its own.
 - Dependency and CI updates are proposed automatically after a one-week waiting period. Security fixes for dependencies are proposed as soon as GitHub's advisory database lists the issue and a compatible fixed version exists.

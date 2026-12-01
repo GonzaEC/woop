@@ -7,7 +7,7 @@
 # Woop passes a per-session token that every mark carries, so that output
 # cannot forge marks. Keep it in a shell variable and remove it from the
 # environment before anything else runs, so programs do not inherit it.
-# Only hexadecimal digits are kept: the token is written into PS1, where
+# Only hexadecimal digits are kept: the token may be written into PS1, where
 # anything else could be expanded.
 __woop_token=${WOOP_TOKEN//[^0-9a-f]/}
 unset WOOP_TOKEN
@@ -60,6 +60,15 @@ if [ -z "$__woop_integrated" ]; then
         printf '%s' "$encoded"
     }
 
+    __woop_end=$'\033]133;B;woop='$__woop_token$'\007'
+    __woop_output=$'\033]133;C;woop='$__woop_token$'\007'
+    # Older versions never ask to be told what is pasted, so that something
+    # they printed did, if it is asked for (ADR 0051).
+    __woop_pastes=
+    if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+        __woop_pastes=';paste=no'
+    fi
+
     __woop_prompt() {
         if [ -n "$__woop_prompted" ]; then
             printf '\033]133;D;%s;woop=%s\007' "$__woop_status" "$__woop_token"
@@ -95,8 +104,17 @@ if [ -z "$__woop_integrated" ]; then
             PS1=${PS1/"$__woop_prefix"/}
             PS1=${PS1/"$__woop_suffix"/}
         fi
-        __woop_prefix='\[\033]133;A;woop='"$__woop_token$directory"'\007\]'
-        __woop_suffix='\[\033]133;B;woop='"$__woop_token"'\007\]'
+        # The prompt names variables that hold the marks, which bash expands
+        # as it shows it: with the marks themselves, a configuration that
+        # exports PS1 would give the token to every program.
+        __woop_start=$'\033]133;A;woop='$__woop_token$__woop_pastes$directory$'\007'
+        if shopt -q promptvars; then
+            __woop_prefix='\[${__woop_start-}\]'
+            __woop_suffix='\[${__woop_end-}\]'
+        else
+            __woop_prefix='\['$__woop_start'\]'
+            __woop_suffix='\['$__woop_end'\]'
+        fi
         PS1=$__woop_prefix$PS1$__woop_suffix
         return "$__woop_status"
     }
@@ -105,7 +123,11 @@ if [ -z "$__woop_integrated" ]; then
 
     if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
         # PS0 is printed after a command is read and before it runs.
-        PS0='\033]133;C;woop='"$__woop_token"'\007'"$PS0"
+        if shopt -q promptvars; then
+            PS0='${__woop_output-}'"$PS0"
+        else
+            PS0=$__woop_output$PS0
+        fi
     elif [ -z "$(trap -p DEBUG)" ]; then
         # Older versions have no PS0; use the DEBUG trap, which runs before
         # every command, and only mark the first one after a prompt. A DEBUG
