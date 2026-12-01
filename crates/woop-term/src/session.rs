@@ -3,29 +3,37 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use woop_pty::{ExitStatus, Pty, PtyError, Result, ShellCommand};
 
+use crate::output::{self, Left};
 use crate::terminal::{Terminal, TerminalEvent, TerminalSize};
 
 const READ_BUFFER_SIZE: usize = 32 * 1024;
 
-/// Maximum number of output chunks waiting between the reader thread and
-/// the owner. With reads of at most [`READ_BUFFER_SIZE`] bytes this bounds
-/// buffered output to 1 MiB. When the queue is full the reader stops
-/// reading, so a process that floods the terminal blocks on its own writes
-/// instead of making Woop's memory grow.
-const OUTPUT_QUEUE_CHUNKS: usize = 32;
+/// Most output waiting between the reader thread and the owner, however
+/// many reads brought it. When it is full the reader stops reading, so a
+/// process that floods the terminal blocks on its own writes instead of
+/// making Woop's memory grow.
+const OUTPUT_QUEUE_BYTES: usize = 2 * BYTES_PER_PUMP;
 
-/// Output applied by one [`Session::pump`] stops once this many bytes have
-/// been applied (so at most this plus one chunk), so that a process
-/// producing output faster than it can be parsed never keeps the owner busy
-/// for long: a frame can be drawn between pumps. Remaining output triggers
-/// another notification.
+/// Most output applied by one [`Session::pump`], so that a process producing
+/// output faster than it can be parsed never keeps the owner busy for long:
+/// a frame can be drawn between pumps. Remaining output triggers another
+/// notification.
 const BYTES_PER_PUMP: usize = 128 * 1024;
+
+/// How long one [`Session::pump`] goes on applying output. Some output is
+/// far slower to apply than its size suggests: line feeds alone take about
+/// a microsecond each.
+const TIME_PER_PUMP: Duration = Duration::from_millis(4);
+
+/// Output is applied in pieces of at most this size, between which the time
+/// is looked at.
+const PIECE: usize = 1024;
 
 /// Most input waiting for the process at once. Writes are done on a
 /// separate thread, because they block while the process is not reading;
@@ -160,10 +168,12 @@ fn split_replies(events: Vec<TerminalEvent>, budget: usize) -> (Vec<u8>, Vec<Ter
 /// caller. Call [`Session::pump`] to apply pending output to the
 /// [`Terminal`].
 pub struct Session {
+    // First, so it is dropped first: a reader waiting for room must not hold
+    // up the closing of the pseudo-terminal.
+    output: output::Receiver,
     pty: Pty,
     input: InputQueue,
     terminal: Terminal,
-    output: Receiver<Vec<u8>>,
     reader: Option<JoinHandle<()>>,
     pending: Arc<AtomicBool>,
     notify: Notify,
@@ -252,12 +262,14 @@ impl Session {
         // triggers a fresh notification instead of being missed.
         self.pending.store(false, Ordering::Release);
         let terminal = &mut self.terminal;
-        match drain(&self.output, BYTES_PER_PUMP, |bytes| {
+        let start = Instant::now();
+        let late = || start.elapsed() >= TIME_PER_PUMP;
+        match drain(&self.output, BYTES_PER_PUMP, late, |bytes| {
             terminal.advance(bytes)
         }) {
-            Drained::Empty => {}
-            Drained::Closed => self.closed = true,
-            Drained::Limit => {
+            Left::Nothing => {}
+            Left::Closed => self.closed = true,
+            Left::More => {
                 if !self.pending.swap(true, Ordering::AcqRel) {
                     (self.notify)();
                 }
@@ -287,11 +299,7 @@ impl Session {
             if remaining.is_zero() {
                 return Ok(false);
             }
-            match self.output.recv_timeout(remaining) {
-                Ok(bytes) => self.terminal.advance(&bytes),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => self.closed = true,
-            }
+            self.output.wait(remaining);
         }
     }
 
@@ -324,8 +332,8 @@ fn start_reader(
     reader: Box<dyn Read + Send>,
     pending: Arc<AtomicBool>,
     notify: Notify,
-) -> std::io::Result<(Receiver<Vec<u8>>, JoinHandle<()>)> {
-    let (sender, output) = mpsc::sync_channel(OUTPUT_QUEUE_CHUNKS);
+) -> std::io::Result<(output::Receiver, JoinHandle<()>)> {
+    let (sender, output) = output::queue(OUTPUT_QUEUE_BYTES);
     let handle = thread::Builder::new()
         .name("woop-pty-reader".into())
         .spawn(move || read_output(reader, sender, &pending, &*notify))?;
@@ -338,7 +346,7 @@ fn start_reader(
 /// back-pressure to the process.
 fn read_output(
     mut reader: Box<dyn Read + Send>,
-    sender: SyncSender<Vec<u8>>,
+    sender: output::Sender,
     pending: &AtomicBool,
     notify: &(dyn Fn() + Send + Sync),
 ) {
@@ -347,7 +355,7 @@ fn read_output(
         match reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(read) => {
-                if sender.send(buffer[..read].to_vec()).is_err() {
+                if !sender.send(&buffer[..read]) {
                     break;
                 }
                 if !pending.swap(true, Ordering::AcqRel) {
@@ -362,31 +370,24 @@ fn read_output(
     notify();
 }
 
-/// Why [`drain`] stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Drained {
-    /// No more output is waiting.
-    Empty,
-    /// The limit was reached; more output may be waiting.
-    Limit,
-    /// The output is closed and fully consumed.
-    Closed,
-}
-
-/// Applies chunks from `output` until at least `budget` bytes were applied.
-fn drain(output: &Receiver<Vec<u8>>, budget: usize, mut apply: impl FnMut(&[u8])) -> Drained {
+/// Applies at most `budget` bytes of `output`, stopping sooner, between
+/// pieces, once `late` says so.
+fn drain(
+    output: &output::Receiver,
+    budget: usize,
+    mut late: impl FnMut() -> bool,
+    mut apply: impl FnMut(&[u8]),
+) -> Left {
+    let mut piece = Vec::with_capacity(PIECE);
     let mut applied = 0;
-    while applied < budget {
-        match output.try_recv() {
-            Ok(bytes) => {
-                applied += bytes.len();
-                apply(&bytes);
-            }
-            Err(TryRecvError::Empty) => return Drained::Empty,
-            Err(TryRecvError::Disconnected) => return Drained::Closed,
+    loop {
+        let left = output.take(PIECE.min(budget - applied), &mut piece);
+        applied += piece.len();
+        apply(&piece);
+        if left != Left::More || applied >= budget || late() {
+            return left;
         }
     }
-    Drained::Limit
 }
 
 impl Drop for Session {
@@ -442,9 +443,9 @@ mod tests {
 
         thread::sleep(Duration::from_millis(300));
         let read = reads.load(Ordering::SeqCst);
-        // One chunk per queue slot, plus the one waiting to be sent.
+        // What fits in the queue, plus the read waiting to be sent.
         assert!(
-            read <= OUTPUT_QUEUE_CHUNKS + 1,
+            read <= OUTPUT_QUEUE_BYTES / 16 + 1,
             "{read} reads were buffered without being consumed"
         );
 
@@ -458,9 +459,37 @@ mod tests {
     }
 
     #[test]
+    fn small_reads_do_not_fill_the_queue_early() {
+        // Windows delivers about 100 bytes per read: the process must not
+        // wait for a frame each few of them.
+        let (output, _reader) = start_reader(
+            Box::new(Flood {
+                reads: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|| {}),
+        )
+        .expect("start reader");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut most = 0;
+        while most < BYTES_PER_PUMP && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+            let mut applied = 0;
+            drain(
+                &output,
+                BYTES_PER_PUMP,
+                || false,
+                |bytes| applied += bytes.len(),
+            );
+            most = most.max(applied);
+        }
+        assert!(most >= BYTES_PER_PUMP, "only {most} bytes were waiting");
+    }
+
+    #[test]
     fn input_backlog_is_bounded_and_never_blocks() {
         /// A process that never reads: every write blocks forever.
-        struct Stuck(Receiver<()>);
+        struct Stuck(mpsc::Receiver<()>);
         impl Write for Stuck {
             fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
                 let _ = self.0.recv();
@@ -514,7 +543,7 @@ mod tests {
         /// Records what reaches the process; the first write waits.
         struct Recorder {
             written: Arc<Mutex<Vec<u8>>>,
-            release: Receiver<()>,
+            release: mpsc::Receiver<()>,
         }
         impl Write for Recorder {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -549,19 +578,38 @@ mod tests {
 
     #[test]
     fn drain_applies_a_bounded_amount_of_output() {
-        let (sender, output) = mpsc::channel();
-        for _ in 0..5 {
-            sender.send(vec![b'x'; 10]).expect("send");
-        }
-        let mut applied = 0;
+        let (sender, output) = output::queue(1 << 20);
+        assert!(sender.send(&[b'x'; 3 * PIECE]));
+        let mut pieces = Vec::new();
 
-        // The budget is in bytes: 25 bytes means three chunks of 10.
-        assert_eq!(drain(&output, 25, |b| applied += b.len()), Drained::Limit);
-        assert_eq!(applied, 30);
-        assert_eq!(drain(&output, 25, |b| applied += b.len()), Drained::Empty);
-        assert_eq!(applied, 50);
+        let budget = 2 * PIECE + 1;
+        assert_eq!(
+            drain(&output, budget, || false, |b| pieces.push(b.len())),
+            Left::More
+        );
+        assert_eq!(pieces, [PIECE, PIECE, 1]);
+        assert_eq!(drain(&output, budget, || false, |_| ()), Left::Nothing);
 
         drop(sender);
-        assert_eq!(drain(&output, 25, |b| applied += b.len()), Drained::Closed);
+        assert_eq!(drain(&output, budget, || false, |_| ()), Left::Closed);
+    }
+
+    #[test]
+    fn drain_stops_when_it_is_late_and_keeps_the_rest() {
+        let (sender, output) = output::queue(1 << 20);
+        assert!(sender.send(&[b'x'; 10 * PIECE]));
+        let mut applied = 0;
+        let mut looks = 0;
+        let late = || {
+            looks += 1;
+            looks == 3
+        };
+        let left = drain(&output, BYTES_PER_PUMP, late, |b| applied += b.len());
+        assert_eq!((left, applied), (Left::More, 3 * PIECE));
+        // Always something, however late it is.
+        drain(&output, BYTES_PER_PUMP, || true, |b| applied += b.len());
+        assert_eq!(applied, 4 * PIECE);
+        drain(&output, BYTES_PER_PUMP, || false, |b| applied += b.len());
+        assert_eq!(applied, 10 * PIECE);
     }
 }

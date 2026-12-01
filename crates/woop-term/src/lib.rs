@@ -12,6 +12,7 @@
 mod blocks;
 pub mod input;
 mod marks;
+mod output;
 mod screen;
 mod search;
 mod selection;
