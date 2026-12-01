@@ -63,3 +63,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0042](0042-list-of-commands.md) | List the commands of a terminal | Accepted |
 | [0043](0043-desktop-notifications.md) | Say on the desktop when an agent needs the user | Accepted |
 | [0044](0044-keys-and-arguments-that-go-astray.md) | Keep keys and arguments from going astray | Accepted |
+| [0045](0045-check-what-ci-downloads.md) | Check what CI downloads | Accepted |

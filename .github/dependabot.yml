@@ -25,6 +25,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # As with crates. Actions pinned to a commit raise no alerts, so their
+    # security fixes wait too; urgent ones are updated by hand (ADR 0045).
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "ci(deps)"
     groups:
