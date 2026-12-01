@@ -43,8 +43,8 @@ pub enum Message {
     Key(KeyAction),
     /// The mouse wheel scrolled by a number of lines (positive is up).
     Scroll(i32),
-    /// The grid area changed size.
-    Resized(TerminalSize),
+    /// The grid area changed size, or only its width in pixels.
+    Resized(TerminalSize, f32),
     /// Clipboard contents arrived for pasting.
     Pasted(Option<String>),
     /// The left button was pressed: start a new selection.
@@ -185,6 +185,8 @@ pub struct Pane {
     used_rows: usize,
     /// Rows of the history shown where those of the hidden prompt would be.
     above: Option<Screen>,
+    /// Its width in pixels, once it was laid out.
+    width: f32,
     /// Lines of scrollback it keeps.
     history_lines: usize,
     /// The shift and focus the cached drawing was made with.
@@ -286,6 +288,7 @@ impl Pane {
             listing: false,
             used_rows: 0,
             above: None,
+            width: 0.0,
             history_lines: 10_000,
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
@@ -609,6 +612,7 @@ impl Pane {
                 }
             }
             Message::RunClicked => {
+                self.gate.released();
                 if self.editor_active() {
                     return self.editor_key(EditorKey::Submit, history);
                 }
@@ -663,7 +667,15 @@ impl Pane {
             // Handled by the window before reaching a pane.
             Message::Key(KeyAction::Workspace(_) | KeyAction::Command(_)) => {}
             Message::Scroll(lines) => self.scroll(lines),
-            Message::Resized(size) => {
+            Message::Resized(size, width) => {
+                let same = self.size == size && self.width > 0.0;
+                self.width = width;
+                self.panel_lines = self
+                    .panel_lines
+                    .max(editor::lines_for(&self.editor, self.editor_room()));
+                if same {
+                    return Task::none();
+                }
                 self.size = size;
                 if let Some(activity) = &mut self.activity {
                     activity.resized(Instant::now());
@@ -834,7 +846,7 @@ impl Pane {
 
     /// The room the editor has for text.
     fn editor_room(&self) -> editor::Room {
-        editor::Room::new(self.size.cols, self.metrics)
+        editor::Room::new(self.width, self.size.cols, self.metrics)
     }
 
     /// Output switched to the other screen while the user writes: nothing
@@ -939,6 +951,16 @@ impl Pane {
         }
         self.session.terminal_mut().set_history_lines(lines);
         self.stale = true;
+    }
+
+    /// Enter was released: the next one is another.
+    pub fn enter_released(&mut self) {
+        self.gate.released();
+    }
+
+    /// Whether it has the size it is drawn with.
+    pub fn is_laid_out(&self) -> bool {
+        self.width > 0.0
     }
 
     /// The program the session was started with.
@@ -1245,7 +1267,12 @@ impl Pane {
         let start = completion::command_start(&words, shell);
         let mut path = completion::PathRequest {
             line: position.line,
-            word: completion::word_before(&line, position.column, shell),
+            // The one that is matched: a quote opened above may end in this
+            // line.
+            word: words
+                .last()
+                .cloned()
+                .unwrap_or_else(|| completion::word_before(&line, position.column, shell)),
             cursor: position.column,
             shell,
             ignore_case: cfg!(windows) || cfg!(target_os = "macos"),
@@ -1548,6 +1575,7 @@ impl Pane {
         self.turn_editor_on_for_tests();
         // Asked to confirm, since no prompt is on the screen.
         drop(self.editor_key(EditorKey::Submit, history));
+        self.gate.released();
         drop(self.editor_key(EditorKey::Submit, history));
     }
 
@@ -1593,6 +1621,17 @@ impl Pane {
     #[cfg(test)]
     pub fn history_for_tests(&self) -> usize {
         self.history_lines
+    }
+
+    #[cfg(test)]
+    pub fn press_enter_for_tests(&mut self, history: &mut History) -> Task<Message> {
+        self.editor_key(EditorKey::Submit, history)
+    }
+
+    #[cfg(test)]
+    pub fn complete_for_tests(&mut self, text: &str) {
+        self.set_editor_text(text);
+        drop(self.complete(&mut History::default()));
     }
 
     /// Copies the output of block `id`. Selected only to read it: left so,

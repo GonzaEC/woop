@@ -285,6 +285,9 @@ impl Printing {
     }
 }
 
+/// How long panes must need more than there is before they keep less.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Lines of scrollback each pane keeps, when there are panes of these
 /// columns: together about as many cells as six full ones of 200 columns
 /// (some 300 MB). Never less than 1,000.
@@ -390,6 +393,10 @@ struct Woop {
     quiet_unseen: bool,
     /// The panes that print now.
     printing: Printing,
+    /// Lines of scrollback each pane keeps now.
+    history_kept: usize,
+    /// Since when they should keep less.
+    shorter_since: Option<std::time::Instant>,
     /// Writes what is remembered.
     keeper: keeper::Keeper,
     /// Sessions of the last run still to be opened, with their place among
@@ -466,6 +473,8 @@ impl Woop {
             quiet_until: None,
             quiet_unseen: false,
             printing: Printing::default(),
+            history_kept: 10_000,
+            shorter_since: None,
             keeper: keeper::Keeper::default(),
             to_open: Vec::new(),
             there: HashSet::new(),
@@ -567,7 +576,18 @@ impl Woop {
         self.look();
         let task = self.handle(message);
         // Panes that open, close or change size share what is kept.
-        let kept = history_lines(self.panes.values().map(|pane| pane.size().cols));
+        // Those that were laid out: the size of others is only a guess.
+        let columns = self.panes.values().filter(|pane| pane.is_laid_out());
+        let wanted = history_lines(columns.map(|pane| pane.size().cols));
+        let now = std::time::Instant::now();
+        // Less only if it lasts: panes change size one after another.
+        let more = wanted >= self.history_kept;
+        let lasts = |since| now.saturating_duration_since(since) >= SETTLED;
+        if more || lasts(*self.shorter_since.get_or_insert(now)) {
+            self.history_kept = wanted;
+            self.shorter_since = None;
+        }
+        let kept = self.history_kept;
         for pane in self.panes.values_mut() {
             pane.keep_history(kept);
         }
@@ -997,29 +1017,44 @@ impl Woop {
         if !self.config.restore {
             return state;
         }
-        let kept: Vec<bool> = self
-            .tabs
-            .iter()
-            .map(|tab| tab.kind == SessionKind::Terminal)
-            .collect();
-        state.active = remembered_active(&kept, self.tabs.active());
-        for tab in self.tabs.iter() {
-            if tab.kind != SessionKind::Terminal {
-                continue;
+        // Those that are open, and those still to be opened where they were:
+        // each with the place it had then. What the user opened stays next
+        // to what is before it, or at the end.
+        let mut tabs: Vec<(usize, bool, woop_config::state::Tab)> = Vec::new();
+        let place_of = |tab: &Tab| self.opened_from.get(&tab.id).copied();
+        let opened_last = self.tabs.iter().rposition(|tab| place_of(tab).is_some());
+        let mut place = 0;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            place = match place_of(tab) {
+                Some(place) => place,
+                None if opened_last.is_none_or(|last| index > last) => usize::MAX,
+                None => place,
+            };
+            let shown = index == self.tabs.active();
+            if tab.kind == SessionKind::Terminal {
+                let kept = woop_config::state::Tab {
+                    name: tab.name.clone(),
+                    layout: layout(self, tab, tab.grid.layout()),
+                };
+                tabs.push((place, shown, kept));
+            } else if shown && let Some((_, shown, _)) = tabs.last_mut() {
+                // Nothing is remembered of an agent: the one before it is.
+                *shown = true;
             }
-            state.tabs.push(woop_config::state::Tab {
-                name: tab.name.clone(),
-                layout: layout(self, tab, tab.grid.layout()),
-            });
         }
+        for (place, tab) in &self.to_open {
+            let at = tabs.partition_point(|&(other, ..)| other < *place);
+            tabs.insert(at, (*place, false, tab.clone()));
+        }
+        state.active = tabs.iter().position(|&(_, shown, _)| shown).unwrap_or(0);
+        state.tabs = tabs.into_iter().map(|(.., tab)| tab).collect();
         state
     }
 
     /// Remembers the sessions and the window.
     fn remember(&mut self) {
         // Nothing was opened yet: what the last run left is still right.
-        // While some wait to be opened, too.
-        if self.output.is_none() || !self.to_open.is_empty() {
+        if self.output.is_none() {
             return;
         }
         self.remembered = self.shape();
@@ -1109,7 +1144,7 @@ impl Woop {
             if self.tabs.is_empty() {
                 tasks.push(self.new_tab());
             }
-            self.remembered = self.shape();
+            self.remember();
         } else {
             tasks.push(Task::done(Message::RestoreNext));
         }
@@ -1576,6 +1611,11 @@ impl Woop {
                 }
             }
             Message::KeyReleased(key) => {
+                if key == keyboard::key::Named::Enter {
+                    for pane in self.panes.values_mut() {
+                        pane.enter_released();
+                    }
+                }
                 self.held.retain(|&held| held != key);
                 self.down.retain(|&down| down != key);
             }
@@ -2745,13 +2785,6 @@ fn directories(layout: &Layout, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Which of the sessions remembered was shown: the shown one, or if it is
-/// not remembered the nearest before it. `kept` says which are.
-fn remembered_active(kept: &[bool], active: usize) -> usize {
-    let before = kept.iter().take(active + 1).filter(|&&kept| kept).count();
-    before.saturating_sub(1)
-}
-
 /// The first of the sessions that ask for the user after the shown one,
 /// around the list.
 fn next_asking(asks: &[bool], active: usize) -> Option<usize> {
@@ -3679,10 +3712,13 @@ mod tests {
         }
         for pane in woop.panes.values_mut() {
             drop(pane.update(
-                pane::Message::Resized(TerminalSize::new(5, 1_000)),
+                pane::Message::Resized(TerminalSize::new(5, 1_000), 8_000.0),
                 &mut History::default(),
             ));
         }
+        drop(woop.update(Message::Frame));
+        let long_ago = std::time::Instant::now() - 2 * SETTLED;
+        woop.shorter_since = Some(long_ago);
         drop(woop.update(Message::Frame));
         assert_eq!((kept(&woop, 0), kept(&woop, 10)), (1_000, 1_000));
         // One more, when all are at the least there is.
@@ -3756,6 +3792,154 @@ mod tests {
             (config_path(), state_path(), specs_dir()),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn completing_replaces_only_what_was_matched() {
+        use shell_integration::Shell::{Bash, PowerShell};
+        // A quote that was opened in the line above closes in this one.
+        for (shell, text) in [
+            (PowerShell, "git --grep \"a `\nb\" comm"),
+            (Bash, "A=\"x \\\ny\" git comm"),
+            (Bash, "git --grep 'a \\\nb' comm"),
+        ] {
+            let mut pane = some_pane(1);
+            pane.shell_for_tests(shell);
+            pane.turn_editor_on_for_tests();
+            pane.complete_for_tests(text);
+            let after = pane.text_for_tests();
+            let kept = text.strip_suffix("comm").expect("what is completed");
+            assert!(after.starts_with(kept), "{text:?} became {after:?}");
+        }
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(Bash);
+        pane.turn_editor_on_for_tests();
+        pane.complete_for_tests("git \\\n  comm");
+        assert_eq!(pane.text_for_tests().trim_end(), "git \\\n  commit");
+    }
+
+    #[test]
+    fn a_size_that_does_not_last_forgets_no_history() {
+        let mut woop = agent_beside_a_shell();
+        let resize = |woop: &mut Woop, id: PaneId, columns: u16| {
+            let size = TerminalSize::new(5, columns);
+            drop(woop.update(Message::Pane(
+                id,
+                pane::Message::Resized(size, f32::from(columns)),
+            )));
+        };
+        for id in 0..3 {
+            resize(&mut woop, id, 400);
+        }
+        assert_eq!(woop.panes[&0].history_for_tests(), 10_000);
+        // One that was not laid out yet counts for nothing.
+        woop.panes.insert(9, some_pane(9));
+        drop(woop.update(Message::Frame));
+        assert!(woop.shorter_since.is_none());
+        // Splitting: for a moment both have all of the width.
+        resize(&mut woop, 9, 400);
+        assert_eq!(woop.panes[&0].history_for_tests(), 10_000, "for a moment");
+        resize(&mut woop, 9, 200);
+        resize(&mut woop, 2, 200);
+        assert!(woop.shorter_since.is_none());
+        // It lasts.
+        resize(&mut woop, 9, 1_000);
+        let before = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        woop.shorter_since = Some(before);
+        drop(woop.update(Message::Frame));
+        assert_eq!(woop.panes[&0].history_for_tests(), 6_000);
+        woop.panes.remove(&9);
+        drop(woop.update(Message::Frame));
+        assert_eq!(woop.panes[&0].history_for_tests(), 10_000, "at once");
+    }
+
+    #[test]
+    fn what_is_still_to_be_opened_is_remembered_in_its_place() {
+        let tab = |name: &str| woop_config::state::Tab {
+            name: Some(name.to_owned()),
+            layout: Layout::Pane(None),
+        };
+        let mut woop = Woop::new();
+        let (sender, _) = mpsc::unbounded();
+        woop.output = Some(sender);
+        woop.restoring = State {
+            tabs: ["a", "b", "c", "d"].map(tab).to_vec(),
+            active: 2,
+            ..State::default()
+        };
+        drop(woop.restore());
+        let remembered = |woop: &Woop| {
+            let state = woop.state();
+            let names: Vec<String> = state.tabs.into_iter().filter_map(|tab| tab.name).collect();
+            (names.concat(), state.active)
+        };
+        assert_eq!(remembered(&woop), ("abcd".to_owned(), 2));
+        drop(woop.update(Message::RestoreNext));
+        assert_eq!(remembered(&woop), ("abcd".to_owned(), 2));
+        // The user closes one that was opened again, and opens another.
+        let id = woop.tabs[0].id;
+        drop(woop.close_pane(id));
+        drop(woop.new_tab());
+        let new = woop.tabs.active();
+        let id = woop.tabs[new].id;
+        woop.tabs.get_mut(id).expect("new").name = Some("n".to_owned());
+        assert_eq!(remembered(&woop), ("bcdn".to_owned(), 3));
+        while !woop.to_open.is_empty() {
+            drop(woop.update(Message::RestoreNext));
+        }
+        assert_eq!(remembered(&woop), ("bcdn".to_owned(), 3));
+    }
+
+    #[test]
+    fn a_held_enter_does_not_confirm_what_it_asked_about() {
+        use iced::widget::text_editor::{Action, Edit};
+        let mut history = History::default();
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        for mark in [&b"A"[..], b"B"] {
+            pane.prompt_for_tests(mark);
+        }
+        pane.observe_for_tests();
+        pane.edit_for_tests(Action::Edit(Edit::Insert('x')));
+        // Output moved the cursor: the line may not be empty.
+        pane.advance_for_tests(b"noise");
+        let run = |pane: &mut Pane, history: &mut History| {
+            drop(pane.press_enter_for_tests(history));
+            pane.written_for_tests().len()
+        };
+        for _ in 0..20 {
+            assert_eq!(run(&mut pane, &mut history), 0, "held down");
+        }
+        pane.enter_released();
+        assert_eq!(run(&mut pane, &mut history), 1);
+    }
+
+    #[test]
+    fn an_agent_is_not_remembered_and_the_session_before_it_is_shown() {
+        let agent = || SessionKind::Agent {
+            name: "agent".to_owned(),
+            started: std::time::Instant::now(),
+            directory: None,
+        };
+        let remembered = |kinds: &[bool], active: usize| {
+            let mut woop = Woop::new();
+            for (id, terminal) in (0..).zip(kinds) {
+                let kind = if *terminal {
+                    SessionKind::Terminal
+                } else {
+                    agent()
+                };
+                woop.tabs.push(Tab::new(id, kind));
+            }
+            woop.tabs.show(active);
+            let state = woop.state();
+            (state.tabs.len(), state.active)
+        };
+        assert_eq!(remembered(&[true, true, true], 1), (3, 1));
+        assert_eq!(remembered(&[true, true, false], 2), (2, 1));
+        assert_eq!(remembered(&[false, true], 0), (1, 0));
+        assert_eq!(remembered(&[true, false, true], 2), (2, 1));
+        assert_eq!(remembered(&[], 0), (0, 0));
     }
 
     #[test]
@@ -3991,16 +4175,6 @@ mod tests {
     }
 
     #[test]
-    fn the_session_shown_is_the_nearest_remembered_one() {
-        assert_eq!(remembered_active(&[true, true, true], 1), 1);
-        // The agent shown is not remembered.
-        assert_eq!(remembered_active(&[true, true, false], 2), 1);
-        assert_eq!(remembered_active(&[false, true], 0), 0);
-        assert_eq!(remembered_active(&[true, false, true], 2), 1);
-        assert_eq!(remembered_active(&[], 0), 0);
-    }
-
-    #[test]
     fn only_directories_that_are_there_are_opened_again() {
         let here = std::env::temp_dir().join(format!("woop-restore-{}", std::process::id()));
         std::fs::create_dir_all(&here).expect("create");
@@ -4059,7 +4233,7 @@ mod tests {
             Some(2),
             false,
             1,
-            &pane::Message::Resized(TerminalSize::new(10, 40))
+            &pane::Message::Resized(TerminalSize::new(10, 40), 400.0)
         ));
         // The open command palette takes every key, even from the focused
         // pane, while output still reaches it.

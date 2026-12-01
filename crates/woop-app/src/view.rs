@@ -18,7 +18,7 @@ use crate::theme::{self, Palette};
 use crate::ui::Icon;
 
 /// Space between the window edge and the grid, in logical pixels.
-const PADDING: f32 = 14.0;
+pub const PADDING: f32 = 14.0;
 
 /// Lines scrolled per mouse wheel notch.
 const LINES_PER_NOTCH: f32 = 3.0;
@@ -145,7 +145,7 @@ pub fn used_rows(screen: &Screen) -> usize {
 /// Widget state kept by iced between frames.
 #[derive(Debug, Default)]
 pub struct ViewState {
-    size: Option<TerminalSize>,
+    size: Option<(TerminalSize, f32)>,
     scroll_remainder: f32,
     /// The left button is held down and moves extend the selection.
     selecting: bool,
@@ -259,10 +259,10 @@ impl canvas::Program<Message> for TerminalView<'_> {
                 (whole != 0.0).then(|| Action::publish(Message::Scroll(whole as i32)).and_capture())
             }
             _ => {
-                let size = self.metrics.grid_size(bounds.size());
+                let size = (self.metrics.grid_size(bounds.size()), bounds.width);
                 (state.size != Some(size)).then(|| {
                     state.size = Some(size);
-                    Action::publish(Message::Resized(size))
+                    Action::publish(Message::Resized(size.0, size.1))
                 })
             }
         }

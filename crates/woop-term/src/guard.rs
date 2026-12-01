@@ -34,6 +34,8 @@ pub(crate) struct Guard<'a, T> {
     /// the screen eight times over.
     room: usize,
     last: char,
+    /// The whole screen was cleared.
+    pub(crate) cleared: bool,
     run: usize,
 }
 
@@ -45,6 +47,7 @@ impl<'a, T: EventListener> Guard<'a, T> {
             term,
             room: length + 8 * cells,
             last: '\0',
+            cleared: false,
             run: 0,
         }
     }
@@ -255,6 +258,14 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     }
 
     fn clear_screen(&mut self, a0: ClearMode) {
+        // From the first cell down is all of it.
+        let first = self.term.grid().cursor.point;
+        let whole = match a0 {
+            ClearMode::All => true,
+            ClearMode::Below => first.line.0 == 0 && first.column.0 == 0,
+            _ => false,
+        };
+        self.cleared |= whole;
         Handler::clear_screen(self.term, a0);
     }
 

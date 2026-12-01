@@ -163,6 +163,9 @@ pub struct Terminal {
     current_directory: Option<String>,
     /// The lines of the summary a selection started on.
     fold_selected: Option<(i32, i32, usize)>,
+    /// How long the history was when the screen was last cleared: what is
+    /// above that was on it, or before.
+    cleared_at: usize,
     /// Lines of scrollback kept, at least.
     history_lines: usize,
     /// The line a selection started on, and how long the history was.
@@ -262,6 +265,7 @@ impl Terminal {
             command_running: false,
             current_directory: None,
             fold_selected: None,
+            cleared_at: 0,
             history_lines: HISTORY_LINES,
             selected_from: None,
         }
@@ -365,6 +369,7 @@ impl Terminal {
         for piece in utf8_pieces(bytes, FEED_CHUNK) {
             let mut guard = Guard::new(&mut self.term, piece.len());
             self.parser.advance(&mut guard, piece);
+
             // Synchronized updates (mode 2026) make the parser hold output
             // back until the program ends them, which a hostile program never
             // does. Woop draws once per pump anyway, so any update is ended
@@ -373,8 +378,12 @@ impl Terminal {
             if self.parser.sync_timeout().pending_timeout() {
                 self.parser.stop_sync(&mut guard);
             }
+            let cleared = guard.cleared;
             self.clamp_view();
             self.update_history(false);
+            if cleared {
+                self.cleared_at = self.history;
+            }
         }
     }
 
@@ -424,8 +433,11 @@ impl Terminal {
             grid.update_history(self.history_lines);
             grid.update_history(EMULATOR_HISTORY);
             self.blocks.remove_top_lines(removed);
+            self.cleared_at = self.cleared_at.saturating_sub(excess);
         }
         self.history = self.term.grid().history_size();
+        // Cleared, or pulled back onto the screen.
+        self.cleared_at = self.cleared_at.min(self.history);
     }
 
     /// Keeps about `lines` of scrollback from now on, and never more than
@@ -856,7 +868,7 @@ impl Terminal {
         if count == 0
             || alt_screen
             || grid.display_offset() > 0
-            || count > grid.history_size()
+            || count > grid.history_size().saturating_sub(self.cleared_at)
             || self.blocks().iter().any(Block::is_collapsed)
         {
             return None;
@@ -1559,6 +1571,35 @@ mod tests {
             terminal.screen_into(&mut screen);
             assert_eq!(screen, terminal.screen());
         }
+    }
+
+    #[test]
+    fn what_was_cleared_does_not_come_back_above_the_screen() {
+        let old = "old\r\n".repeat(40);
+        for clear in ["\x1b[2J\x1b[H", "\x1b[H\x1b[J", "\x1b[H\x1b[2J"] {
+            let mut terminal = Terminal::new(TerminalSize::new(10, 20));
+            terminal.advance(old.as_bytes());
+            assert!(terminal.rows_above(3).is_some());
+            terminal.advance(clear.as_bytes());
+            for count in 1..4 {
+                assert!(terminal.rows_above(count).is_none(), "{clear:?}");
+            }
+            // Until what is above is what was printed since.
+            terminal.advance("new\r\n".repeat(12).as_bytes());
+            assert!(terminal.rows_above(3).is_some(), "{clear:?}");
+            assert!(terminal.rows_above(4).is_none(), "{clear:?}");
+            // Also after the history was made shorter.
+            terminal.set_history_lines(5);
+            assert!(terminal.rows_above(4).is_none());
+        }
+        // Line editors clear what is below the cursor at each key.
+        let mut terminal = Terminal::new(TerminalSize::new(10, 20));
+        terminal.advance(old.as_bytes());
+        terminal.advance(b"$ \x1b[J");
+        assert!(terminal.rows_above(3).is_some());
+        // All of it, with the history.
+        terminal.advance(b"\x1bc");
+        assert!(terminal.rows_above(1).is_none());
     }
 
     #[test]
