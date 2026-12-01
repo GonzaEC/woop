@@ -133,6 +133,13 @@ pub fn encode_paste(text: &str, mode: TerminalMode) -> Vec<u8> {
     }
 }
 
+/// Whether pasting `text` would run it: it has line breaks, and the
+/// application did not ask to be told what is pasted, so that each of them
+/// reaches it as Enter does.
+pub fn runs_when_pasted(text: &str, mode: TerminalMode) -> bool {
+    !mode.bracketed_paste && text.contains(['\r', '\n'])
+}
+
 /// Encodes a command written in Woop's editor and submitted with Enter: the
 /// text, sanitised and wrapped as a paste ([`encode_paste`]), followed by a
 /// carriage return that runs it.

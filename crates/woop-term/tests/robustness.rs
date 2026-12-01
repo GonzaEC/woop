@@ -433,6 +433,16 @@ proptest! {
         }
     }
 
+    /// What may be pasted without asking reaches the application without a
+    /// carriage return, or marked as a paste.
+    #[test]
+    fn what_is_not_asked_about_runs_nothing(text in pasted(), mode in modes()) {
+        if !input::runs_when_pasted(&text, mode) {
+            let bytes = input::encode_paste(&text, mode);
+            prop_assert!(mode.bracketed_paste || !bytes.contains(&b'\r') && !bytes.contains(&b'\n'));
+        }
+    }
+
     /// A command from the editor is its pasted text plus one carriage
     /// return, and text typed into the shell's line never contains a line
     /// break that would run it early.

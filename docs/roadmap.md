@@ -14,7 +14,6 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
 - [ ] **Benchmarks.** Measured throughput of parsing and snapshotting, startup time and memory use in release builds, tracked over time.
 - [ ] **Hardening from the milestone 3 audit** (low findings):
   - Integration files: check that the directory and its parents belong to the user and are not writable by others, and open files without following symbolic links.
-  - Ask before pasting several lines when the application has not enabled bracketed paste.
   - Selecting text on a fold summary selects the hidden first line; make summaries unselectable or select the whole fold.
   - Alt+click is a window-dragging gesture on many Linux desktops; the command palette copies the last command, but there is no other way to copy an older block's command (a context menu).
   - bash 5.1+: elements of an array `PROMPT_COMMAND` after the first run after Woop's prompt hook.
