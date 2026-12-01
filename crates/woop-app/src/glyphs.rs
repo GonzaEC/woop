@@ -298,6 +298,16 @@ pub fn drawable_text(text: &str, font: Font) -> String {
     drawable(text, MAX_TEXT, font)
 }
 
+/// Longest notice, in characters.
+const MAX_NOTICE: usize = 300;
+
+/// A line that may quote what is not Woop's (a file, the name of a program),
+/// as [`drawable_name`] does with names.
+pub fn drawable_line(text: &str, font: Font) -> String {
+    let line = text.replace(['\r', '\n'], "  ");
+    drawable(&line, MAX_NOTICE, font)
+}
+
 fn drawable(text: &str, max: usize, font: Font) -> String {
     BUDGET.with_borrow_mut(|budget| {
         drawable_with(text, max, budget, Instant::now(), |text| {
@@ -351,6 +361,14 @@ mod tests {
         let mut terminal = Terminal::new(TerminalSize::new(100, 300));
         terminal.advance(text.as_bytes());
         terminal.screen()
+    }
+
+    #[test]
+    fn lines_that_quote_others_stay_one_line_and_bounded() {
+        let line = drawable_line("a\r\nb\u{202e}\u{7}c", Font::MONOSPACE);
+        assert_eq!(line, "a    bc");
+        let long = drawable_line(&"x".repeat(5_000), Font::MONOSPACE);
+        assert_eq!(long.len(), MAX_NOTICE);
     }
 
     #[test]

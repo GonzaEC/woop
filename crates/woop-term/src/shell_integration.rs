@@ -204,9 +204,7 @@ pub fn apply(command: ShellCommand, token: &MarkToken) -> ShellCommand {
         },
         Shell::Zsh => match write_files(&ZSH_FILES) {
             Some(dir) => {
-                let user_dir = std::env::var_os("ZDOTDIR")
-                    .or_else(|| std::env::var_os("HOME"))
-                    .unwrap_or_default();
+                let user_dir = user_zsh_directory(&command);
                 with_token(command)
                     .env("WOOP_USER_ZDOTDIR", user_dir)
                     .env("ZDOTDIR", dir)
@@ -214,6 +212,21 @@ pub fn apply(command: ShellCommand, token: &MarkToken) -> ShellCommand {
             None => command,
         },
     }
+}
+
+/// Where the user's zsh files are, for a session started with `command`: as
+/// its own environment says, or else Woop's.
+fn user_zsh_directory(command: &ShellCommand) -> std::ffi::OsString {
+    let of_session = |name: &str| {
+        let mut values = command.env.iter().rev();
+        values
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.clone())
+    };
+    ["ZDOTDIR", "HOME"]
+        .into_iter()
+        .find_map(|name| of_session(name).or_else(|| std::env::var_os(name)))
+        .unwrap_or_default()
 }
 
 /// Whether the integration loads with every one of the user's `args`.
@@ -441,6 +454,18 @@ mod tests {
             .iter()
             .find(|(key, _)| key == TOKEN_VARIABLE)
             .map(|(_, value)| value.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn zsh_is_given_the_directory_of_the_session_not_that_of_woop() {
+        let given = |command: &ShellCommand| user_zsh_directory(command);
+        let command = ShellCommand::new("zsh").env("HOME", "/of/the/session");
+        assert_eq!(given(&command), "/of/the/session");
+        let command = command.env("ZDOTDIR", "/its/own");
+        assert_eq!(given(&command), "/its/own");
+        // The last value is the one that counts.
+        let command = command.env("ZDOTDIR", "/later");
+        assert_eq!(given(&command), "/later");
     }
 
     #[test]

@@ -50,6 +50,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
+      # The runner has neither, and their tests would be skipped (ADR 0055).
+      # Before the code is fetched: none of it is there while this runs as
+      # the administrator. apt checks the packages with Ubuntu's own key.
+      - name: Install zsh and fish
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends zsh fish
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -308,6 +308,29 @@ fn bash_keeps_changes_to_the_prompt() {
     keeps_changes_to_the_prompt(ShellCommand::new("bash").env("HOME", &home));
 }
 
+/// The user's own files are read: the test's, not those of the machine.
+#[cfg(unix)]
+#[test]
+fn zsh_reads_the_users_files() {
+    if !in_path("zsh") {
+        return;
+    }
+    let home = empty_home("zsh-files");
+    for name in [".zshenv", ".zshrc"] {
+        let text = format!("skip_global_compinit=1; MINE=\"$MINE{name}\"; PS1='$ '\n");
+        std::fs::write(home.join(name), text).expect("write");
+    }
+    let mut session = start(ShellCommand::new("zsh").env("HOME", &home));
+    run_block(&mut session, "echo \"mine:$MINE\"");
+    let screen = session.terminal().screen_text();
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.trim_end() == "mine:.zshenv.zshrc"),
+        "{screen}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn zsh_keeps_changes_to_the_prompt() {
@@ -410,17 +433,139 @@ fn bash_says_whether_it_takes_pastes() {
     assert_eq!(session.terminal().prompt_takes_pastes(), version >= 404);
 }
 
+/// PowerShell 7, where it is installed: every runner of CI has it.
+fn pwsh() -> Option<ShellCommand> {
+    let name = if cfg!(windows) { "pwsh.exe" } else { "pwsh" };
+    if !in_path(name) {
+        eprintln!("pwsh is not installed; skipping");
+        return None;
+    }
+    let command = ShellCommand::new(name).arg("-NoLogo");
+    // Its first start would look for news of it.
+    Some(command.env("POWERSHELL_UPDATECHECK", "Off"))
+}
+
+#[test]
+fn powershell_7_marks_blocks() {
+    let Some(command) = pwsh() else {
+        return;
+    };
+    let failing = if cfg!(windows) {
+        "cmd /c exit 3"
+    } else {
+        "sh -c 'exit 3'"
+    };
+    check_shell(
+        command.arg("-NoProfile"),
+        failing,
+        3,
+        "echo \"[$env:WOOP_TOKEN]\"",
+    );
+}
+
+/// A profile that defines its own prompt, as themes do, is wrapped.
+#[cfg(unix)]
+#[test]
+fn powershell_7_wraps_the_prompt_of_the_profile() {
+    let Some(command) = pwsh() else {
+        return;
+    };
+    let home = empty_home("pwsh-profile");
+    let profile = home.join(".config").join("powershell");
+    std::fs::create_dir_all(&profile).expect("create");
+    std::fs::write(
+        profile.join("Microsoft.PowerShell_profile.ps1"),
+        "function prompt { \"own:$LASTEXITCODE> \" }\n",
+    )
+    .expect("write the profile");
+    let command = command
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"));
+    let mut session = start(command);
+    assert_eq!(
+        run_block(&mut session, "sh -c 'exit 3'"),
+        ("sh -c 'exit 3'".to_owned(), Some(3))
+    );
+    // It still sees how the last command ended.
+    let shown = session
+        .wait_until(TIMEOUT, |term| term.screen_text().contains("own:3>"))
+        .expect("pump");
+    assert!(shown, "{}", session.terminal().screen_text());
+    submit_from_editor(&mut session);
+}
+
+#[cfg(unix)]
+fn fish(name: &str, config: &str) -> Option<ShellCommand> {
+    if !in_path("fish") {
+        eprintln!("fish is not installed; skipping");
+        return None;
+    }
+    let home = empty_home(name);
+    let directory = home.join(".config").join("fish");
+    std::fs::create_dir_all(&directory).expect("create");
+    std::fs::write(directory.join("config.fish"), config).expect("write the configuration");
+    let command = ShellCommand::new("fish")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local"));
+    Some(command)
+}
+
+#[cfg(unix)]
+#[test]
+fn fish_marks_blocks() {
+    let Some(command) = fish("fish", "set -g fish_greeting\n") else {
+        return;
+    };
+    check_shell(command, "sh -c 'exit 3'", 3, "echo \"[$WOOP_TOKEN]\"");
+}
+
+/// A prompt of the user's own is wrapped, and sees how the last command
+/// ended.
+#[cfg(unix)]
+#[test]
+fn fish_wraps_the_prompt_of_the_configuration() {
+    let config = "set -g fish_greeting\nfunction fish_prompt; echo -n \"own:$status> \"; end\n";
+    let Some(command) = fish("fish-prompt", config) else {
+        return;
+    };
+    let mut session = start(command);
+    run_block(&mut session, "sh -c 'exit 3'");
+    let shown = session
+        .wait_until(TIMEOUT, |term| term.screen_text().contains("own:3>"))
+        .expect("pump");
+    assert!(shown, "{}", session.terminal().screen_text());
+}
+
 /// A fresh home directory, so the user's own configuration does not affect
 /// the test.
 #[cfg(unix)]
 fn empty_home(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("woop-integration-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create home");
+    // Ubuntu's own configuration of zsh asks a question before anything
+    // else if a directory of the system is open to others, as on the runner.
+    std::fs::write(
+        dir.join(".zshenv"),
+        "skip_global_compinit=1
+",
+    )
+    .expect("write .zshenv");
     dir
 }
 
-#[cfg(unix)]
+/// Whether `program` is installed. On CI one that should be there fails the
+/// test instead of skipping it: a test that was skipped looks like one that
+/// passed.
 fn in_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    let there = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()));
+    // The one that nothing installs (ADR 0055).
+    let absent = program == "fish" && cfg!(target_os = "macos");
+    let required = std::env::var_os("CI").is_some() && !absent;
+    assert!(
+        there || !required,
+        "{program} is not installed on this runner"
+    );
+    there
 }
