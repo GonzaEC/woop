@@ -304,10 +304,7 @@ impl Terminal {
             } else if !alt_screen {
                 // Full-screen applications do not emit marks, and the
                 // alternate screen has no history for blocks to live in.
-                self.blocks.apply(mark, &self.term, now);
-                if mark == Mark::PromptStart {
-                    self.blocks.set_place(place);
-                }
+                self.blocks.apply(mark, place, &self.term, now);
             }
             start = end;
         }

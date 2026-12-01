@@ -457,10 +457,6 @@ impl Woop {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let gone = |list: &blocklist::BlockList| !self.panes.contains_key(&list.pane);
-        if self.block_list.as_ref().is_some_and(gone) {
-            self.block_list = None;
-        }
         self.look();
         let task = self.handle(message);
         // Whatever changed the shown tab, its panes are drawn next, from an
@@ -585,6 +581,10 @@ impl Woop {
     /// The user clicked the notification of tab `id`: shows it, if it is
     /// still there.
     fn notified(&mut self, id: u64) -> Task<Message> {
+        // Its agent may have ended and left a shell in its tab.
+        if self.panes.get(&id).and_then(Pane::activity).is_none() {
+            return Task::none();
+        }
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return Task::none();
         };
@@ -594,7 +594,11 @@ impl Woop {
         self.session_menu = None;
         self.renaming = None;
         self.close_search();
-        let show = self.handle(Message::SelectTab(index));
+        let show = Task::batch([
+            self.handle(Message::SelectTab(index)),
+            // Its tab may have the focus elsewhere, in a shell.
+            self.focus_pane(id),
+        ]);
         let window = iced::window::latest().and_then(|window| {
             Task::batch([
                 iced::window::minimize(window, false),
@@ -613,7 +617,12 @@ impl Woop {
             .map(|tab| self.needs_attention(tab, now))
             .collect();
         match next_asking(&asks, self.active) {
-            Some(index) => self.handle(Message::SelectTab(index)),
+            Some(index) => {
+                // The agent, not a shell it is split with.
+                let agent = self.tabs[index].id;
+                let show = self.handle(Message::SelectTab(index));
+                Task::batch([show, self.focus_pane(agent)])
+            }
             None => Task::none(),
         }
     }
@@ -2648,6 +2657,96 @@ fn output_listener() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn some_pane(id: PaneId) -> Pane {
+        let program = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        let size = TerminalSize::new(10, 40);
+        let session = woop_term::Session::spawn(&ShellCommand::new(program), size).expect("spawn");
+        Pane::new(
+            id,
+            session,
+            size,
+            Metrics::measure(view::default_font(), 14.0),
+            Arc::new(Bindings::default()),
+            None,
+            crate::specs::Specs::new(Vec::new()),
+        )
+    }
+
+    /// A window whose first tab runs an agent in pane 0, split with a shell
+    /// in pane 1, which has the focus; its second tab is shown.
+    fn agent_beside_a_shell() -> Woop {
+        let mut woop = Woop::new();
+        for id in 0..3 {
+            woop.panes.insert(id, some_pane(id));
+        }
+        if let Some(agent) = woop.panes.get_mut(&0) {
+            agent.follow_activity();
+        }
+        let (mut grid, first) = pane_grid::State::new(0);
+        let (focus, _) = grid
+            .split(pane_grid::Axis::Vertical, first, 1)
+            .expect("split");
+        let kind = SessionKind::Terminal;
+        let name = None;
+        woop.tabs.push(Tab {
+            id: 0,
+            grid,
+            focus,
+            kind: kind.clone(),
+            name: name.clone(),
+        });
+        let (grid, focus) = pane_grid::State::new(2);
+        woop.tabs.push(Tab {
+            id: 2,
+            grid,
+            focus,
+            kind,
+            name,
+        });
+        woop.active = 1;
+        woop
+    }
+
+    #[test]
+    fn a_clicked_notification_focuses_its_agent_and_never_a_shell() {
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::Notified(0)));
+        assert_eq!((woop.active, woop.focused()), (0, Some(0)));
+
+        // The agent ended; what is left of its tab is a shell.
+        let mut woop = agent_beside_a_shell();
+        woop.panes.remove(&0);
+        woop.settings = Some(settings::Settings::new(&woop.config));
+        drop(woop.update(Message::Notified(0)));
+        assert_eq!((woop.active, woop.focused()), (1, Some(2)));
+        assert!(woop.settings.is_some(), "nothing is closed for it");
+    }
+
+    #[test]
+    fn going_to_the_session_that_needs_the_user_focuses_its_agent() {
+        let mut woop = agent_beside_a_shell();
+        if let Some(agent) = woop.panes.get_mut(&0) {
+            agent.ask();
+        }
+        drop(woop.next_attention());
+        assert_eq!((woop.active, woop.focused()), (0, Some(0)));
+    }
+
+    #[test]
+    fn a_list_whose_pane_ended_keeps_the_keys_until_it_is_closed() {
+        let mut woop = Woop::new();
+        woop.block_list = Some(blocklist::BlockList::new(7, &[], view::default_font()));
+        drop(woop.update(Message::Frame));
+        assert!(woop.takes_keys(), "keys would reach another shell");
+        let enter = keyboard::Key::Named(keyboard::key::Named::Enter);
+        let press = |key| Message::BlocksKey(key, keyboard::Modifiers::empty(), None);
+        drop(woop.update(press(enter)));
+        assert!(woop.takes_keys());
+        let escape = keyboard::Key::Named(keyboard::key::Named::Escape);
+        drop(woop.update(press(escape)));
+        assert!(!woop.takes_keys());
+    }
 
     #[test]
     fn the_session_shown_is_the_nearest_remembered_one() {

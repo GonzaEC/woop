@@ -249,7 +249,14 @@ impl BlockList {
 
     /// Updates the blocks for a mark received with the cursor at its
     /// current position.
-    pub(crate) fn apply<T>(&mut self, mark: Mark, term: &Term<T>, now: Instant) {
+    /// `place` is the directory that a prompt reported.
+    pub(crate) fn apply<T>(
+        &mut self,
+        mark: Mark,
+        place: Option<String>,
+        term: &Term<T>,
+        now: Instant,
+    ) {
         let cursor = term.grid().cursor.point;
         // Marks inside an unusually long wrapped line cannot be anchored
         // cheaply; they are ignored, as a shell never prints its prompt there.
@@ -287,6 +294,7 @@ impl BlockList {
                 }
                 self.next_id += 1;
                 self.blocks.push(Block::new(self.next_id, anchor));
+                self.set_place(place);
                 if self.blocks.len() > MAX_BLOCKS {
                     // Forget old blocks in batches, so the cost of shifting
                     // the list is spread over many new blocks.
@@ -341,13 +349,10 @@ impl BlockList {
 
     /// Notes the directory of the prompt that just started. The same name
     /// as the previous block's is kept once.
-    pub(crate) fn set_place(&mut self, place: Option<String>) {
+    fn set_place(&mut self, place: Option<String>) {
         let [before @ .., block] = self.blocks.as_mut_slice() else {
             return;
         };
-        if block.state() != BlockState::Prompt || block.input.is_some() {
-            return;
-        }
         let known = before.last().and_then(|before| before.place.as_ref());
         block.place = place.map(|place| match known {
             Some(known) if **known == *place => Arc::clone(known),
@@ -703,9 +708,12 @@ impl BlockList {
                 Some(InView::Row(row)) => row.max(start + 1),
                 _ => view_rows,
             };
-            // Above the view, up to its first row.
+            // Above the view, up to where the next prompt is. If nothing
+            // else is in that row, none of it is in view.
+            let next: Option<&ScreenBlock> = visible.last();
+            let next_is_there = next.is_some_and(|next| next.prompt_row == Some(0));
             let ends_there = block.end.is_some_and(|end| end.offset == 0);
-            if prompt_row.is_none() && end == Some(InView::Row(0)) && ends_there {
+            if prompt_row.is_none() && end == Some(InView::Row(0)) && ends_there && next_is_there {
                 continue;
             }
             visible.push(ScreenBlock {
@@ -1486,6 +1494,28 @@ mod tests {
         let output = format!("{}{A}$ {B}", run("one", "a\r\nb\r\n", 0));
         let term = terminal(1, 30, &output);
         assert_ne!(term.screen().blocks[0].id, 1, "it ended above");
+    }
+
+    #[test]
+    fn a_block_with_a_row_of_output_in_view_is_in_it() {
+        // Progress that ends in a carriage return: the mark comes at the
+        // first column of a row that has output.
+        let output = format!("{A}$ {B}one\r\n{C}aa\r\nprogress\r{}\n{A}$ {B}", d(0));
+        let term = terminal(2, 30, &output);
+        assert_eq!(term.screen().blocks[0].id, 1, "{:?}", view_lines(&term));
+    }
+
+    #[test]
+    fn a_prompt_that_is_ignored_changes_no_directory() {
+        let long = "x".repeat(40_000);
+        let output =
+            format!("\x1b]133;A;cwd=/real\x07{long}\x1b]133;A;cwd=/other\x07$ {B}ls\r\n{C}");
+        let term = terminal(20, 30, &output);
+        assert!(
+            term.blocks()
+                .iter()
+                .all(|block| block.place() != Some("other"))
+        );
     }
 
     #[test]

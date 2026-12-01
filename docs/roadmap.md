@@ -93,6 +93,8 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
   - Batch files as agents or shell receive their arguments through `cmd.exe` (also in the agent sessions review).
   - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
+  - A menu of a session that ends closes by itself, and the keys go on to the session shown next. Holding Enter on a row of the palette or of the list of commands can also submit what was in the editor.
+  - A notification that falls within the intervals is never shown, so an agent that rings over and over can hide that another one asks.
   - The time a pump takes is for each session, so many that flood at once, also hidden, add up. Repeating a character (`CSI b`) costs up to 65,535 cells for a few bytes, so one piece of output can take tens of milliseconds.
 
 

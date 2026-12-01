@@ -90,6 +90,14 @@ pub fn show(title: String, line: String, clicked: impl Fn() + Send + 'static) {
     const APP_ID: &str = "Woop.Terminal";
     static BUSY: AtomicBool = AtomicBool::new(false);
 
+    /// Ends the wait however the thread ends.
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -97,6 +105,7 @@ pub fn show(title: String, line: String, clicked: impl Fn() + Send + 'static) {
     let started = std::thread::Builder::new()
         .name("woop-notify".to_owned())
         .spawn(move || {
+            let _done = Done;
             let result = Toast::new(APP_ID)
                 .title(&title)
                 .text1(&line)
@@ -108,7 +117,6 @@ pub fn show(title: String, line: String, clicked: impl Fn() + Send + 'static) {
             if let Err(error) = result {
                 eprintln!("woop: failed to show a notification: {error}");
             }
-            BUSY.store(false, Ordering::Release);
         });
     if started.is_err() {
         BUSY.store(false, Ordering::Release);

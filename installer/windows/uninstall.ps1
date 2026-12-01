@@ -17,11 +17,11 @@ if (Test-Path -LiteralPath $link) {
 }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Woop'
 if ((Test-Path $key) -and (Get-ItemProperty $key).InstallLocation -eq $folder) {
-    Remove-Item -Path $key -Confirm:$false
+    Remove-Item -Path $key -Recurse -Confirm:$false
 }
 $identity = 'HKCU:\Software\Classes\AppUserModelId\Woop.Terminal'
 if ((Test-Path $identity) -and (Get-ItemProperty $identity).IconUri -eq (Join-Path $folder 'woop.ico')) {
-    Remove-Item -Path $identity -Confirm:$false
+    Remove-Item -Path $identity -Recurse -Confirm:$false
 }
 
 foreach ($name in 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'uninstall.ps1') {

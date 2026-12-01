@@ -14,7 +14,6 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending reviews and measurements
 
-- The list of commands (ADR 0042): a security review of the directory kept from each mark, and what it costs to open and filter 10,000 commands.
 - Contrast of secondary text in each theme.
 
 ## Pending manual tests

@@ -27,6 +27,8 @@ struct Item {
     /// `None` while it runs, or if the shell reported none.
     exit_code: Option<i32>,
     running: bool,
+    /// What is searched, in lower case.
+    text: String,
     /// How it ended, as it is shown.
     result: String,
 }
@@ -91,6 +93,7 @@ impl BlockList {
             .map(|block| Item {
                 id: block.id(),
                 title: clean(block.title()),
+                text: String::new(),
                 place: block.place().map(clean),
                 exit_code: block.exit_code(),
                 running: block.state() == BlockState::Running,
@@ -100,7 +103,11 @@ impl BlockList {
         Self::of(pane, items, font)
     }
 
-    fn of(pane: u64, items: Vec<Item>, font: Font) -> Self {
+    fn of(pane: u64, mut items: Vec<Item>, font: Font) -> Self {
+        for item in &mut items {
+            let place = item.place.as_deref().unwrap_or_default();
+            item.text = format!("{} {place}", item.title).to_lowercase();
+        }
         let failed = items.iter().filter(|item| item.failed()).count();
         let mut list = Self {
             pane,
@@ -123,9 +130,8 @@ impl BlockList {
         let query = self.query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let matches = |item: &Item| {
-            let place = item.place.as_deref().unwrap_or_default();
-            let text = format!("{} {place}", item.title).to_lowercase();
-            (!self.only_failed || item.failed()) && words.iter().all(|word| text.contains(word))
+            let words = words.iter().all(|word| item.text.contains(word));
+            (!self.only_failed || item.failed()) && words
         };
         self.found = (0..self.items.len())
             .filter(|&index| matches(&self.items[index]))
@@ -320,6 +326,7 @@ mod tests {
             .map(|(&(title, place, exit_code), id)| Item {
                 id,
                 title: title.to_owned(),
+                text: String::new(),
                 place: Some(place.to_owned()),
                 exit_code,
                 running: exit_code.is_none(),

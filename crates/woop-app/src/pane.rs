@@ -386,6 +386,14 @@ impl Pane {
         self.activity = Some(Activity::started(Instant::now()));
     }
 
+    /// What its agent does when it rings the bell, for tests.
+    #[cfg(test)]
+    pub fn ask(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.bell(Instant::now());
+        }
+    }
+
     /// What the program is doing, if it is followed.
     pub fn activity(&self) -> Option<&Activity> {
         self.activity.as_ref()
