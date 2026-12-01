@@ -20,6 +20,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending manual tests
 
+- Copying from the palette what is selected in the editor and an output; the notice of a pane without the integration.
 - Typing while a session ends by itself, and Escape held on each panel. A shell or agent that is an alias of the system's store, and one that is a batch file.
 - A network drive that does not answer: opening a session in it, with it in `PATH`, and the folder picker.
 - Holding Enter when choosing in the palette, in the list of commands and after a name: nothing written in the editor runs, and Enter works again once released.

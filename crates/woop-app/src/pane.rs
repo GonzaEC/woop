@@ -231,8 +231,8 @@ enum Want {
 /// What is read off the interface thread for a completion.
 #[derive(Debug)]
 enum Lookup {
-    /// A directory's entries.
-    Directory(std::path::PathBuf),
+    /// A directory's entries that start with this, whatever its case or not.
+    Directory(std::path::PathBuf, String, bool),
     /// Names of the git repository containing this directory.
     Git(std::path::PathBuf, lookup::GitNames),
     /// Hosts from the SSH configuration under this home directory.
@@ -545,11 +545,12 @@ impl Pane {
     fn handle(&mut self, message: Message, history: &mut History) -> Task<Message> {
         match message {
             Message::Key(KeyAction::Input(bytes)) => {
+                self.notice = None;
                 self.scroll_to_bottom();
                 self.write(&bytes);
             }
             Message::Key(KeyAction::Paste) => return clipboard::read().map(Message::Pasted),
-            Message::Key(KeyAction::Copy) => return self.copy_grid_selection(),
+            Message::Key(KeyAction::Copy) => return self.copy_selected(),
             Message::SelectionStarted(point, kind) => {
                 self.session.terminal_mut().start_selection(kind, point);
                 self.refresh();
@@ -569,12 +570,7 @@ impl Pane {
                 }
             }
             Message::CopyBlockOutput(id) => {
-                // Selected first, so the user sees what was copied.
-                if self.session.terminal_mut().select_block_output(id) {
-                    let copy = self.copy_grid_selection();
-                    self.refresh();
-                    return copy;
-                }
+                return self.copy_output(id);
             }
             // The command goes to the editor, for the user to run it. What
             // they are writing is never replaced.
@@ -1089,7 +1085,7 @@ impl Pane {
             EditorKey::Shell(bytes) => {
                 self.write(&bytes);
             }
-            EditorKey::CopyGrid => return self.copy_grid_selection(),
+            EditorKey::CopyGrid => return self.copy_selected(),
             EditorKey::Copy => return self.copy_editor_selection(),
             EditorKey::Paste => return clipboard::read().map(Message::Pasted),
             EditorKey::Newline => {
@@ -1109,7 +1105,7 @@ impl Pane {
 
     /// Closes the completion list and forgets a completion waiting for its
     /// listing.
-    fn close_completion(&mut self) {
+    pub fn close_completion(&mut self) {
         self.completion = None;
         self.pending = None;
     }
@@ -1209,7 +1205,8 @@ impl Pane {
         let git = |names| Some((Lookup::Git(cwd.clone()?, names), Want::Names));
         match arg {
             Arg::Path | Arg::File | Arg::Directory => {
-                let (dir, _) = completion::split_path(&path.word.value, path.shell);
+                let (dir, prefix) = completion::split_path(&path.word.value, path.shell);
+                let prefix = prefix.to_owned();
                 let dir = native(dir);
                 let directory = completion::directory_to_list(
                     &dir,
@@ -1220,7 +1217,7 @@ impl Pane {
                 )?;
                 let only_directories = *arg == Arg::Directory;
                 Some((
-                    Lookup::Directory(directory),
+                    Lookup::Directory(directory, prefix, path.ignore_case),
                     Want::Paths { only_directories },
                 ))
             }
@@ -1360,10 +1357,7 @@ impl Pane {
                 }
             }
             (PaneCommand::CopyLastOutput, Some(id)) => {
-                // Selected first, so the user sees what was copied.
-                if self.session.terminal_mut().select_block_output(id) {
-                    return self.copy_grid_selection();
-                }
+                return self.copy_output(id);
             }
             (PaneCommand::ToggleLastOutput, Some(id)) => {
                 if self.session.terminal_mut().toggle_collapsed(id).is_some() {
@@ -1371,20 +1365,68 @@ impl Pane {
                 }
             }
             // No command has finished yet.
-            (_, None) => self.notice = Some("No command has finished in this pane yet"),
+            (_, None) => {
+                self.notice = Some(if self.integration {
+                    "No command has finished in this pane yet"
+                } else {
+                    "This needs the integration with the shell, which this pane does not have"
+                });
+            }
         }
         Task::none()
     }
 
-    fn copy_grid_selection(&mut self) -> Task<Message> {
-        // The selection is cleared once copied, so that a second Ctrl+C on
-        // Windows interrupts the shell as usual.
-        if let Some(text) = self.session.terminal().selection_text() {
+    /// The text that would be copied: what is selected in the grid, or else
+    /// in the editor.
+    pub fn text_to_copy(&self) -> Option<String> {
+        let grid = self.session.terminal().selection_text();
+        grid.or_else(|| self.editor.selection())
+    }
+
+    /// What there is to tell, if the panel that tells it is not shown.
+    pub fn hidden_notice(&self) -> Option<&'static str> {
+        self.notice.filter(|_| !self.panel_visible())
+    }
+
+    /// Whether the completion list is open.
+    #[cfg(test)]
+    pub fn is_completing(&self) -> bool {
+        self.completion.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn edit_for_tests(&mut self, action: text_editor::Action) {
+        self.edit(action, &mut History::default());
+    }
+
+    #[cfg(test)]
+    pub fn open_list_for_tests(&mut self) {
+        self.completion = Some(completion::List::default());
+    }
+
+    /// Copies the output of block `id`. Selected only to read it: left so,
+    /// the next Ctrl+C would copy it again instead of interrupting.
+    fn copy_output(&mut self, id: u64) -> Task<Message> {
+        if !self.session.terminal_mut().select_block_output(id) {
+            return Task::none();
+        }
+        let task = self.copy_selected();
+        self.refresh();
+        self.notice = Some("The output was copied");
+        task
+    }
+
+    fn copy_selected(&mut self) -> Task<Message> {
+        let Some(text) = self.text_to_copy() else {
+            return Task::none();
+        };
+        // The selection of the grid is cleared once copied, so that a second
+        // Ctrl+C on Windows interrupts the shell as usual.
+        if self.session.terminal().has_selection() {
             self.session.terminal_mut().clear_selection();
             self.refresh();
-            return clipboard::write(text);
         }
-        Task::none()
+        clipboard::write(text)
     }
 
     fn scroll(&mut self, lines: i32) {
@@ -1758,7 +1800,9 @@ async fn lookup_off_thread(lookup: Lookup) -> Arc<[completion::Entry]> {
         .name("woop-completion".to_owned())
         .spawn(move || {
             let entries = match lookup {
-                Lookup::Directory(directory) => completion::list_directory(&directory),
+                Lookup::Directory(directory, prefix, ignore_case) => {
+                    completion::list_directory(&directory, &prefix, ignore_case)
+                }
                 Lookup::Git(start, which) => names(lookup::git_names(&start, which)),
                 Lookup::SshHosts(home) => names(lookup::ssh_hosts(&home)),
             };
