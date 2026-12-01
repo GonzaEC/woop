@@ -31,7 +31,8 @@ const MAX_TEXT_CHARS: usize = 4_096;
 const MAX_ARGS: usize = 64;
 
 /// Font sizes accepted, in points.
-const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
+/// Sizes of the font that are accepted.
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
 
 /// Font size used when the file sets none.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;

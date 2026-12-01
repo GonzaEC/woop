@@ -48,12 +48,14 @@ pub enum Part {
 }
 
 /// What the end of a line leaves for the next one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     /// The quote that is open.
     quote: Option<char>,
     /// The line continues the command of the one before.
     inside: bool,
+    /// That command and its subcommands so far.
+    path: Vec<String>,
 }
 
 /// The pieces of `line` to colour, in order and without overlaps, and the
@@ -74,7 +76,21 @@ pub fn parts(
     let mut quote = before.quote;
     // The next word is a command.
     let mut first = !before.inside && quote.is_none();
-    let mut node: Option<&Command> = None;
+    // The command and its subcommands, for a line that continues it.
+    let mut path = if before.inside {
+        before.path
+    } else {
+        Vec::new()
+    };
+    let mut node: Option<&Command> = path.first().and_then(|name| specs.find(name, ignore_case));
+    for name in path.iter().skip(1) {
+        node = node.and_then(|node| subcommand(node, name));
+    }
+    // A program that runs the command written after it, and whether the
+    // next word is the value of one of its options.
+    let (mut command, mut wrapped, mut value) = (String::new(), false, false);
+    // Where a variable given to the command ended, if its value goes on.
+    let mut assigned = usize::MAX;
     let mut escaped_end = false;
     let mut chars = line.char_indices().peekable();
     // A quote left open by the line before.
@@ -99,8 +115,9 @@ pub fn parts(
             '\'' | '"' => {
                 chars.next();
                 quote = Some(ch);
-                // A quoted command is still the command.
-                first = false;
+                // A quoted command is still the command, unless it is the
+                // value of a variable.
+                first = first && index == assigned;
             }
             ';' | '|' | '&' | '(' | ')' | '{' | '}' | '<' | '>' => {
                 chars.next();
@@ -108,6 +125,8 @@ pub fn parts(
                 if !matches!(ch, '<' | '>' | ')' | '}') {
                     first = true;
                     node = None;
+                    path.clear();
+                    wrapped = false;
                 }
             }
             '#' => {
@@ -115,6 +134,7 @@ pub fn parts(
                 let state = State {
                     quote: None,
                     inside: false,
+                    path: Vec::new(),
                 };
                 return (found, state);
             }
@@ -124,7 +144,7 @@ pub fn parts(
                 while chars.next_if(|&(_, ch)| name(ch)).is_some() {}
                 let end = chars.peek().map_or(line.len(), |&(index, _)| index);
                 found.push((index..end, Part::Variable));
-                first = false;
+                first = first && index == assigned;
             }
             _ => {
                 escaped_end = false;
@@ -152,14 +172,30 @@ pub fn parts(
                 }
                 let end = chars.peek().map_or(line.len(), |&(index, _)| index);
                 let word = &line[index..end];
-                if first {
+                if first && wrapped && word.starts_with('-') {
+                    // Of the program that runs the command.
+                    found.push((index..end, Part::Option));
+                    value =
+                        completion::wrapper(&command).is_some_and(|values| values.contains(&word));
+                } else if first && std::mem::take(&mut value) {
+                    // The value of that option.
+                } else if first && completion::is_assignment(word, shell) {
+                    found.push((index..end, Part::Variable));
+                    assigned = end;
+                } else if first && completion::wrapper(word).is_some() {
+                    found.push((index..end, Part::Command));
+                    command = word.to_owned();
+                    wrapped = true;
+                } else if first {
                     first = false;
                     node = specs.find(word, ignore_case);
+                    path = vec![word.to_owned()];
                     found.push((index..end, Part::Command));
                 } else if word.len() > 1 && word.starts_with('-') {
                     found.push((index..end, Part::Option));
                 } else if let Some(next) = node.and_then(|node| subcommand(node, word)) {
                     node = Some(next);
+                    path.push(word.to_owned());
                     found.push((index..end, Part::Subcommand));
                 }
             }
@@ -168,9 +204,11 @@ pub fn parts(
     if quote.is_some() && start < line.len() {
         found.push((start..line.len(), Part::Text));
     }
+    let inside = quote.is_some() || escaped_end;
     let state = State {
         quote,
-        inside: quote.is_some() || escaped_end,
+        inside,
+        path: if inside { path } else { Vec::new() },
     };
     (found, state)
 }
@@ -261,7 +299,7 @@ impl Highlighter for Colors {
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let before = self.before.get(self.line).copied().unwrap_or_default();
+        let before = self.before.get(self.line).cloned().unwrap_or_default();
         let (found, after) = if line.len() <= MAX_LINE {
             parts(line, self.settings.shell, &self.settings.specs, before)
         } else {
@@ -311,6 +349,7 @@ pub fn suggestion(line: &str, history: &History, shell: Shell, specs: &Specs) ->
 
 fn from_specs(line: &str, shell: Shell, specs: &Specs) -> Option<String> {
     let words = completion::words_before(line, line.len(), shell);
+    let words = &words[completion::command_start(&words, shell)..];
     let (current, name) = (words.last()?, words.first()?);
     let ignore_case = cfg!(windows) || cfg!(target_os = "macos");
     // Only the word being written, as it is written.
@@ -327,7 +366,7 @@ fn from_specs(line: &str, shell: Shell, specs: &Specs) -> Option<String> {
         ignore_case: false,
         separator: '/',
     };
-    let candidates = specs::suggest(spec, &words, &request).candidates;
+    let candidates = specs::suggest(spec, words, &request).candidates;
     let mut rests = candidates
         .iter()
         .filter_map(|candidate| candidate.text.strip_prefix(typed))
@@ -387,6 +426,33 @@ mod tests {
             pieces("echo \"a `\" b\"", Shell::PowerShell),
             [("echo", P::Command), ("\"a `\" b\"", P::Text)]
         );
+    }
+
+    #[test]
+    fn what_surrounds_a_command_is_coloured_as_what_it_is() {
+        use Part::{Command, Option, Subcommand, Text, Variable};
+        assert_eq!(
+            pieces("A=1 B='x' sudo -u root git commit -m", Shell::Bash),
+            [
+                ("A=1", Variable),
+                ("B=", Variable),
+                ("'x'", Text),
+                ("sudo", Command),
+                ("-u", Option),
+                ("git", Command),
+                ("commit", Subcommand),
+                ("-m", Option),
+            ]
+        );
+        assert_eq!(pieces("A=1 git", Shell::PowerShell)[0], ("A=1", Command));
+        // On the next line of the same command.
+        let specs = specs();
+        let (_, state) = parts("git \\", Shell::Bash, &specs, State::default());
+        let (found, _) = parts("  commit -m", Shell::Bash, &specs, state.clone());
+        assert_eq!(found, [(2..8, Subcommand), (9..11, Option)]);
+        let (_, state) = parts("  remote \\", Shell::Bash, &specs, state);
+        let (found, _) = parts("  add", Shell::Bash, &specs, state);
+        assert_eq!(found, vec![(2..5, Subcommand)]);
     }
 
     #[test]
@@ -452,7 +518,7 @@ mod tests {
             shell in prop_oneof![Just(Shell::Bash), Just(Shell::PowerShell), Just(Shell::Fish)],
             quote in prop_oneof![Just(None), Just(Some('"')), Just(Some('\''))],
         ) {
-            let before = State { quote, inside: quote.is_some() };
+            let before = State { quote, inside: quote.is_some(), path: Vec::new() };
             let (found, _) = parts(&line, shell, &Specs::default(), before);
             let mut last = 0;
             for (range, _) in found {

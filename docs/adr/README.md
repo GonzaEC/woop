@@ -70,3 +70,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0049](0049-ask-before-a-paste-that-runs.md) | Ask before a paste that runs | Accepted |
 | [0050](0050-believe-the-paste-mode-only-from-who-set-it.md) | Believe the paste mode only from who set it | Accepted |
 | [0051](0051-close-the-security-list.md) | Close the list of small security items | Accepted |
+| [0052](0052-the-editor-follows-what-is-shown.md) | The editor follows what is shown | Accepted |

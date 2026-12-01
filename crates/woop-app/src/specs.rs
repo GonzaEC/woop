@@ -163,11 +163,14 @@ pub struct Suggestion {
     /// A kind of value that must be read from files (paths, git refs, SSH
     /// hosts) to complete the word.
     pub lookup: Option<Arg>,
+    /// What is completed, if it is only part of the word.
+    pub request: Option<PathRequest>,
 }
 
 /// Completes the last of `words` (the command's words up to the cursor,
 /// the first being its name) with `spec`. `request` describes that word.
 pub fn suggest(spec: &Command, words: &[Word], request: &PathRequest) -> Suggestion {
+    let words = &words[crate::completion::command_start(words, request.shell)..];
     let Some((current, done)) = words.split_last() else {
         return Suggestion::default();
     };
@@ -177,9 +180,16 @@ pub fn suggest(spec: &Command, words: &[Word], request: &PathRequest) -> Suggest
     let mut positionals = 0_usize;
     let mut expecting: Option<&Arg> = None;
     let mut options_ended = false;
-    for word in done.iter().skip(1) {
+    // After an option that is not known: what follows may be its value.
+    let mut after_unknown = false;
+    for (index, word) in done.iter().enumerate().skip(1) {
         let value = word.value.as_str();
         if expecting.take().is_some() {
+            continue;
+        }
+        let may_be_value = std::mem::take(&mut after_unknown);
+        // A toolchain, for cargo and rustup.
+        if index == 1 && value.len() > 1 && value.starts_with('+') {
             continue;
         }
         if !options_ended && value == "--" {
@@ -195,10 +205,10 @@ pub fn suggest(spec: &Command, words: &[Word], request: &PathRequest) -> Suggest
                 Some((name, _)) => (name, true),
                 None => (value, false),
             };
-            if let Some(option) = find_option(node, &globals, name)
-                && !inline
-            {
-                expecting = option.args.as_ref();
+            match find_option(node, &globals, name) {
+                Some(option) if !inline => expecting = option.args.as_ref(),
+                Some(_) => {}
+                None => after_unknown = !inline,
             }
             continue;
         }
@@ -207,6 +217,9 @@ pub fn suggest(spec: &Command, words: &[Word], request: &PathRequest) -> Suggest
         {
             node = sub;
             globals.extend(sub.options.iter().filter(|option| option.global));
+            continue;
+        }
+        if may_be_value && positionals == 0 && !node.subcommands.is_empty() {
             continue;
         }
         positionals += 1;
@@ -221,10 +234,25 @@ pub fn suggest(spec: &Command, words: &[Word], request: &PathRequest) -> Suggest
     if options_ended {
         return for_arg(&Arg::Path, request);
     }
+    // The value of an option written with it, if it is written as it is.
+    if let Some((name, value)) = prefix.split_once('=')
+        && name.starts_with("--")
+        && let Some(arg) = find_option(node, &globals, name).and_then(|option| option.args.as_ref())
+        && request.cursor.checked_sub(request.word.start) == Some(prefix.len())
+    {
+        let mut inside = request.clone();
+        inside.word.start += name.len() + 1;
+        inside.word.value = value.to_owned();
+        inside.word.tilde = false;
+        let mut suggestion = for_arg(arg, &inside);
+        suggestion.request = Some(inside);
+        return suggestion;
+    }
     if prefix.starts_with('-') {
         return Suggestion {
             candidates: options(node, &globals, request),
             lookup: None,
+            request: None,
         };
     }
     let arg = if positionals == 0 {
@@ -294,10 +322,12 @@ fn for_arg(arg: &Arg, request: &PathRequest) -> Suggestion {
                 .map(|value| request.candidate(Kind::Value, value, value, ""))
                 .collect(),
             lookup: None,
+            request: None,
         },
         other => Suggestion {
             candidates: Vec::new(),
             lookup: Some(other.clone()),
+            request: None,
         },
     }
 }
@@ -305,7 +335,7 @@ fn for_arg(arg: &Arg, request: &PathRequest) -> Suggestion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::completion::words_before;
+    use crate::completion::{Span, words_before};
     use woop_term::shell_integration::Shell;
 
     #[test]
@@ -393,6 +423,58 @@ mod tests {
             "#,
         )
         .expect("valid")
+    }
+
+    #[test]
+    fn what_surrounds_a_command_does_not_hide_its_arguments() {
+        let specs = Specs::new(Vec::new());
+        let shown = |line: &str| -> Vec<(String, Span)> {
+            let words = words_before(line, line.len(), Shell::Bash);
+            let start = crate::completion::command_start(&words, Shell::Bash);
+            let spec = specs.find(&words[start].value, false).expect("known");
+            let request = PathRequest {
+                line: 0,
+                cursor: line.len(),
+                word: words.last().expect("word").clone(),
+                shell: Shell::Bash,
+                ignore_case: false,
+                separator: '/',
+            };
+            let found = suggest(spec, &words, &request).candidates;
+            found.into_iter().map(|one| (one.label, one.span)).collect()
+        };
+        let offers = |line: &str, name: &str| shown(line).iter().any(|(label, _)| label == name);
+        for line in [
+            "git comm",
+            "A=1 sudo -u me git comm",
+            "git --not-known value comm",
+            "git --not-known=value comm",
+        ] {
+            assert!(offers(line, "commit"), "{line}");
+        }
+        for line in ["cargo bui", "cargo +nightly bui"] {
+            assert!(offers(line, "build"), "{line}");
+        }
+        assert!(!offers("git value comm", "commit"));
+        // The value of an option written with it: only that is replaced.
+        let line = "cargo build --color=al";
+        let found = shown(line);
+        let start = line.find('=').expect("there") + 1;
+        let end = line.len();
+        assert!(!found.is_empty(), "values");
+        for (label, span) in found {
+            assert!(label.starts_with("al"), "{label}");
+            assert_eq!(
+                span,
+                Span::Word {
+                    line: 0,
+                    start,
+                    end
+                }
+            );
+        }
+        // Written with quotes, its place is not known.
+        assert!(shown("cargo build '--color=al").is_empty());
     }
 
     #[test]

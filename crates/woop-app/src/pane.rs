@@ -520,14 +520,13 @@ impl Pane {
         // Read from the terminal, not the snapshot, which a hidden pane does
         // not take.
         let terminal = self.session.terminal();
-        let turned_on = self
-            .gate
-            .observe(terminal.awaiting_command(), terminal.command_prompt());
+        let (awaiting, prompt) = (terminal.awaiting_command(), terminal.command_prompt());
+        let turned_on = !self.keeps_editor() && self.gate.observe(awaiting, prompt);
         if turned_on {
             self.integration = true;
             self.notice = None;
             // The panel only shrinks here, never while a command starts.
-            self.panel_lines = editor::lines_for(&self.editor);
+            self.panel_lines = editor::lines_for(&self.editor, self.editor_room());
         }
         if !self.editor_active() {
             self.close_completion();
@@ -787,6 +786,7 @@ impl Pane {
             content: &self.editor,
             status: self.gate.status(self.screen.command_prompt),
             takes_keys: focused,
+
             lines: self.panel_lines,
             keys,
             notice: self.notice,
@@ -827,6 +827,22 @@ impl Pane {
         }
     }
 
+    /// The room the editor has for text.
+    fn editor_room(&self) -> editor::Room {
+        editor::Room::new(self.size.cols, self.metrics)
+    }
+
+    /// Output switched to the other screen while the user writes: nothing
+    /// runs, so the editor keeps the keys until they act.
+    fn keeps_editor(&self) -> bool {
+        let terminal = self.session.terminal();
+        self.editor_active()
+            && !self.editor.is_empty()
+            && terminal.mode().alt_screen
+            && terminal.prompted()
+            && !terminal.command_running()
+    }
+
     /// The editor takes the keys ([`Gate`]).
     fn editor_active(&self) -> bool {
         self.gate.is_active()
@@ -835,7 +851,7 @@ impl Pane {
     /// The editor's panel is shown once the shell reported a prompt, except
     /// while a full-screen application uses the pane.
     fn panel_visible(&self) -> bool {
-        self.integration && !self.session.terminal().mode().alt_screen
+        self.integration && (!self.session.terminal().mode().alt_screen || self.editor_active())
     }
 
     /// Applies an editing action to the editor's text.
@@ -876,7 +892,8 @@ impl Pane {
         self.panel_lines = if self.editor.is_empty() {
             1
         } else {
-            self.panel_lines.max(editor::lines_for(&self.editor))
+            self.panel_lines
+                .max(editor::lines_for(&self.editor, self.editor_room()))
         };
     }
 
@@ -1012,14 +1029,16 @@ impl Pane {
                 Task::none()
             };
         }
-        let context = editor::context(&self.editor, keys, self.completion.is_some());
+        let context = editor::context(
+            &self.editor,
+            Some(self.editor_room()),
+            keys,
+            self.completion.is_some(),
+        );
         let key = keys::editor_key(&press.key, press.modifiers, press.text.as_deref(), context);
         if !matches!(
             key,
-            EditorKey::CompletionMove(_)
-                | EditorKey::CompletionAccept
-                | EditorKey::CompletionEnter
-                | EditorKey::CompletionClose
+            EditorKey::CompletionMove(_) | EditorKey::CompletionEnter | EditorKey::CompletionClose
         ) {
             // Any other key closes the list and acts as usual.
             self.close_completion();
@@ -1141,7 +1160,6 @@ impl Pane {
                     list.select(step);
                 }
             }
-            EditorKey::CompletionAccept => return self.accept_completion(history),
             EditorKey::CompletionEnter => {
                 if self
                     .completion
@@ -1208,8 +1226,10 @@ impl Pane {
         } else {
             Vec::new()
         };
-        let words = completion::words_before(&line, position.column, shell);
-        let path = completion::PathRequest {
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let words = completion::words_at(&lines, position.line, position.column, shell);
+        let start = completion::command_start(&words, shell);
+        let mut path = completion::PathRequest {
             line: position.line,
             word: completion::word_before(&line, position.column, shell),
             cursor: position.column,
@@ -1224,12 +1244,13 @@ impl Pane {
         let free = cursor.selection.is_none();
         // An argument of a command with a specification (ADR 0024);
         // otherwise a path, except for the command itself.
-        let spec = (free && words.len() >= 2)
-            .then(|| self.specs.find(&words[0].value, cfg!(windows)))
+        let spec = (free && words.len() >= start + 2)
+            .then(|| self.specs.find(&words[start].value, cfg!(windows)))
             .flatten();
         let (known, lookup) = match spec {
             Some(spec) => {
                 let suggestion = specs::suggest(spec, &words, &path);
+                path = suggestion.request.unwrap_or(path);
                 (suggestion.candidates, suggestion.lookup)
             }
             None if free && completes_paths(&line, &path) => (Vec::new(), Some(Arg::Path)),
@@ -1529,6 +1550,16 @@ impl Pane {
     #[cfg(test)]
     pub fn forget_integration_for_tests(&mut self) {
         self.integration = false;
+    }
+
+    #[cfg(test)]
+    pub fn writes_for_tests(&self) -> bool {
+        self.editor_active()
+    }
+
+    #[cfg(test)]
+    pub fn clear_for_tests(&mut self) {
+        self.set_editor_text("");
     }
 
     /// Copies the output of block `id`. Selected only to read it: left so,

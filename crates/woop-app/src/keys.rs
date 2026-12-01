@@ -258,8 +258,6 @@ pub enum EditorKey {
     Complete,
     /// Choose another entry of the completion list.
     CompletionMove(isize),
-    /// Insert the chosen completion.
-    CompletionAccept,
     /// Enter with the list open: insert the chosen completion, or run the
     /// command when the list came late and nothing was chosen (ADR 0025).
     CompletionEnter,
@@ -314,8 +312,7 @@ pub fn editor_key(
     {
         match (named, modifiers.shift()) {
             (Named::ArrowUp, false) | (Named::Tab, true) => return EditorKey::CompletionMove(-1),
-            (Named::ArrowDown, false) => return EditorKey::CompletionMove(1),
-            (Named::Tab, false) => return EditorKey::CompletionAccept,
+            (Named::ArrowDown | Named::Tab, false) => return EditorKey::CompletionMove(1),
             (Named::Enter, false) => return EditorKey::CompletionEnter,
             (Named::Escape, _) => return EditorKey::CompletionClose,
             _ => {}
@@ -387,6 +384,15 @@ pub fn editor_key(
         // like keep their meaning for the shell).
         (_, Some('a' | 'x' | 'v')) if ctrl_only && context.keys.shortcuts != Shortcuts::MacOs => {
             EditorKey::Edit
+        }
+        // The shell's shortcuts with Alt do not apply here, and the letter
+        // was not meant as text. On macOS Option types other characters.
+        (WindowKey::Character(_), _)
+            if modifiers.alt()
+                && !modifiers.control()
+                && context.keys.shortcuts != Shortcuts::MacOs =>
+        {
+            EditorKey::Ignore
         }
         // Keys that leave the shell's line empty reach it directly: Ctrl+L
         // clears the screen, Ctrl+D ends the shell (only from an empty
@@ -883,7 +889,7 @@ mod tests {
         );
         assert_eq!(
             open.key(named(Named::Tab), none),
-            EditorKey::CompletionAccept
+            EditorKey::CompletionMove(1)
         );
         assert_eq!(
             open.key(named(Named::Enter), none),
@@ -930,6 +936,26 @@ mod tests {
                 EditorKey::Shell(vec![0x03])
             );
         }
+    }
+
+    #[test]
+    fn letters_with_alt_are_not_typed_in_the_editor() {
+        let key = |shortcuts| {
+            let editor = Editor {
+                shortcuts,
+                ..EDITOR
+            };
+            editor.key_with_text(character("b"), WindowModifiers::ALT, Some("b"))
+        };
+        assert_eq!(key(Shortcuts::Windows), EditorKey::Ignore);
+        assert_eq!(key(Shortcuts::Unix), EditorKey::Ignore);
+        assert_eq!(key(Shortcuts::MacOs), EditorKey::Edit);
+        // AltGr types.
+        let alt_gr = WindowModifiers::ALT | WindowModifiers::CTRL;
+        assert_eq!(
+            EDITOR.key_with_text(character("q"), alt_gr, Some("@")),
+            EditorKey::Type('@')
+        );
     }
 
     #[test]

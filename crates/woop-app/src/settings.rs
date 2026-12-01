@@ -131,6 +131,19 @@ impl Settings {
         self.error = result.err();
     }
 
+    /// The configuration changed outside of the settings: the fields the
+    /// user is not changing follow it.
+    pub fn follow(&mut self, old: &Config, new: &Config) {
+        let fresh = Self::new(new);
+        let before = Self::new(old);
+        if self.font == before.font {
+            self.font = fresh.font;
+        }
+        if self.shell == before.shell {
+            self.shell = fresh.shell;
+        }
+    }
+
     /// Handles an event, with the settings in effect.
     pub fn update(&mut self, event: Event, config: &Config) -> Outcome {
         match event {
@@ -261,8 +274,8 @@ impl Settings {
 /// A program and its arguments on one line; quoted where needed.
 fn command_line(shell: &Shell) -> String {
     let quoted = |text: &String| {
-        if text.is_empty() || text.contains(char::is_whitespace) {
-            format!("\"{text}\"")
+        if text.is_empty() || text.contains(char::is_whitespace) || text.contains('"') {
+            format!("\"{}\"", text.replace('"', "\"\""))
         } else {
             text.clone()
         }
@@ -275,13 +288,18 @@ fn command_line(shell: &Shell) -> String {
 }
 
 /// A program and its arguments from one line, separated by spaces, with
-/// double quotes around those that hold spaces. `None` if it is empty.
+/// double quotes around those that hold spaces; inside them, two are one.
+/// `None` if it is empty.
 fn split_command(line: &str) -> Result<Option<(String, Vec<String>)>, &'static str> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut quoted = false;
-    for ch in line.chars() {
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
+            '"' if quoted && chars.next_if_eq(&'"').is_some() => {
+                word.get_or_insert_default().push('"');
+            }
             '"' => {
                 quoted = !quoted;
                 word.get_or_insert_default();
@@ -422,9 +440,19 @@ fn field<'a>(hint: &str, value: &str, field: Field, style: Style) -> Element<'a,
         .into()
 }
 
-fn small_button<'a>(name: &str, event: Event, style: Style) -> Element<'a, Message> {
-    button(ui::label(name.to_owned(), ui::SMALL, style.text))
-        .on_press(send(event))
+fn small_button<'a>(
+    name: &str,
+    event: impl Into<Option<Event>>,
+    style: Style,
+) -> Element<'a, Message> {
+    let event = event.into();
+    let color = if event.is_some() {
+        style.text
+    } else {
+        style.muted
+    };
+    button(ui::label(name.to_owned(), ui::SMALL, color))
+        .on_press_maybe(event.map(send))
         .padding([5.0, 10.0])
         .style(move |theme, status| button::Style {
             border: Border {
@@ -471,11 +499,19 @@ fn appearance<'a>(
         theme_card(name, &Palette::from(&colors), config.theme == name, style)
     });
     let size = config.font.size;
-    let resize = |size: f32| Event::Change(Change::FontSize(size));
+    // At a limit the button does nothing, and shows it.
+    let limited = |name: &str, size: f32| {
+        let there = woop_config::FONT_SIZES.contains(&size);
+        small_button(
+            name,
+            there.then_some(Event::Change(Change::FontSize(size))),
+            style,
+        )
+    };
     let sizes = row![
-        small_button("-", resize(size - 1.0), style),
+        limited("-", size - 1.0),
         ui::label(format!("{size}"), ui::TEXT, style.text),
-        small_button("+", resize(size + 1.0), style),
+        limited("+", size + 1.0),
     ]
     .spacing(10)
     .align_y(alignment::Vertical::Center);
@@ -747,6 +783,40 @@ fn shortcuts<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_in_arguments_are_written_back_as_they_were() {
+        for args in [
+            vec!["plain", "with space"],
+            vec!["say \"hi\"", "\"", "\"\""],
+            vec!["", "a\"b", "tab\there"],
+        ] {
+            let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+            let shell = Shell {
+                program: "C:\\a b\\sh.exe".into(),
+                args: args.clone(),
+            };
+            let line = command_line(&shell);
+            let read = split_command(&line).expect("valid").expect("a program");
+            assert_eq!(read, (shell.program, args), "{line}");
+        }
+    }
+
+    #[test]
+    fn fields_follow_a_change_made_by_hand_unless_they_are_being_changed() {
+        let font = |name: &str| {
+            let mut config = Config::default();
+            config.font.family = Some(name.to_owned());
+            config
+        };
+        let mut settings = Settings::new(&font("One"));
+        settings.follow(&font("One"), &font("Two"));
+        assert_eq!(settings.font, "Two");
+        settings.update(Event::Typed(Field::Font, "Thr".into()), &font("Two"));
+        settings.follow(&font("Two"), &font("Four"));
+        assert_eq!(settings.font, "Thr");
+    }
+
     use woop_config::{ChordKey, KeyChord};
 
     #[test]

@@ -212,6 +212,126 @@ pub fn words_before(line: &str, cursor: usize, shell: Shell) -> Vec<Word> {
     words
 }
 
+/// The words up to byte `column` of line `line`, also those of the lines
+/// before that it continues (they end in the shell's escape). The last
+/// word's place is in its own line.
+pub fn words_at(lines: &[String], line: usize, column: usize, shell: Shell) -> Vec<Word> {
+    let escape = if shell == Shell::PowerShell {
+        '`'
+    } else {
+        '\\'
+    };
+    let line = line.min(lines.len());
+    let current = lines.get(line).map_or("", String::as_str);
+    let alone = || words_before(current, column, shell);
+    let continues = |text: &str| {
+        let escapes = text.chars().rev().take_while(|&ch| ch == escape).count();
+        escapes % 2 == 1
+    };
+    let first = (0..line)
+        .rev()
+        .take_while(|&before| continues(&lines[before]))
+        .last();
+    let Some(first) = first else {
+        return alone();
+    };
+    let mut text: String = lines[first..line]
+        .iter()
+        .map(|line| format!("{} ", &line[..line.len() - 1]))
+        .collect();
+    let offset = text.len();
+    text.push_str(current.get(..column).unwrap_or(current));
+    let mut words = words_before(&text, text.len(), shell);
+    match words.last_mut() {
+        // Otherwise a quote was left open above.
+        Some(word) if word.start >= offset => {
+            word.start -= offset;
+            words
+        }
+        _ => alone(),
+    }
+}
+
+/// Whether `word` gives a variable a value for the command after it.
+pub fn is_assignment(word: &str, shell: Shell) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    shell != Shell::PowerShell
+        && name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// For a program that runs the command written after it, its options that
+/// take a value.
+pub fn wrapper(word: &str) -> Option<&'static [&'static str]> {
+    Some(match crate::specs::command_name(word) {
+        "sudo" => &[
+            "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U",
+        ],
+        "doas" => &["-u", "-C"],
+        "env" => &["-u", "-C", "-S"],
+        "nice" => &["-n"],
+        "time" => &["-f", "-o"],
+        "nohup" | "command" | "exec" => &[],
+        _ => return None,
+    })
+}
+
+/// Where in `words` the command that is being written begins: after the
+/// variables given to it and the programs that run it. The last word may
+/// be that command, half written.
+pub fn command_start(words: &[Word], shell: Shell) -> usize {
+    let last = words.len().saturating_sub(1);
+    let mut at = 0;
+    while at < last {
+        let word = words[at].value.as_str();
+        if is_assignment(word, shell) {
+            at += 1;
+            continue;
+        }
+        let Some(values) = wrapper(word) else {
+            break;
+        };
+        let mut next = at + 1;
+        while next < last {
+            let word = words[next].value.as_str();
+            if !word.starts_with('-') {
+                break;
+            }
+            next += if values.contains(&word) { 2 } else { 1 };
+        }
+        // An option of the program itself, or its value.
+        if next > last || words[last].value.starts_with('-') && next == last {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+/// Columns of the grid `ch` takes: two for those of East Asian scripts and
+/// most pictures.
+pub fn cells(ch: char) -> usize {
+    match ch {
+        '\u{1100}'..='\u{115f}'
+        | '\u{2e80}'..='\u{303e}'
+        | '\u{3041}'..='\u{a4cf}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}'
+        | '\u{ff00}'..='\u{ff60}'
+        | '\u{ffe0}'..='\u{ffe6}'
+        | '\u{1f300}'..='\u{1f64f}'
+        | '\u{1f680}'..='\u{1f6ff}'
+        | '\u{1f900}'..='\u{1faff}'
+        | '\u{20000}'..='\u{3fffd}' => 2,
+        _ => 1,
+    }
+}
+
 /// Characters that start or end a single-quoted string in `shell`:
 /// PowerShell also accepts the typographic single quotes.
 fn is_single_quote(ch: char, shell: Shell) -> bool {
@@ -1272,6 +1392,76 @@ mod tests {
         list.selected = 2;
         assert_eq!(list.first_shown(2), 1);
         assert_eq!(list.first_shown(8), 0);
+    }
+
+    #[test]
+    fn the_command_begins_after_what_runs_it() {
+        let start = |line: &str| {
+            let words = words_before(line, line.len(), Shell::Bash);
+            let start = command_start(&words, Shell::Bash);
+            words[start].value.clone()
+        };
+        for (line, command) in [
+            ("git st", "git"),
+            ("A=1 B='x y' git st", "git"),
+            ("sudo git st", "git"),
+            ("sudo -u root -n git st", "git"),
+            ("sudo -E A=1 env -u B C=2 /usr/bin/git st", "/usr/bin/git"),
+            ("nice -n 5 time -p git st", "git"),
+            ("sudo gi", "gi"),
+            ("sudo ", ""),
+            ("sudo -u ro", "sudo"),
+            ("sudo -", "sudo"),
+            ("echo sudo git st", "echo"),
+            ("=x git", "=x"),
+            ("1=x git", "1=x"),
+        ] {
+            assert_eq!(start(line), command, "{line}");
+        }
+        // PowerShell gives variables to no command that way.
+        let words = words_before("A=1 git st", 10, Shell::PowerShell);
+        assert_eq!(command_start(&words, Shell::PowerShell), 0);
+    }
+
+    #[test]
+    fn the_words_of_the_lines_before_count_if_they_go_on() {
+        let words = |text: &str, shell: Shell| -> Vec<(String, usize)> {
+            let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+            let last = lines.len() - 1;
+            let words = words_at(&lines, last, lines[last].len(), shell);
+            words
+                .into_iter()
+                .map(|word| (word.value, word.start))
+                .collect()
+        };
+        let names = |text: &str, shell: Shell| -> Vec<String> {
+            words(text, shell)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(
+            names("git \\\n  commit \\\n  --am", Shell::Bash),
+            ["git", "commit", "--am"]
+        );
+        // The last word's place is that of its own line.
+        assert_eq!(
+            words("git \\\n  ch", Shell::Bash).last(),
+            Some(&("ch".to_owned(), 2))
+        );
+        assert_eq!(names("git `\n  ch", Shell::PowerShell), ["git", "ch"]);
+        // Another command, an escaped escape, the other shell's escape.
+        assert_eq!(names("git\n  ch", Shell::Bash), ["ch"]);
+        assert_eq!(names("git \\\\\n  ch", Shell::Bash), ["ch"]);
+        assert_eq!(names("git `\n  ch", Shell::Bash), ["ch"]);
+        assert_eq!(names("a \\\n b; git \\\n ch", Shell::Bash), ["git", "ch"]);
+        // A quote that is open above: only this line is read.
+        assert_eq!(names("git 'a \\\n  ch", Shell::Bash), ["ch"]);
+        // A cursor anywhere, also where there is nothing.
+        let lines = ["añ \\".to_owned(), "b".to_owned()];
+        for (line, column) in [(0, 2), (1, 9), (7, 0)] {
+            let _ = words_at(&lines, line, column, Shell::Bash);
+        }
     }
 
     #[test]

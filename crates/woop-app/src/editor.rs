@@ -4,7 +4,7 @@ use iced::widget::text_editor::{self, Binding, Content, KeyPress, Status};
 use iced::widget::{Id, Space, button, column, container, mouse_area, operation, row, text};
 use iced::{Background, Border, Element, Length, Padding, Task, alignment};
 
-use crate::completion::{Kind, List};
+use crate::completion::{self, Kind, List};
 use crate::gate::Status as GateStatus;
 use crate::keys::{self, EditorContext, EditorKey, KeyContext};
 use crate::pane::Message;
@@ -71,20 +71,27 @@ pub fn card_rows(list: &List, metrics: Metrics) -> usize {
     (height / metrics.cell_height.max(1.0)).ceil() as usize
 }
 
-/// A label as the completion card shows it: cut to `max` characters, with
-/// an ellipsis when cut, so two long names that differ at the end do not
-/// look the same without a sign.
+/// Cells of the grid a label takes.
+fn label_cells_of(label: &str) -> usize {
+    label.chars().map(completion::cells).sum()
+}
+
+/// A label as the completion card shows it: cut to `max` cells, with an
+/// ellipsis when cut, so two long names that differ at the end do not look
+/// the same without a sign.
 fn shown_label(label: &str, max: usize) -> std::borrow::Cow<'_, str> {
-    match label.char_indices().nth(max) {
-        Some(_) => {
-            let keep = label
-                .char_indices()
-                .nth(max.saturating_sub(1))
-                .map_or(0, |(i, _)| i);
-            format!("{}\u{2026}", &label[..keep]).into()
+    let mut used = 0;
+    let mut fits = 0;
+    for (index, ch) in label.char_indices() {
+        used += completion::cells(ch);
+        if used > max {
+            return format!("{}\u{2026}", &label[..fits]).into();
         }
-        None => label.into(),
+        if used < max {
+            fits = index + ch.len_utf8();
+        }
     }
+    label.into()
 }
 
 /// Builds the completion list, drawn over the bottom of the grid (ADR
@@ -112,7 +119,7 @@ pub fn completion_list<'a>(
     // Descriptions line up in their own column after the widest label;
     // longer labels end in an ellipsis, so a cut is visible.
     let label_cells = shown()
-        .map(|(_, candidate)| candidate.label.chars().take(MAX_LABEL_CELLS + 1).count())
+        .map(|(_, candidate)| label_cells_of(&candidate.label))
         .max()
         .unwrap_or(0)
         .min(MAX_LABEL_CELLS);
@@ -176,7 +183,7 @@ pub fn completion_list<'a>(
         )
         .width(Length::Fill),
         small(
-            "\u{2191}\u{2193} choose · Tab insert · Esc close".into(),
+            "\u{2191}\u{2193} Tab choose · Enter insert · Esc close".into(),
             muted
         ),
     ];
@@ -206,9 +213,78 @@ const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// whole on every change within it.
 const MAX_LINE_BYTES: usize = 4 * 1024;
 
-/// Lines of text the panel needs for `content`, within its limits.
-pub fn lines_for(content: &Content) -> usize {
-    content.line_count().clamp(1, MAX_LINES)
+/// The room the panel has for text.
+#[derive(Debug, Clone, Copy)]
+pub struct Room {
+    columns: usize,
+    metrics: Metrics,
+}
+
+impl Room {
+    /// In the panel of a grid that has `columns`.
+    pub fn new(columns: u16, metrics: Metrics) -> Self {
+        let around = 2.0 * (MARGIN + 6.0 + PADDING);
+        let less = (around / metrics.cell_width.max(1.0)).ceil() as usize;
+        Self {
+            columns: usize::from(columns).saturating_sub(less).max(1),
+            metrics,
+        }
+    }
+
+    /// The byte each row of `line` starts at once it is wrapped. The widget
+    /// does not say it, so the text engine is asked as it does. A line that
+    /// surely fits is not laid out.
+    fn row_starts(self, line: &str) -> Vec<usize> {
+        use iced::advanced::graphics::text::{self as graphics, cosmic_text};
+        let cells: usize = line.chars().map(completion::cells).sum();
+        if cells <= self.columns && line.is_ascii() {
+            return vec![0];
+        }
+        let Ok(mut fonts) = graphics::font_system().write() else {
+            return vec![0];
+        };
+        let fonts = fonts.raw();
+        let Metrics {
+            font,
+            font_size,
+            cell_width,
+            cell_height,
+            ..
+        } = self.metrics;
+        let metrics = cosmic_text::Metrics::new(font_size, cell_height);
+        let mut buffer = cosmic_text::Buffer::new(fonts, metrics);
+        // Half a cell more, for what is lost to rounding.
+        let width = (self.columns as f32 + 0.5) * cell_width;
+        buffer.set_wrap(fonts, cosmic_text::Wrap::WordOrGlyph);
+        buffer.set_size(fonts, Some(width), None);
+        let attributes = graphics::to_attributes(font);
+        buffer.set_text(
+            fonts,
+            line,
+            &attributes,
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+        let starts: Vec<usize> = buffer
+            .line_layout(fonts, 0)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| row.glyphs.iter().map(|glyph| glyph.start).min())
+            .collect();
+        if starts.is_empty() { vec![0] } else { starts }
+    }
+}
+
+/// Rows of text the panel needs for `content`, within its limits.
+pub fn lines_for(content: &Content, room: Room) -> usize {
+    let mut rows = 0;
+    for line in content.lines().take(MAX_LINES) {
+        rows += room.row_starts(&line.text).len();
+        if rows >= MAX_LINES {
+            break;
+        }
+    }
+    rows.clamp(1, MAX_LINES)
 }
 
 /// Whether pasting `text` keeps the editor within its limits.
@@ -281,7 +357,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         suggestion,
     } = panel;
     let active = takes_keys && matches!(status, GateStatus::Active | GateStatus::Confirm);
-    let context = context(content, keys, completing);
+    let context = context(content, None, keys, completing);
     let height = lines as f32 * metrics.cell_height + 2.0 * PADDING;
     let style = Style::from(palette);
     let (selection, foreground, muted) = (palette.selection, style.text, style.muted);
@@ -420,14 +496,27 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
 }
 
 /// The editor's state needed to interpret a key press.
-pub fn context(content: &Content, keys: KeyContext, completing: bool) -> EditorContext {
+pub fn context(
+    content: &Content,
+    room: Option<Room>,
+    keys: KeyContext,
+    completing: bool,
+) -> EditorContext {
     let cursor = content.cursor();
+    let position = cursor.position;
+    let starts = content
+        .line(position.line)
+        .map(|line| room.map_or_else(|| vec![0], |room| room.row_starts(&line.text)))
+        .unwrap_or_default();
+    // The second row starts, and the last one ends.
+    let past_first = starts.get(1).is_some_and(|&start| position.column >= start);
+    let before_last = starts.last().is_some_and(|&start| position.column < start);
     EditorContext {
         keys,
         has_selection: cursor.selection.is_some(),
         is_empty: content.is_empty(),
-        on_first_line: cursor.position.line == 0,
-        on_last_line: cursor.position.line + 1 >= content.line_count(),
+        on_first_line: position.line == 0 && !past_first,
+        on_last_line: position.line + 1 >= content.line_count() && !before_last,
         completing,
     }
 }
@@ -445,6 +534,111 @@ fn binding(press: KeyPress, context: EditorContext) -> Option<Binding<Message>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rows the text engine gives `line`, as the widget asks for them.
+    #[cfg(windows)]
+    fn real_rows(line: &str, columns: usize, metrics: Metrics) -> usize {
+        use iced::advanced::text::{self, Paragraph, Text};
+        type Real = <iced::Renderer as text::Renderer>::Paragraph;
+        // Half a cell more, as the rest of the panel's width may give.
+        let width = (columns as f32 + 0.5) * metrics.cell_width;
+        let paragraph = Real::with_text(Text {
+            content: line,
+            bounds: iced::Size::new(width, f32::INFINITY),
+            size: metrics.font_size.into(),
+            line_height: text::LineHeight::Absolute(metrics.cell_height.into()),
+            font: metrics.font,
+            align_x: text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::WordOrGlyph,
+        });
+        (paragraph.min_bounds().height / metrics.cell_height).round() as usize
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rows_are_those_of_the_text_engine() {
+        let metrics = Metrics::measure(crate::view::default_font(), 14.0);
+        let mut different = Vec::new();
+        let words = [
+            "git",
+            "commit",
+            "--message=x",
+            "a",
+            "path/to/file.rs",
+            "'two words'",
+        ];
+        for seed in 0..400_usize {
+            let line: Vec<&str> = (0..1 + seed % 9)
+                .map(|index| words[(seed * 7 + index * 5 + seed / 3) % words.len()])
+                .collect();
+            let line = line.join(if seed % 5 == 0 { "  " } else { " " });
+            for columns in [7, 12, 20, 33] {
+                let (ours, real) = (
+                    Room { columns, metrics }.row_starts(&line).len(),
+                    real_rows(&line, columns, metrics),
+                );
+                if ours != real {
+                    different.push((line.clone(), columns, ours, real));
+                }
+            }
+        }
+        // The fast way out may differ only where it rounds.
+        assert!(
+            different.is_empty(),
+            "{} of 1600, such as {:?}",
+            different.len(),
+            &different[..different.len().min(6)]
+        );
+    }
+
+    #[test]
+    fn up_and_down_move_inside_a_wrapped_line_first() {
+        let room = Room {
+            columns: 5,
+            metrics: Metrics::measure(crate::view::default_font(), 14.0),
+        };
+        assert_eq!(room.row_starts("abcde"), [0]);
+        assert_eq!(room.row_starts("abcdefghijkl"), [0, 5, 10]);
+        assert_eq!(room.row_starts("ab cdefg"), [0, 3]);
+        assert_eq!(room.row_starts(""), [0]);
+        let keys = KeyContext {
+            mode: woop_term::TerminalMode::default(),
+            has_selection: false,
+            shortcuts: keys::Shortcuts::Windows,
+            editor_active: true,
+            bindings: std::sync::Arc::default(),
+        };
+        let at = |column: usize| {
+            let mut content = Content::with_text("abcdefghijkl");
+            content.move_to(text_editor::Cursor {
+                position: text_editor::Position { line: 0, column },
+                selection: None,
+            });
+            let context = context(&content, Some(room), keys.clone(), false);
+            (context.on_first_line, context.on_last_line)
+        };
+        assert_eq!(at(2), (true, false));
+        assert_eq!(at(7), (false, false));
+        assert_eq!(at(12), (false, true));
+        assert_eq!(lines_for(&Content::with_text("abcdefghijkl"), room), 3);
+        assert_eq!(lines_for(&Content::with_text("a\nbcdefgh"), room), 3);
+        assert_eq!(
+            lines_for(&Content::with_text(&"x".repeat(900)), room),
+            MAX_LINES
+        );
+    }
+
+    #[test]
+    fn labels_are_cut_by_what_they_take_on_the_grid() {
+        assert_eq!(label_cells_of("a日b"), 4);
+        assert_eq!(shown_label("abcd", 4), "abcd");
+        assert_eq!(shown_label("abcde", 4), "abc…");
+        assert_eq!(shown_label("日本語", 6), "日本語");
+        assert_eq!(shown_label("日本語", 5), "日本…");
+        assert_eq!(shown_label("日本語", 4), "日…");
+    }
 
     #[test]
     fn a_place_outside_the_text_is_never_replaced() {
