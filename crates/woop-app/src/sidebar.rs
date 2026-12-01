@@ -69,6 +69,8 @@ pub enum Status {
 /// One session in the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// Its tab.
+    pub id: u64,
     /// Index of its tab.
     pub index: usize,
     /// Its name.
@@ -293,7 +295,7 @@ pub fn view<'a>(
         }
         let item =
             button(row![container(icon.view(16.0, color)).padding([1.0, 0.0]), lines].spacing(9))
-                .on_press(Message::SelectTab(entry.index))
+                .on_press(Message::SelectTab(entry.id))
                 .width(Length::Fill)
                 .padding([6.0, 9.0])
                 .style(ui::row_style(style, entry.active));
@@ -301,7 +303,7 @@ pub fn view<'a>(
         let dots = container(ui::dots(
             !entry.active,
             style,
-            entry.index,
+            entry.id,
             Message::SessionMenu,
         ))
         .align_right(Length::Fill)
@@ -410,6 +412,7 @@ mod tests {
     #[test]
     fn sessions_move_within_their_project() {
         let entry = |index, project: &str| Entry {
+            id: index as u64,
             index,
             name: String::new(),
             command: None,
@@ -439,6 +442,7 @@ mod tests {
     #[test]
     fn sessions_are_grouped_by_project_in_order_of_appearance() {
         let entry = |index, project: Option<&str>| Entry {
+            id: index as u64,
             index,
             name: String::new(),
             command: None,

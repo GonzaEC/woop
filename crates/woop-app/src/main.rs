@@ -7,6 +7,7 @@
 mod activity;
 mod bindings;
 mod blocklist;
+mod bounded;
 mod completion;
 mod editor;
 mod gate;
@@ -17,6 +18,7 @@ mod lookup;
 mod notify;
 mod palette;
 mod pane;
+mod programs;
 mod settings;
 mod shell_history;
 mod sidebar;
@@ -101,7 +103,7 @@ pub enum Message {
     /// The split between two panes was dragged.
     PaneResized(pane_grid::ResizeEvent),
     /// A tab was clicked.
-    SelectTab(usize),
+    SelectTab(u64),
     /// The configuration file changed on disk.
     ConfigChanged,
     /// A key was pressed while the command palette is open.
@@ -161,7 +163,7 @@ pub enum Message {
     /// The window got or lost the focus.
     WindowFocused(bool),
     /// The dots of a tab's session, at this place, were clicked.
-    SessionMenu(usize, iced::Point),
+    SessionMenu(u64, iced::Point),
     /// A click outside the session's menu.
     SessionMenuClose,
     /// Something was chosen in the session's menu.
@@ -319,6 +321,8 @@ struct Woop {
     /// Enter closed a panel and is still held: until it is released it
     /// reaches no pane, where it would run what is written.
     enter_held: bool,
+    /// Where the programs of sessions are.
+    programs: programs::Programs,
     /// Where clicks on notifications are sent.
     notified: Option<UnboundedSender<u64>>,
     /// The configured agents found installed (ADR 0031).
@@ -376,6 +380,7 @@ impl Woop {
             session_menu: None,
             asking: notify::Announcer::default(),
             enter_held: false,
+            programs: programs::Programs::default(),
             notified: None,
             agents: Vec::new(),
             agent_searches: 0,
@@ -402,6 +407,7 @@ impl Woop {
     /// leaves the current settings in place and is reported; a missing file
     /// means the defaults.
     fn reload_config(&mut self) {
+        self.programs.forget();
         let Some(path) = woop_config::path() else {
             return;
         };
@@ -597,9 +603,9 @@ impl Woop {
         if self.panes.get(&id).and_then(Pane::activity).is_none() {
             return Task::none();
         }
-        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+        if !self.tabs.iter().any(|tab| tab.id == id) {
             return Task::none();
-        };
+        }
         self.command_palette = None;
         self.palette_target = None;
         self.block_list = None;
@@ -607,7 +613,7 @@ impl Woop {
         self.renaming = None;
         self.close_search();
         let show = Task::batch([
-            self.handle(Message::SelectTab(index)),
+            self.handle(Message::SelectTab(id)),
             // Its tab may have the focus elsewhere, in a shell.
             self.focus_pane(id),
         ]);
@@ -632,7 +638,7 @@ impl Woop {
             Some(index) => {
                 // The agent, not a shell it is split with.
                 let agent = self.tabs[index].id;
-                let show = self.handle(Message::SelectTab(index));
+                let show = self.handle(Message::SelectTab(agent));
                 Task::batch([show, self.focus_pane(agent)])
             }
             None => Task::none(),
@@ -1195,9 +1201,11 @@ impl Woop {
                     tab.grid.resize(event.split, event.ratio);
                 }
             }
-            Message::SelectTab(index) => {
-                self.settings = None;
-                if index < self.tabs.len() {
+            // Sessions may have ended or moved since it was drawn: the one
+            // that was clicked, or none.
+            Message::SelectTab(id) => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    self.settings = None;
                     // The close request was for a pane no longer shown.
                     self.pending_close = None;
                     self.active = index;
@@ -1308,14 +1316,12 @@ impl Woop {
                 // Released elsewhere, nothing says so.
                 self.enter_held = false;
             }
-            Message::SessionMenu(index, place) => {
+            Message::SessionMenu(id, place) => {
                 self.close_search();
                 self.settings = None;
-                if let Some(tab) = self.tabs.get(index)
-                    && !self.takes_keys()
-                {
+                if self.tabs.iter().any(|tab| tab.id == id) && !self.takes_keys() {
                     self.session_menu = Some(SessionMenu {
-                        tab: tab.id,
+                        tab: id,
                         place,
                         confirm: false,
                     });
@@ -1912,6 +1918,7 @@ impl Woop {
                     (None, None) => name,
                 };
                 sidebar::Entry {
+                    id: tab.id,
                     index,
                     name,
                     command: pane
@@ -2041,7 +2048,10 @@ impl Woop {
                 })
         });
         let mut shell = None;
-        let (started, shell_error) = start_shell(configured, |command| {
+        let default = self.programs.default_shell();
+        let programs = &mut self.programs;
+        let (started, shell_error) = start_shell(configured, default, |command| {
+            let command = programs.resolve(command)?;
             // The last command tried is the one that runs.
             shell = shell_integration::Shell::detect(&command.program);
             let command = match &directory {
@@ -2049,7 +2059,11 @@ impl Woop {
                 None => command,
             };
             shell_integration::spawn(command, size, notify.clone())
+                .map_err(|error| error.to_string())
         });
+        if shell_error.is_some() {
+            self.programs.forget();
+        }
         if self.config.shell.is_some() {
             self.shell_error = shell_error;
         }
@@ -2071,6 +2085,7 @@ impl Woop {
             }
             Err(error) => {
                 eprintln!("woop: failed to start the shell: {error}");
+                self.programs.forget();
                 None
             }
         }
@@ -2212,10 +2227,7 @@ impl Woop {
                 let started = std::thread::Builder::new()
                     .name("woop-agents".to_owned())
                     .spawn(move || {
-                        let found: Vec<_> = configured
-                            .into_iter()
-                            .filter(|agent| woop_term::find_program(&agent.program).is_some())
-                            .collect();
+                        let found = programs::installed(configured, woop_term::find_program);
                         let _ = sender.send(found);
                     });
                 match started {
@@ -2307,17 +2319,15 @@ impl Woop {
 /// why the configured shell could not start.
 fn start_shell<S, E: std::fmt::Display>(
     configured: Option<ShellCommand>,
+    default: ShellCommand,
     mut start: impl FnMut(ShellCommand) -> Result<S, E>,
 ) -> (Result<S, E>, Option<String>) {
     let Some(command) = configured else {
-        return (start(ShellCommand::default_shell()), None);
+        return (start(default), None);
     };
     match start(command) {
         Ok(session) => (Ok(session), None),
-        Err(error) => (
-            start(ShellCommand::default_shell()),
-            Some(error.to_string()),
-        ),
+        Err(error) => (start(default), Some(error.to_string())),
     }
 }
 
@@ -2850,6 +2860,26 @@ mod tests {
     }
 
     #[test]
+    fn a_click_shows_the_session_that_was_clicked_or_none() {
+        // The first tab ended after the sidebar was drawn.
+        let mut woop = agent_beside_a_shell();
+        woop.tabs.remove(0);
+        woop.active = 0;
+        drop(woop.update(Message::SelectTab(2)));
+        assert_eq!(woop.focused(), Some(2));
+        // It was the one clicked: nothing is shown in its place.
+        let mut woop = agent_beside_a_shell();
+        woop.tabs.remove(1);
+        woop.active = 0;
+        woop.settings = Some(settings::Settings::new(&woop.config));
+        drop(woop.update(Message::SelectTab(2)));
+        assert!(woop.settings.is_some());
+        drop(woop.update(Message::SessionMenu(2, iced::Point::ORIGIN)));
+        assert!(woop.session_menu.is_none());
+        assert_eq!(woop.focused(), Some(1));
+    }
+
+    #[test]
     fn a_list_whose_pane_ended_keeps_the_keys_until_it_is_closed() {
         let mut woop = Woop::new();
         woop.block_list = Some(blocklist::BlockList::new(7, &[], view::default_font()));
@@ -3002,22 +3032,32 @@ mod tests {
     fn a_shell_that_cannot_start_falls_back_to_the_default() {
         let configured = ShellCommand::new("no-such-shell");
         let mut tried = Vec::new();
-        let (started, error) = start_shell(Some(configured.clone()), |command| {
-            tried.push(command.clone());
-            if command == ShellCommand::default_shell() {
-                Ok("session")
-            } else {
-                Err("not found")
-            }
-        });
+        let (started, error) = start_shell(
+            Some(configured.clone()),
+            ShellCommand::default_shell(),
+            |command| {
+                tried.push(command.clone());
+                if command == ShellCommand::default_shell() {
+                    Ok("session")
+                } else {
+                    Err("not found")
+                }
+            },
+        );
         assert_eq!(started, Ok("session"));
         assert_eq!(error.as_deref(), Some("not found"));
         assert_eq!(tried, [configured, ShellCommand::default_shell()]);
 
         // A shell that starts is used, and nothing is reported.
-        let (started, error) = start_shell(Some(ShellCommand::new("sh")), |_| Ok::<_, &str>(1));
+        let (started, error) = start_shell(
+            Some(ShellCommand::new("sh")),
+            ShellCommand::default_shell(),
+            |_| Ok::<_, &str>(1),
+        );
         assert_eq!((started, error), (Ok(1), None));
-        let (_, error) = start_shell(None, |_| Err::<(), _>("broken"));
+        let (_, error) = start_shell(None, ShellCommand::default_shell(), |_| {
+            Err::<(), _>("broken")
+        });
         assert_eq!(error, None, "only the configured shell is reported");
     }
 
