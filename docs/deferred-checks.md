@@ -20,6 +20,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending manual tests
 
+- An input method in the search, the palette, the list of commands and when renaming; a match over two rows; selecting a collapsed block; the rows above a prompt in the editor; a notice during a drag.
 - The completion list with Tab, Shift+Tab and Enter; a long wrapped line in the editor, with Up and Down; the notice of a shortcut that never runs; the fields of the settings while the file is changed by hand.
 - A command of several lines from the editor in PowerShell, also after printing the sequence of the bracketed paste mode.
 - The question before a paste, in `cmd.exe` and in a program that reads lines: how it looks in both themes, Enter at once and held, Escape, both buttons, a click outside, and many and very long lines.

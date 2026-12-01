@@ -13,6 +13,7 @@ mod editor;
 mod gate;
 mod glyphs;
 mod history;
+mod ime;
 mod keys;
 mod lookup;
 mod notify;
@@ -825,6 +826,41 @@ impl Woop {
         Task::none()
     }
 
+    /// What to do with what an input method writes, if something that takes
+    /// text is open.
+    fn written(&self) -> Option<fn(String) -> Message> {
+        fn key() -> (keyboard::Key, keyboard::Modifiers) {
+            (keyboard::Key::Unidentified, keyboard::Modifiers::empty())
+        }
+        if self.asked_paste.is_some() || self.session_menu.is_some() {
+            None
+        } else if self.command_palette.is_some() {
+            Some(|text| Message::PaletteKey(key().0, key().1, Some(text)))
+        } else if self.block_list.is_some() {
+            Some(|text| Message::BlocksKey(key().0, key().1, Some(text)))
+        } else if self.renaming.is_some() {
+            Some(|text| Message::RenameKey(key().0, Some(text)))
+        } else if self.search.is_some() {
+            Some(|text| Message::SearchKey(key().0, key().1, Some(text)))
+        } else {
+            None
+        }
+    }
+
+    /// About where that text is, for the window of the input method.
+    fn writing_place(&self) -> iced::Rectangle {
+        let size = iced::Size::new(1.0, 20.0);
+        let place = if self.overlay_open() {
+            let left = (self.window_size.width - 560.0).max(0.0) / 2.0;
+            iced::Point::new(left + 48.0, 62.0)
+        } else if self.renaming.is_some() {
+            iced::Point::new(40.0, 120.0)
+        } else {
+            iced::Point::new((self.window_size.width - 380.0).max(0.0), 56.0)
+        };
+        iced::Rectangle::new(place, size)
+    }
+
     /// The text changed: searched again from the latest output.
     fn search_again(&mut self) {
         if let Some(search) = &mut self.search
@@ -1565,7 +1601,9 @@ impl Woop {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let mut layout = column![];
+        // Always there, so that a notice that comes or goes does not rebuild
+        // what is under it.
+        let mut banners = column![];
         let notices = [
             self.pending_close.map(|_| {
                 close_prompt(palette::shortcut(
@@ -1593,6 +1631,10 @@ impl Woop {
                 .as_ref()
                 .map(|error| format!("Some command specifications were not used: {error}")),
             self.agent_error.clone(),
+            self.renaming
+                .as_ref()
+                .filter(|(id, _)| !self.tabs.iter().any(|tab| tab.id == *id))
+                .map(|_| "The session that was being renamed ended: press Escape".to_owned()),
             self.focused()
                 .and_then(|id| self.panes.get(&id)?.hidden_notice())
                 .map(str::to_owned),
@@ -1610,7 +1652,7 @@ impl Woop {
                     style.line,
                     ui::RADIUS,
                 ));
-            layout = layout.push(container(banner).padding(4));
+            banners = banners.push(container(banner).padding(4));
         }
         // Keyed by the tab, so switching tabs gives each its own widget
         // state (grid sizes, editor focus) instead of reusing another's.
@@ -1627,7 +1669,7 @@ impl Woop {
         };
         // The terminal is a panel set into the window (ADR 0035). Its edge
         // keeps the grid off the rounded corners.
-        let panel = container(layout.push(grid))
+        let panel = container(column![banners, grid])
             .padding(4)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1694,6 +1736,9 @@ impl Woop {
                     mouse_area(blank()).on_press(Message::SessionMenuClose),
                 ))
                 .push(iced::widget::pin(card).position(place));
+        }
+        if let Some(written) = self.written() {
+            layers = layers.push(ime::take(self.writing_place(), written));
         }
         // A maximized window has no edges to drag.
         if titlebar::OWN_FRAME && !self.maximized {
@@ -3508,6 +3553,64 @@ mod tests {
         pane.advance_for_tests(b"\x1b[?1049h");
         drop(pane.process_output(true));
         assert!(!pane.writes_for_tests());
+    }
+
+    #[test]
+    fn rows_of_the_history_fill_those_of_the_hidden_prompt() {
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        pane.advance_for_tests("x\r\n".repeat(30).as_bytes());
+        for mark in [&b"A"[..], b"B"] {
+            pane.prompt_for_tests(mark);
+            if mark == b"A" {
+                pane.advance_for_tests(b"$ ");
+            }
+        }
+        drop(pane.process_output(true));
+        assert_eq!(pane.rows_above_for_tests(), 1);
+        // The screen was cleared: what was above it does not come back.
+        pane.advance_for_tests(b"\x1b[2J\x1b[Hone\r\n");
+        pane.prompt_for_tests(b"A");
+        pane.advance_for_tests(b"$ ");
+        pane.prompt_for_tests(b"B");
+        drop(pane.process_output(true));
+        assert_eq!(pane.rows_above_for_tests(), 0);
+    }
+
+    #[test]
+    fn what_an_input_method_writes_goes_to_what_takes_text() {
+        let woop = agent_beside_a_shell();
+        assert!(woop.written().is_none(), "the panes take it themselves");
+        let write = |woop: &mut Woop, text: &str| {
+            let written = woop.written().expect("takes text");
+            drop(woop.update(written(text.to_owned())));
+        };
+        let mut woop = agent_beside_a_shell();
+        woop.renaming = Some((2, "a".into()));
+        write(&mut woop, "日本\u{202e}");
+        assert_eq!(woop.renaming, Some((2, "a日本".into())));
+        let mut woop = agent_beside_a_shell();
+        drop(woop.workspace(WorkspaceAction::CommandPalette));
+        write(&mut woop, "é");
+        let query = woop
+            .command_palette
+            .as_ref()
+            .map(|palette| palette.query().to_owned());
+        assert_eq!(query.as_deref(), Some("é"));
+        // The palette is over the search: it takes it.
+        let mut woop = agent_beside_a_shell();
+        woop.search = Some(Search {
+            pane: 2,
+            text: String::new(),
+            found: woop_term::Found::default(),
+        });
+        write(&mut woop, "漢\u{7}");
+        assert_eq!(
+            woop.search.as_ref().map(|search| search.text.as_str()),
+            Some("漢")
+        );
+        woop.asked_paste = Some(paste::Ask::new(2, "a\nb".into()));
+        assert!(woop.written().is_none());
     }
 
     #[test]

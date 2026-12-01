@@ -121,6 +121,11 @@ pub struct Screen {
     pub cols: usize,
     /// Cells in row-major order: `cells[row * cols + col]`.
     pub cells: Vec<Cell>,
+    /// For each row, whether the next one continues its line.
+    pub wrapped: Vec<bool>,
+    /// The row the cursor is on, also when it is hidden. `None` if it is
+    /// scrolled out of view.
+    pub cursor_row: Option<usize>,
     /// The cursor, or `None` when it is hidden or scrolled out of view.
     pub cursor: Option<Cursor>,
     /// How many grid lines the view is scrolled back into history. With
@@ -156,6 +161,23 @@ impl Screen {
         &self.cells[row * self.cols..(row + 1) * self.cols]
     }
 
+    /// A screen of one row, for tests.
+    #[cfg(test)]
+    pub(crate) fn of_one_row(row: &[Cell]) -> Self {
+        Self {
+            rows: 1,
+            cols: row.len(),
+            cells: row.to_vec(),
+            wrapped: vec![false],
+            cursor_row: None,
+            cursor: None,
+            scroll_offset: 0,
+            blocks: Vec::new(),
+            awaiting_command: None,
+            command_prompt: None,
+        }
+    }
+
     /// Copies the rows listed in `view` out of the emulator. Each entry is a
     /// grid line, or a summary standing for the hidden output of a collapsed
     /// block.
@@ -185,6 +207,7 @@ impl Screen {
         let grid = term.grid();
         let grid_cols = grid.columns().min(cols);
         let mut cells = vec![Cell::default(); rows * cols];
+        let mut wrapped = vec![false; rows];
         for (row, entry) in view.iter().enumerate() {
             let line = match *entry {
                 ViewLine::Grid(line) => line,
@@ -200,6 +223,11 @@ impl Screen {
                 ViewLine::Blank => continue,
             };
             let source_row = &grid[Line(line)];
+            wrapped[row] = grid_cols > 0
+                && source_row[Column(grid_cols - 1)]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+                && view.get(row + 1) == Some(&ViewLine::Grid(line + 1));
             for col in 0..grid_cols {
                 let source = &source_row[Column(col)];
                 let flags = source.flags;
@@ -241,6 +269,8 @@ impl Screen {
             }
         }
 
+        let cursor_line = ViewLine::Grid(content.cursor.point.line.0);
+        let cursor_row = view.iter().position(|entry| *entry == cursor_line);
         let cursor = cursor_shape(content.cursor.shape).and_then(|shape| {
             let line = content.cursor.point.line.0;
             let row = view
@@ -254,6 +284,8 @@ impl Screen {
             rows,
             cols,
             cells,
+            wrapped,
+            cursor_row,
             cursor,
             scroll_offset: content.display_offset,
             blocks: Vec::new(),

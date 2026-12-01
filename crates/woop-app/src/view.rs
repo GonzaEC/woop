@@ -110,6 +110,8 @@ pub struct TerminalView<'a> {
     pub shift: usize,
     /// The symbols that may be shaped with fallback fonts (ADR 0034).
     pub glyphs: &'a crate::glyphs::Glyphs,
+    /// Rows of the history, drawn just above the screen.
+    pub above: Option<&'a Screen>,
     /// What is searched, to mark it.
     pub search: Option<&'a woop_term::Query>,
 }
@@ -128,7 +130,8 @@ pub fn grid_shift(rows: usize, used: usize, panel_visible: bool, card_rows: usiz
 /// a coloured, inverse or decorated cell, or the cursor, whichever is
 /// lower. Walks up from the bottom and stops at the first used row.
 pub fn used_rows(screen: &Screen) -> usize {
-    let cursor = screen.cursor.map_or(0, |cursor| cursor.row + 1);
+    // Also a hidden one: output must not move when a program hides it.
+    let cursor = screen.cursor_row.map_or(0, |row| row + 1);
     // A selection does not make a row used: selecting the rows below the
     // output would otherwise move the output while it is being selected.
     // Inverse and decorated blanks are drawn, so they are used.
@@ -295,6 +298,18 @@ impl canvas::Program<Message> for TerminalView<'_> {
             );
             for row in 0..hidden.unwrap_or(self.screen.rows) {
                 self.draw_row(frame, row);
+            }
+            if let Some(above) = self.above {
+                let rows = TerminalView {
+                    screen: above,
+                    shift: self.shift.saturating_sub(above.rows),
+                    above: None,
+                    keys: self.keys.clone(),
+                    ..*self
+                };
+                for row in 0..above.rows {
+                    rows.draw_row(frame, row);
+                }
             }
             self.draw_blocks(frame);
             self.draw_matches(frame);
@@ -632,32 +647,25 @@ impl TerminalView<'_> {
         let Some(query) = self.search else {
             return;
         };
-        for row in 0..self.screen.rows {
-            let mut spans: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
-            for columns in query.columns(self.screen.row(row)) {
-                // The current match is the selected one.
-                let current = self.screen.cell(row, columns.start).selected;
-                match spans.last_mut() {
-                    Some((last, same)) if last.end == columns.start && *same == current => {
-                        last.end = columns.end;
-                    }
-                    _ => spans.push((columns, current)),
-                }
-            }
-            for (columns, current) in spans {
-                let wash = Color {
-                    a: if current { 0.45 } else { 0.18 },
-                    ..self.palette.warning
-                };
-                frame.fill_rectangle(
-                    self.origin(row, columns.start),
-                    Size::new(
-                        columns.len() as f32 * self.metrics.cell_width,
-                        self.metrics.cell_height,
-                    ),
-                    wash,
-                );
-            }
+        let places = query.places(self.screen);
+        // The current match is the selected one, in every row it takes.
+        let current = places
+            .iter()
+            .find(|(_, row, columns)| self.screen.cell(*row, columns.start).selected)
+            .map(|&(number, ..)| number);
+        for (number, row, columns) in places {
+            let wash = Color {
+                a: if current == Some(number) { 0.45 } else { 0.18 },
+                ..self.palette.warning
+            };
+            frame.fill_rectangle(
+                self.origin(row, columns.start),
+                Size::new(
+                    columns.len() as f32 * self.metrics.cell_width,
+                    self.metrics.cell_height,
+                ),
+                wash,
+            );
         }
     }
 
@@ -758,7 +766,9 @@ impl TerminalView<'_> {
     /// place of its actions.
     fn tools(&self, position: Point, width: f32) -> Option<(u64, Rectangle)> {
         let row = (position.y - PADDING) / self.metrics.cell_height - self.shift as f32;
-        if row < 0.0 {
+        let all = TOOLS.len() as f32 * TOOL_WIDTH;
+        // They would cover the command.
+        if row < 0.0 || width < 3.0 * all {
             return None;
         }
         let block = self.block_at_row(row as usize)?;
@@ -766,10 +776,7 @@ impl TerminalView<'_> {
         if block.state != BlockState::Finished {
             return None;
         }
-        let size = Size::new(
-            TOOLS.len() as f32 * TOOL_WIDTH,
-            self.metrics.cell_height + 4.0,
-        );
+        let size = Size::new(all, self.metrics.cell_height + 4.0);
         let place = Point::new(width - PADDING - size.width, self.origin(prompt, 0).y - 2.0);
         Some((block.id, Rectangle::new(place, size)))
     }
@@ -850,6 +857,11 @@ impl canvas::Program<Message> for BlockTools<'_> {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let (block, tool) = self.0.tool_at(position?, bounds.width)?;
+                // Only what is drawn: output may have moved under a pointer
+                // that did not.
+                if *hovered != Some((block, Some(tool))) {
+                    return None;
+                }
                 Some(Action::publish(tool_message(tool, block)).and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -1270,6 +1282,7 @@ mod tests {
             shift: 0,
             glyphs: &crate::glyphs::Glyphs::default(),
             search: None,
+            above: None,
         };
 
         let inside = view.selection_point(Point::new(
@@ -1312,6 +1325,67 @@ mod tests {
         assert_eq!(shifted.selection_point(point).row, 2);
         assert_eq!(shifted.origin(2, 3).y, PADDING + 18.0 * 12.0);
         assert_eq!(shifted.selection_point(Point::new(20.0, 30.0)).row, 0);
+    }
+
+    #[test]
+    fn actions_of_a_block_act_only_where_they_are_drawn() {
+        use canvas::Program;
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(10, 60));
+        terminal
+            .advance(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07x\r\n\x1b]133;D;0\x07");
+        let screen = terminal.screen();
+        let palette = Palette::default();
+        let metrics = Metrics::measure(default_font(), 14.0);
+        let cache = canvas::Cache::new();
+        let glyphs = crate::glyphs::Glyphs::default();
+        let tools = BlockTools(TerminalView {
+            screen: &screen,
+            palette: &palette,
+            metrics,
+            keys: keys::KeyContext {
+                mode: woop_term::TerminalMode::default(),
+                has_selection: false,
+                shortcuts: keys::Shortcuts::Windows,
+                editor_active: false,
+                bindings: std::sync::Arc::default(),
+            },
+            takes_keys: true,
+            cache: &cache,
+            shift: 0,
+            glyphs: &glyphs,
+            search: None,
+            above: None,
+        });
+        let at = |width: f32| {
+            let bounds = Rectangle::with_size(Size::new(width, 200.0));
+            let place = Point::new(width - PADDING - 10.0, PADDING + 4.0);
+            (bounds, mouse::Cursor::Available(place))
+        };
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let moved = Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        });
+        let (bounds, cursor) = at(600.0);
+        // The pointer was there before the output came: nothing is drawn.
+        let mut hovered = None;
+        assert!(tools.update(&mut hovered, &press, bounds, cursor).is_none());
+        drop(tools.update(&mut hovered, &moved, bounds, cursor));
+        assert!(hovered.is_some());
+        assert!(tools.update(&mut hovered, &press, bounds, cursor).is_some());
+        // They would cover the command.
+        let (bounds, cursor) = at(250.0);
+        let mut hovered = None;
+        drop(tools.update(&mut hovered, &moved, bounds, cursor));
+        assert!(hovered.is_none());
+    }
+
+    #[test]
+    fn output_stays_where_it_is_when_the_cursor_is_hidden() {
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(10, 20));
+        terminal.advance(b"one\r\n");
+        let shown = used_rows(&terminal.screen());
+        terminal.advance(b"\x1b[?25l");
+        assert_eq!(used_rows(&terminal.screen()), shown);
     }
 
     #[test]
@@ -1377,6 +1451,7 @@ mod tests {
             shift: 10,
             glyphs: &crate::glyphs::Glyphs::default(),
             search: None,
+            above: None,
         };
         // Drawn 10 rows lower, rows 14 to 23 are out of view: a drag past
         // the bottom stops at row 13.

@@ -1,8 +1,9 @@
 //! Searching the text on the screen and in the scrollback (ADR 0037).
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::screen::Cell;
+use crate::screen::Screen;
 
 /// Longest text searched for, in characters.
 pub const MAX_QUERY_CHARS: usize = 200;
@@ -37,43 +38,95 @@ impl Query {
         Some(Self { chars, back })
     }
 
-    /// Where a row of the screen holds the text, as columns, from left to
-    /// right and without overlaps. Hidden text is not shown, so not found.
-    pub fn columns(&self, row: &[Cell]) -> Vec<Range<usize>> {
-        let drawn = row.iter().enumerate().filter(|(_, cell)| !cell.spacer);
-        let char_of = |cell: &Cell| if cell.style.hidden { ' ' } else { cell.ch };
-        let text: Vec<_> = drawn.map(|(col, cell)| (col, char_of(cell))).collect();
+    /// Where the screen shows the text, as rows with their columns. Text
+    /// that goes on in the next row is one match, in several pieces, each
+    /// with the number of its match. Hidden text is not shown, so not found.
+    pub fn places(&self, screen: &Screen) -> Vec<(usize, usize, Range<usize>)> {
         let mut found = Vec::new();
-        self.find(&text, row.len(), |columns| found.push(columns));
+        let mut number = 0;
+        let mut matcher = Matcher::new(self);
+        for row in 0..screen.rows {
+            for (col, cell) in screen.row(row).iter().enumerate() {
+                if cell.spacer {
+                    continue;
+                }
+                let ch = if cell.style.hidden { ' ' } else { cell.ch };
+                let width = if cell.wide { 2 } else { 1 };
+                let Some((start, end)) = matcher.next((row, col), ch) else {
+                    continue;
+                };
+                for piece in start.0..=end.0 {
+                    let first = if piece == start.0 { start.1 } else { 0 };
+                    let last = if piece == end.0 {
+                        (end.1 + width).min(screen.cols)
+                    } else {
+                        screen.cols
+                    };
+                    found.push((number, piece, first..last));
+                }
+                number += 1;
+            }
+            if !screen.wrapped.get(row).copied().unwrap_or(false) {
+                matcher.restart();
+            }
+        }
         found
     }
 
-    /// Calls `found` with where `text`, characters with their columns, holds
-    /// the text searched for. Reads each character a bounded number of
-    /// times.
-    pub(crate) fn find(
-        &self,
-        text: &[(usize, char)],
-        width: usize,
-        mut found: impl FnMut(Range<usize>),
-    ) {
-        let mut matched = 0;
-        for (index, &(col, ch)) in text.iter().enumerate() {
-            let ch = fold(ch);
-            while matched > 0 && ch != self.chars[matched] {
-                matched = self.back[matched - 1];
-            }
-            if ch == self.chars[matched] {
-                matched += 1;
-            }
-            if matched == self.chars.len() {
-                let start = text[index + 1 - matched].0;
-                // Up to the next character, to cover a wide one whole.
-                let next = text.get(index + 1).map_or(width, |(col, _)| *col);
-                found(start..next.clamp(col + 1, col + 2));
-                matched = 0;
-            }
+    /// Where a row of the screen holds the text, as columns.
+    #[cfg(test)]
+    fn columns(&self, row: &[crate::screen::Cell]) -> Vec<Range<usize>> {
+        let screen = Screen::of_one_row(row);
+        let places = self.places(&screen).into_iter();
+        places.map(|(_, _, columns)| columns).collect()
+    }
+}
+
+/// Looks for a text in characters given one by one, each read a bounded
+/// number of times, and remembers as many places as the text has characters.
+pub(crate) struct Matcher<'a, P> {
+    query: &'a Query,
+    matched: usize,
+    places: VecDeque<P>,
+}
+
+impl<'a, P: Copy> Matcher<'a, P> {
+    pub(crate) fn new(query: &'a Query) -> Self {
+        Self {
+            query,
+            matched: 0,
+            places: VecDeque::with_capacity(query.chars.len() + 1),
         }
+    }
+
+    /// What follows is not next to what came before.
+    pub(crate) fn restart(&mut self) {
+        self.matched = 0;
+        self.places.clear();
+    }
+
+    /// The next character and its place. The places of the first and last
+    /// characters of the text, if it ends here.
+    pub(crate) fn next(&mut self, place: P, ch: char) -> Option<(P, P)> {
+        let Query { chars, back } = self.query;
+        self.places.push_back(place);
+        if self.places.len() > chars.len() {
+            self.places.pop_front();
+        }
+        let ch = fold(ch);
+        while self.matched > 0 && ch != chars[self.matched] {
+            self.matched = back[self.matched - 1];
+        }
+        if ch == chars[self.matched] {
+            self.matched += 1;
+        }
+        if self.matched < chars.len() {
+            return None;
+        }
+        let start = *self.places.front()?;
+        // Without overlaps.
+        self.restart();
+        Some((start, place))
     }
 }
 
@@ -127,6 +180,36 @@ mod tests {
         // Without overlaps.
         let screen = terminal("aaaa").screen();
         assert_eq!(query("aa").columns(screen.row(0)), [0..2, 2..4]);
+    }
+
+    #[test]
+    fn text_that_goes_on_in_the_next_row_is_found() {
+        let mut terminal = Terminal::new(TerminalSize::new(4, 8));
+        terminal.advance("first needle\r\nnee\r\ndle".as_bytes());
+        // `first ne` and `edle`: one match. `nee` and `dle` are two lines.
+        let needle = query("needle");
+        let places = needle.places(&terminal.screen());
+        assert_eq!(places, [(0, 0, 6..8), (0, 1, 0..4)]);
+        assert_eq!(terminal.find(&needle, -1), Found { index: 1, total: 1 });
+        assert_eq!(terminal.selection_text().as_deref(), Some("needle"));
+        // A row that is full, and another line after it.
+        let mut full = Terminal::new(TerminalSize::new(4, 8));
+        full.advance("12345nee\r\ndle".as_bytes());
+        assert!(needle.places(&full.screen()).is_empty());
+        assert_eq!(full.find(&needle, -1).total, 0);
+        // Over several rows, and with a wide character at the edge.
+        let mut terminal = Terminal::new(TerminalSize::new(6, 4));
+        terminal.advance("abcdefghijk".as_bytes());
+        let places = query("cdefghi").places(&terminal.screen());
+        assert_eq!(places, [(0, 0, 2..4), (0, 1, 0..4), (0, 2, 0..1)]);
+        let mut terminal = Terminal::new(TerminalSize::new(4, 4));
+        terminal.advance("abc漢d".as_bytes());
+        assert_eq!(
+            query("c漢").places(&terminal.screen()),
+            [(0, 0, 2..4), (0, 1, 0..2)]
+        );
+        assert_eq!(terminal.find(&query("c漢"), -1).total, 1);
+        assert_eq!(terminal.selection_text().as_deref(), Some("c漢"));
     }
 
     #[test]
@@ -216,7 +299,10 @@ mod tests {
         let query = query(&("a".repeat(199) + "b"));
         let start = std::time::Instant::now();
         for _ in 0..20 {
-            query.find(&row, row.len(), |_| panic!("found"));
+            let mut matcher = Matcher::new(&query);
+            for &(col, ch) in &row {
+                assert!(matcher.next(col, ch).is_none());
+            }
         }
         // About 10 ms in a debug build, against seconds.
         assert!(start.elapsed().as_millis() < 1_500, "{:?}", start.elapsed());
