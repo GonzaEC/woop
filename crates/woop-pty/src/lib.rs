@@ -173,48 +173,60 @@ impl ShellCommand {
     }
 }
 
-/// Refuses what the system would not run as it is written (ADR 0047):
+/// Refuses what the system would not run as it is written (ADR 0047, 0048):
 /// - a program whose name does not end in a known extension: the system and
 ///   the library that starts it would look for another file in its place;
 /// - batch files whose path or arguments `cmd.exe`, which runs them, would
 ///   read in another way: some would run another command.
 #[cfg(windows)]
 fn check_program(program: &std::path::Path, args: &[OsString]) -> std::result::Result<(), String> {
+    /// Longest command line `cmd.exe` reads, less what it is started with.
+    const MAX_LINE: usize = 8_000;
+    const SPECIAL: &[char] = &['&', '|', '<', '>', '^', '%', '!', '"', '(', ')', '\r', '\n'];
     let name = program.to_string_lossy();
-    let extension = name.rsplit('.').next().unwrap_or_default();
-    let batch = match extension.to_ascii_lowercase().as_str() {
-        "exe" | "com" => false,
-        "cmd" | "bat" => true,
-        _ => return Err("it is not an .exe, .com, .cmd or .bat file".into()),
-    };
     if name.contains(char::is_control) {
         return Err("its name has control characters".into());
     }
-    if !batch {
-        return Ok(());
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    match extension.to_ascii_lowercase().as_str() {
+        "exe" | "com" => return Ok(()),
+        "cmd" | "bat" => {}
+        _ => return Err("it is not an .exe, .com, .cmd or .bat file".into()),
     }
-    const SPECIAL: &[char] = &['&', '|', '<', '>', '^', '%', '!', '"', '(', ')', '\r', '\n'];
-    let in_path = |ch: char| SPECIAL.contains(&ch) || matches!(ch, ',' | ';' | '=');
-    if name.contains(in_path) {
-        return Err(
-            "it is a batch file, and cmd.exe would read its path in another way; \
+    let refuse = |what: String| {
+        Err(format!(
+            "it is a batch file, and cmd.exe would read {what} in another way; \
              give the program that it runs instead"
-                .into(),
-        );
+        ))
+    };
+    // Only what is known to be read as it is written: what else separates
+    // or means something depends on the version and the language.
+    let spaced = name.contains(' ');
+    let plain = |ch: char| {
+        ch.is_alphanumeric()
+            || matches!(ch, '\\' | '/' | ':' | '.' | '-' | '_' | '+' | '~' | '\'' | ' ')
+            || matches!(ch, '[' | ']' | '{' | '}' | '#' | '$' | '`')
+            // Between quotes, which a space brings, it takes them away.
+            || ch == '@' && !spaced
+    };
+    let parts = || name.split(['\\', '/']).skip(1);
+    let trimmed = |part: &str| part.ends_with([' ', '.']) && !matches!(part, "." | "..");
+    if !name.chars().all(plain) || parts().any(trimmed) {
+        return refuse("its path".into());
     }
     // With a space in the path, quotes around an argument make cmd.exe
     // leave those of the path out.
     let quoted = |arg: &str| arg.is_empty() || arg.contains([' ', '\t', '\u{b}']);
-    let spaced = name.contains(' ');
-    let bad = args
+    let shown: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let length = |text: &str| text.encode_utf16().count() * 2 + 3;
+    if length(&name) + shown.iter().map(|arg| length(arg)).sum::<usize>() > MAX_LINE * 2 {
+        return Err("it is a batch file, and its command line is too long".into());
+    }
+    match shown
         .iter()
-        .map(|arg| arg.to_string_lossy())
-        .find(|arg| arg.contains(SPECIAL) || spaced && quoted(arg));
-    match bad {
-        Some(arg) => Err(format!(
-            "it is a batch file, and cmd.exe would read {arg:?} in another way; \
-             give the program that it runs instead"
-        )),
+        .find(|arg| arg.contains(SPECIAL) || spaced && quoted(arg))
+    {
+        Some(arg) => refuse(format!("{arg:?}")),
         None => Ok(()),
     }
 }
@@ -228,29 +240,47 @@ fn check_program(
 }
 
 /// Keeps `program` from being replaced or removed while it is started: with
-/// it gone, the library would look for another file. Some programs (aliases
-/// of the store) cannot be opened, and are not kept.
+/// it gone, the library would look for another file. Programs that may not
+/// be read, and aliases of the store, which cannot, are started unkept.
 #[cfg(windows)]
-fn keep(program: &std::path::Path) -> Option<std::fs::File> {
+fn keep(program: &std::path::Path) -> std::result::Result<Option<std::fs::File>, String> {
     use std::os::windows::fs::OpenOptionsExt;
     /// Others may read it, and not write or delete it.
     const SHARE_READ: u32 = 1;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(SHARE_READ)
-        .open(program)
-        .ok()
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const CANNOT_ACCESS: i32 = 1920;
+    // Something that looks at new files, such as an antivirus, is soon done.
+    for attempt in 0.. {
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(program);
+        let error = match opened {
+            Ok(file) => return Ok(Some(file)),
+            Err(error) => error,
+        };
+        match error.raw_os_error() {
+            Some(ACCESS_DENIED | CANNOT_ACCESS) => return Ok(None),
+            Some(SHARING_VIOLATION) if attempt < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => return Err(format!("it is being changed, or cannot be opened: {error}")),
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(not(windows))]
-fn keep(_program: &std::path::Path) -> Option<std::fs::File> {
-    None
+fn keep(_program: &std::path::Path) -> std::result::Result<Option<std::fs::File>, String> {
+    Ok(None)
 }
 
 #[cfg(windows)]
 fn find_in_path(program: &str) -> Option<PathBuf> {
     resolve_program_in(std::ffi::OsStr::new(program), std::env::var_os("PATH")).ok()
 }
+
 /// The absolute path a session started with `program` would run: a bare
 /// name looked up in the absolute directories of `PATH`, as when starting
 /// a session. Blocks on the file system: call it off the interface thread.
@@ -324,9 +354,19 @@ fn with_extensions(dir: &std::path::Path, name: &str, path: &std::path::Path) ->
         return Vec::new();
     }
     let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    with_extensions_of(dir, name, &extensions)
+}
+
+/// `name` in `dir` with each extension that can be started ([`check_program`]).
+#[cfg(windows)]
+fn with_extensions_of(dir: &std::path::Path, name: &str, extensions: &str) -> Vec<PathBuf> {
     extensions
         .split(';')
-        .filter(|extension| !extension.is_empty())
+        .filter(|extension| {
+            [".exe", ".com", ".cmd", ".bat"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
         .map(|extension| dir.join(format!("{name}{extension}")))
         .collect()
 }
@@ -387,7 +427,7 @@ impl Pty {
         };
         let (builder, program) = command.to_builder().map_err(spawn_error)?;
         // Kept until it started, so that it is the one that was checked.
-        let _kept = keep(&program);
+        let _kept = keep(&program).map_err(spawn_error)?;
         if !is_program(&program) {
             return Err(spawn_error("it is gone".into()));
         }
@@ -696,6 +736,10 @@ mod tests {
             ("e;f", "e.cmd"),
             ("g=h", "g.cmd"),
             ("a (b", "a.cmd"),
+            ("h p@q", "h.cmd"),
+            ("i\u{a0}j", "i.cmd"),
+            ("k\u{3000}l", "k.cmd"),
+            ("m\u{2003}n", "m.cmd"),
         ] {
             let inside = dir.join(folder);
             std::fs::create_dir_all(&inside).expect("create");
@@ -714,11 +758,70 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn batch_files_in_ordinary_places_are_run() {
+        for path in [
+            "C:\\Users\\Ana\\AppData\\Roaming\\npm\\claude.cmd",
+            "C:\\Users\\Ana Paz\\AppData\\Roaming\\npm\\claude.cmd",
+            "C:\\Users\\José Núñez\\npm\\x.cmd",
+            "C:\\Users\\山田 太郎\\npm\\ツール.cmd",
+            "C:\\node_modules\\@scope\\tool+1.2_~3\\x.bat",
+            "\\\\server\\share\\O'Brien\\x.cmd",
+            "D:/tools/../x.CMD",
+        ] {
+            let args = ["--continue".into(), "--model=a-1.5".into()];
+            assert_eq!(check_program(path.as_ref(), &args), Ok(()), "{path}");
+        }
+        for path in [
+            "C:\\Ana Paz@corp\\x.cmd",
+            "C:\\p\u{3000}q\\x.cmd",
+            "C:\\p\u{a0}q\\x.cmd",
+            "C:\\tr \\x.cmd",
+            "C:\\dot.\\x.cmd",
+            "\\\\?\\C:\\x.cmd",
+            "C:\\Program Files (x86)\\x.cmd",
+        ] {
+            assert!(check_program(path.as_ref(), &[]).is_err(), "{path}");
+        }
+        let long = vec!["a".repeat(9_000).into()];
+        assert!(check_program("C:\\x.cmd".as_ref(), &long).is_err());
+        assert!(check_program("C:\\x.exe".as_ref(), &long).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_is_being_removed_is_not_started() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = dir_with_program("busy", "busy.exe");
+        let program = dir.join("busy.exe");
+        /// The right to delete it.
+        const DELETE: u32 = 0x1_0000;
+        let other = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(7)
+            .open(&program)
+            .expect("open");
+        assert!(keep(&program).is_err());
+        drop(other);
+        assert!(matches!(keep(&program), Ok(Some(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_what_can_be_started_is_found() {
+        let dir = dir_with_program("order", "x.txt");
+        std::fs::write(dir.join("tool.js"), "").expect("write");
+        std::fs::write(dir.join("tool.exe"), "").expect("write");
+        let names = with_extensions_of(&dir, "tool", ".JS;.VBS;.CMD;;.EXE;");
+        assert_eq!(names, [dir.join("tool.CMD"), dir.join("tool.EXE")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_program_cannot_be_replaced_while_it_is_started() {
         let dir = dir_with_program("kept", "kept.exe");
         let program = dir.join("kept.exe");
         let kept = keep(&program);
-        assert!(kept.is_some());
+        assert!(matches!(kept, Ok(Some(_))));
         assert!(std::fs::remove_file(&program).is_err());
         assert!(std::fs::rename(&program, dir.join("other.exe")).is_err());
         drop(kept);

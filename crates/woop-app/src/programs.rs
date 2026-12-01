@@ -26,8 +26,9 @@ type Answer<T> = Option<Option<T>>;
 pub struct Programs {
     found: HashMap<OsString, PathBuf>,
     default: Option<ShellCommand>,
-    /// When a search last took too long.
-    slow: Option<Instant>,
+    /// When the search for each last took too long; the usual shell has no
+    /// name.
+    slow: HashMap<OsString, Instant>,
 }
 
 impl Programs {
@@ -49,17 +50,27 @@ impl Programs {
         }
     }
 
-    /// Looks for something, unless another search just took too long: with
-    /// a drive that does not answer, each would make the window wait again.
-    fn search<T>(&mut self, now: Instant, find: impl FnOnce() -> Answer<T>) -> Answer<T> {
+    /// Looks for something, unless that search just took too long: with
+    /// a drive that does not answer, each session would wait again.
+    fn search<T>(
+        &mut self,
+        name: &OsStr,
+        now: Instant,
+        find: impl FnOnce() -> Answer<T>,
+    ) -> Answer<T> {
         if self
             .slow
-            .is_some_and(|slow| now.saturating_duration_since(slow) < PAUSE)
+            .get(name)
+            .is_some_and(|&slow| now.saturating_duration_since(slow) < PAUSE)
         {
             return None;
         }
         let answer = find();
-        self.slow = answer.is_none().then_some(now);
+        if answer.is_none() {
+            self.slow.insert(name.to_owned(), now);
+        } else {
+            self.slow.remove(name);
+        }
         answer
     }
 
@@ -80,7 +91,10 @@ impl Programs {
         now: Instant,
         find: impl FnOnce(&str) -> Answer<PathBuf>,
     ) -> Result<ShellCommand, String> {
-        if Path::new(&command.program).is_absolute() {
+        // On Windows a full path without an extension is looked for too: what
+        // it is decides whether it is a shell.
+        let path = Path::new(&command.program);
+        if path.is_absolute() && (!cfg!(windows) || path.extension().is_some()) {
             return Ok(command);
         }
         if let Some(path) = self.found.get(&command.program) {
@@ -89,13 +103,13 @@ impl Programs {
         }
         let shown = command.program.to_string_lossy().into_owned();
         let answer = match command.program.to_str() {
-            Some(program) => self.search(now, || find(program)),
+            Some(program) => self.search(OsStr::new(&program), now, || find(program)),
             None => Some(None),
         };
         let path = match answer {
             Some(Some(path)) => path,
-            Some(None) => return Err(format!("`{shown}` was not found in PATH")),
-            None => return Err(format!("looking for `{shown}` in PATH took too long")),
+            Some(None) => return Err(format!("`{shown}` was not found")),
+            None => return Err(format!("looking for `{shown}` took too long")),
         };
         self.found.insert(command.program, path.clone());
         command.program = path.into();
@@ -123,7 +137,7 @@ impl Programs {
         if let Some(known) = &self.default {
             return (known.clone(), None);
         }
-        let why = match self.search(now, find) {
+        let why = match self.search(OsStr::new(""), now, find) {
             Some(Some(shell)) => {
                 self.default = Some(shell.clone());
                 return (shell, None);
@@ -183,10 +197,10 @@ mod tests {
         let command = || ShellCommand::new("fish").arg("-l");
         let found = programs.resolve_with(command(), now, |name| {
             assert_eq!(name, "fish");
-            Some(Some(path("fish")))
+            Some(Some(path("fish.exe")))
         });
         let found = found.expect("found");
-        assert_eq!(found.program, path("fish").into_os_string());
+        assert_eq!(found.program, path("fish.exe").into_os_string());
         assert_eq!(found.args, command().args);
         let never = |_: &str| -> Answer<PathBuf> { panic!("looked for again") };
         let again = programs.resolve_with(command(), now, never).expect("known");
@@ -198,9 +212,24 @@ mod tests {
             programs.forget_one(&program);
             let gone = programs.resolve_with(command(), now, |_| Some(None));
             assert!(gone.expect_err("gone").contains("not found"));
-            let back = programs.resolve_with(command(), now, |_| Some(Some(path("fish"))));
+            let back = programs.resolve_with(command(), now, |_| Some(Some(path("fish.exe"))));
             assert!(back.is_ok());
         }
+    }
+
+    /// What it is, and so whether it is a shell, is known only once found.
+    #[cfg(windows)]
+    #[test]
+    fn a_full_path_without_an_extension_is_looked_for() {
+        let mut programs = Programs::default();
+        let command = ShellCommand::new(path("pwsh"));
+        let found = programs.resolve_with(command, Instant::now(), |program| {
+            assert_eq!(Path::new(program), path("pwsh"));
+            Some(Some(path("pwsh.cmd")))
+        });
+        let program = found.expect("found").program;
+        let shell = woop_term::shell_integration::Shell::detect(&program);
+        assert_eq!(shell, None, "a batch file is no shell");
     }
 
     #[test]
@@ -213,6 +242,18 @@ mod tests {
         let never = |_: &str| -> Answer<PathBuf> { panic!("waited again") };
         let soon = programs.resolve_with(sh(), now + PAUSE / 2, never);
         assert!(soon.expect_err("slow").contains("too long"));
+        // The search for another says nothing about this one.
+        let usual = ShellCommand::new(path("usual"));
+        let other = programs.default_shell_with(now, || Some(Some(usual.clone())));
+        assert_eq!(other, (usual, None));
+        let mut programs = Programs::default();
+        let (_, why) = programs.default_shell_with(now, || None);
+        assert!(why.is_some());
+        let found = programs.resolve_with(sh(), now, |_| Some(Some(path("sh"))));
+        assert!(found.is_ok(), "the one that is needed");
+        programs.forget_one(OsStr::new("sh"));
+        let slow = programs.resolve_with(sh(), now, |_| None);
+        assert!(slow.is_err());
         let (_, why) = programs.default_shell_with(now + PAUSE / 2, || panic!("waited again"));
         assert!(why.is_some());
         let later = programs.resolve_with(sh(), now + PAUSE, |_| Some(Some(path("sh"))));
