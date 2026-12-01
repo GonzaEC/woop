@@ -2,7 +2,7 @@
 
 # Woop
 
-**A fast, lightweight, GPU-accelerated terminal.**
+**A fast, GPU-accelerated terminal for daily work with the shell and with command-line agents.**
 
 [![CI](https://github.com/GonzaEC/woop/actions/workflows/ci.yml/badge.svg)](https://github.com/GonzaEC/woop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -10,33 +10,43 @@
 </div>
 
 > [!NOTE]
-> Woop is in early development and not yet ready for daily use. See the [roadmap](docs/roadmap.md) for current progress.
+> Woop has the features planned for its first release, which is not out yet. Windows is where it is developed; macOS and Linux pass the same automated tests, but have hardly been tried by hand. The [roadmap](docs/roadmap.md) lists what is left.
 
 ## Why Woop
 
 - **Secure by design.** Security comes first. Output from programs and remote machines is treated as untrusted input, and features that would let it act on your behalf are opt-in. Woop's own code contains no `unsafe`. See the [priorities](docs/adr/0012-security-tests-performance-priorities.md) and the [security policy](SECURITY.md).
 - **Reliable.** Every change is tested on Windows, macOS and Linux, including real shells, before it is merged.
-- **Fast.** Native Rust with GPU rendering. Starts instantly and stays responsive with large outputs.
-- **Lightweight.** A small binary with a low memory footprint. No bundled browser engine.
-- **Private by default.** No account, no sign-in, no telemetry. Your terminal works offline.
-- **Modern workflow.** Commands and their output are grouped into blocks, with an editor-like input, tabs, splits and a command palette.
-- **Cross-platform.** Windows, macOS and Linux from day one.
+- **Fast.** Native Rust with GPU rendering, and bounded work however much a program prints.
+- **Lightweight.** A single program of about 14 MB, with no bundled browser engine. It does no work while the shell is idle.
+- **Private.** No account, no sign-in, no telemetry. Woop itself connects to nothing.
 
-## Planned features
+## Features
 
-| Feature | Description |
+**Commands as blocks.** Each command and its output form a block with its result and duration. Copy the command or the output, edit and run it again, collapse it, jump between blocks or to those that failed, search in the output, and find any command in a list. The command stays in view while you read a long output.
+
+**An editor for the command line.** Several lines, a free cursor, selection and the usual shortcuts. Commands are coloured as you type, with suggestions from your history and from what the command takes. Tab completes paths, history, and the subcommands and options of `git`, `cargo`, `rustup`, `npm`, `docker`, `kubectl`, `ssh`, `scp`, `gh` and `pip`; you can add your own in TOML.
+
+**Sessions.** A sidebar lists them by project, with their directory and state. Tabs, splits and the last run's sessions come back when Woop opens.
+
+**Agents.** Command-line agents run in sessions of their own. Woop shows whether each works or waits for you, takes you to the next one that needs you, and can say so on the desktop (Windows). It brings no model and no agent of its own.
+
+**A palette and settings.** Reach every action from the keyboard with Ctrl+Shift+P (Cmd+Shift+P on macOS). Themes, fonts, shell, agents and shortcuts change from a view in the window, and are kept in a plain TOML file you can also edit by hand.
+
+**Care with what runs.** Pasted text loses its control characters, and Woop asks before pasting lines that would run at once. Programs cannot touch the clipboard, nor forge blocks. Programs are started by their full path, never from the current folder.
+
+## Shells
+
+| Shell | Blocks and command editor |
 | --- | --- |
-| Command blocks | Each command and its output form a block that can be copied, collapsed and navigated, showing exit status and duration. |
-| Editor-like input | Multi-line editing with a free cursor, selection and familiar shortcuts. |
-| Tabs, splits and command palette | Organise sessions and reach every action from the keyboard. |
-| Completions | Suggestions from history, paths and command specifications. |
-| Sessions sidebar and agent sessions | Sessions in a sidebar with their directory and status; command-line agents in sessions of their own, with notices when they need you. |
-| Settings | Themes, fonts, shortcuts and agents from a settings view, kept in plain TOML with live reload. |
-| Rich blocks and input | Block cards with actions and search; a coloured input with suggestions as you type. |
+| Windows PowerShell 5.1 and PowerShell 7 | Yes |
+| bash 3.2 and later (also Git Bash), zsh, fish | Yes |
+| Others, such as `cmd.exe` | Work as in any terminal, without them |
+
+The integration loads on its own, after your configuration, and changes none of your files. Automated tests run Windows PowerShell, bash and zsh; fish and PowerShell 7 are not covered yet.
 
 ## Installing
 
-On Windows, a script builds Woop and installs it for your user, with its shortcut in the Start menu: see [installer](installer/README.md).
+There are no packages yet. On Windows, a script builds Woop and installs it for your user, with its shortcut in the Start menu: see [installer](installer/README.md). Elsewhere, build it from source.
 
 ## Building from source
 
@@ -45,7 +55,7 @@ Requirements:
 - [Rust](https://rustup.rs) (stable, 1.92 or later)
 - **Windows:** Microsoft C++ Build Tools with the "Desktop development with C++" workload
 - **macOS:** Xcode Command Line Tools
-- **Linux:** a C toolchain plus the development packages for your graphics stack (documented as rendering lands)
+- **Linux:** a C toolchain, and a graphics driver with Vulkan or OpenGL to run it
 
 ```sh
 git clone https://github.com/GonzaEC/woop.git
@@ -53,24 +63,29 @@ cd woop
 cargo run --release
 ```
 
-## Project layout
+On Windows, if the compiler crashes with `STATUS_STACK_BUFFER_OVERRUN`, set `$env:RUST_MIN_STACK = 67108864` and build again.
+
+## Documentation
+
+- [Configuration](docs/configuration.md): settings, shortcuts, agents and completions
+- [Architecture](docs/architecture.md): how the pieces fit together
+- [Decision records](docs/adr/README.md): why it is built this way
+- [Roadmap](docs/roadmap.md): what is done and what is left
+- [Security policy](SECURITY.md)
 
 | Path | Purpose |
 | --- | --- |
-| `crates/woop-app` | Application binary: window, rendering and user interface |
+| `crates/woop-app` | Application: window, rendering and user interface |
 | `crates/woop-term` | Terminal emulation: VT parsing, screen grid and command blocks |
 | `crates/woop-pty` | Cross-platform pseudo-terminal management |
 | `crates/woop-config` | Configuration, themes and keybindings |
-| `crates/woop-ai` | Optional AI assistant providers |
-| `docs/` | Architecture, [decision records](docs/adr/README.md) and roadmap |
+| `crates/woop-ai` | Empty, kept for optional assistant providers |
 
 To see the terminal core in action without a window:
 
 ```sh
 cargo run -p woop-term --example headless -- "echo hello"
 ```
-
-Read [docs/architecture.md](docs/architecture.md) for an overview of how the pieces fit together. Settings are described in [docs/configuration.md](docs/configuration.md).
 
 ## Contributing
 

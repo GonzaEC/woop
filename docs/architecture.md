@@ -8,11 +8,10 @@ graph TD
     term["woop-term<br/>VT parsing, grid, command blocks"]
     pty["woop-pty<br/>shell process + pseudo-terminal"]
     config["woop-config<br/>configuration, themes, keybindings"]
-    ai["woop-ai<br/>optional assistant providers"]
+    ai["woop-ai<br/>empty for now"]
 
     app --> term
     app --> config
-    app --> ai
     term --> pty
 ```
 
@@ -20,9 +19,9 @@ graph TD
 
 1. **`woop-pty`** spawns the user's shell attached to a pseudo-terminal (ConPTY on Windows, the native PTY interface on Unix) and exposes byte streams for reading output and writing input.
 2. **`woop-term`** parses the output stream (VT/ANSI escape sequences) and updates the screen grid and scrollback. Shell integration markers split the stream into **command blocks**: prompt, command, output and exit status.
-3. **`woop-app`** renders the grid and blocks on the GPU, translates keyboard and mouse events into input for the shell, and hosts the interface: tabs, splits, the command palette and the editor-like input.
-4. **`woop-config`** reads and validates the user's `config.toml` (font, shell, colours and themes) into its own types, and reports when the file changes ([ADR 0020](adr/0020-toml-configuration.md)). Its `[keys]` table changes the keyboard shortcuts ([ADR 0021](adr/0021-configurable-keybindings.md)).
-5. **`woop-ai`** provides optional assistant features through a common provider interface. It is inactive unless the user configures a provider.
+3. **`woop-app`** renders the grid and blocks on the GPU, translates keyboard and mouse events into input for the shell, and hosts the interface: the sessions sidebar, tabs, splits, the command palette, the settings, search, and the editor-like input. It starts command-line agents in sessions of their own and follows what they do from their output ([ADR 0031](adr/0031-agent-sessions.md), [ADR 0033](adr/0033-agent-state-from-output.md)).
+4. **`woop-config`** reads and validates the user's `config.toml` (font, shell, agents, colours and themes) into its own types, reports when the file changes ([ADR 0020](adr/0020-toml-configuration.md)), and writes the changes made in the settings while keeping the rest as it is ([ADR 0036](adr/0036-settings-write-the-configuration.md)). Its `[keys]` table changes the keyboard shortcuts ([ADR 0021](adr/0021-configurable-keybindings.md)). It also keeps what is remembered between runs ([ADR 0039](adr/0039-remember-sessions.md)).
+5. **`woop-ai`** is empty, and nothing depends on it: Woop works with the command-line agents people already use.
 
 ## Core types
 
