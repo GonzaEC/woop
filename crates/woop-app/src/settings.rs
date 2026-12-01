@@ -13,7 +13,7 @@ use crate::bindings::{self, Bindings};
 use crate::keys::Shortcuts;
 use crate::theme::Palette;
 use crate::ui::{self, Icon, Style};
-use crate::{Message, palette};
+use crate::{Message, notify, palette};
 
 /// Longest text typed in a field.
 const MAX_FIELD: usize = 1_000;
@@ -485,6 +485,14 @@ fn appearance<'a>(
             toggle(config.restore, Change::Restore, style)
         ),
     ]
+    .push(notify::AVAILABLE.then(|| {
+        setting(
+            "Desktop notifications",
+            "When an agent needs you and Woop is in the background; Woop must be installed",
+            style,
+            toggle(config.notifications, Change::Notifications, style),
+        )
+    }))
     .spacing(18)
     .into()
 }

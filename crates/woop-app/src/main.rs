@@ -6,6 +6,7 @@
 
 mod activity;
 mod bindings;
+mod blocklist;
 mod completion;
 mod editor;
 mod gate;
@@ -13,6 +14,7 @@ mod glyphs;
 mod history;
 mod keys;
 mod lookup;
+mod notify;
 mod palette;
 mod pane;
 mod settings;
@@ -88,6 +90,10 @@ pub enum Message {
     ListenerReady(UnboundedSender<PaneId>),
     /// A pane's shell produced output.
     Output(PaneId),
+    /// The listener of notifications is running.
+    NotifyReady(UnboundedSender<u64>),
+    /// The notification of this tab was clicked.
+    Notified(u64),
     /// A message for one pane.
     Pane(PaneId, pane::Message),
     /// A pane of the shown tab was clicked.
@@ -102,6 +108,14 @@ pub enum Message {
     PaletteKey(keyboard::Key, keyboard::Modifiers, Option<String>),
     /// A command was clicked in the command palette.
     PaletteRun(Command),
+    /// A key was pressed while the list of commands is open.
+    BlocksKey(keyboard::Key, keyboard::Modifiers, Option<String>),
+    /// A command of the list was clicked.
+    BlocksGo(u64),
+    /// Whether to list only the commands that failed.
+    BlocksFailed(bool),
+    /// A click outside the list of commands.
+    BlocksClose,
     /// The command palette was dismissed with a click outside it.
     PaletteClose,
     /// The sidebar's New terminal was clicked.
@@ -268,6 +282,8 @@ struct Woop {
     font_names: Vec<&'static str>,
     /// The command palette, while it is open. It then takes every key.
     command_palette: Option<CommandPalette>,
+    /// The list of commands, while it is open.
+    block_list: Option<blocklist::BlockList>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
     /// Width of the sidebar, in logical pixels.
@@ -296,8 +312,10 @@ struct Woop {
     sidebar_scrolled: f32,
     /// The session menu that is open. It then takes every key.
     session_menu: Option<SessionMenu>,
-    /// How many sessions needed the user when the window last asked for it.
-    asking: usize,
+    /// The sessions that need the user, and those announced.
+    asking: notify::Announcer,
+    /// Where clicks on notifications are sent.
+    notified: Option<UnboundedSender<u64>>,
     /// The configured agents found installed (ADR 0031).
     agents: Vec<woop_config::Agent>,
     /// Counts searches for installed agents, so that only the latest applies.
@@ -334,6 +352,7 @@ impl Woop {
             spec_loads: 0,
             font_names: Vec::new(),
             command_palette: None,
+            block_list: None,
             palette_target: None,
             sidebar_open: true,
             sidebar_width: sidebar::WIDTH,
@@ -350,7 +369,8 @@ impl Woop {
             maximized: false,
             sidebar_scrolled: 0.0,
             session_menu: None,
-            asking: 0,
+            asking: notify::Announcer::default(),
+            notified: None,
             agents: Vec::new(),
             agent_searches: 0,
             agent_menu_open: false,
@@ -513,13 +533,16 @@ impl Woop {
         }
         self.look();
         let now = std::time::Instant::now();
-        let asking = self
+        let asking: HashSet<u64> = self
             .tabs
             .iter()
             .filter(|tab| self.needs_attention(tab, now))
-            .count();
-        let more = asking > self.asking;
-        self.asking = asking;
+            .map(|tab| tab.id)
+            .collect();
+        let (more, announce) = self.asking.update(asking, !self.window_focused, now);
+        if let Some(id) = announce.filter(|_| self.config.notifications) {
+            self.announce(id, now);
+        }
         if !more || self.window_focused {
             return Task::none();
         }
@@ -531,6 +554,60 @@ impl Woop {
         })
     }
 
+    /// Says on the desktop that the agent of tab `id` needs the user: which
+    /// agent, and where it was started. Nothing the agent printed.
+    fn announce(&mut self, id: u64, now: std::time::Instant) {
+        let Some(sender) = self.notified.clone() else {
+            return;
+        };
+        let tab = self.tabs.iter().find(|tab| tab.id == id);
+        if let Some(Tab {
+            kind: SessionKind::Agent {
+                name, directory, ..
+            },
+            name: given,
+            ..
+        }) = tab
+        {
+            let name = given.as_ref().unwrap_or(name);
+            let (title, line) = notify::text(name, directory.as_deref());
+            notify::show(title, line, move || {
+                let _ = sender.unbounded_send(id);
+            });
+            self.asking.announce(id, now);
+        }
+    }
+
+    /// The user clicked the notification of tab `id`: shows it, if it is
+    /// still there.
+    fn notified(&mut self, id: u64) -> Task<Message> {
+        // Its agent may have ended and left a shell in its tab.
+        if self.panes.get(&id).and_then(Pane::activity).is_none() {
+            return Task::none();
+        }
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return Task::none();
+        };
+        self.command_palette = None;
+        self.palette_target = None;
+        self.block_list = None;
+        self.session_menu = None;
+        self.renaming = None;
+        self.close_search();
+        let show = Task::batch([
+            self.handle(Message::SelectTab(index)),
+            // Its tab may have the focus elsewhere, in a shell.
+            self.focus_pane(id),
+        ]);
+        let window = iced::window::latest().and_then(|window| {
+            Task::batch([
+                iced::window::minimize(window, false),
+                iced::window::gain_focus(window),
+            ])
+        });
+        Task::batch([show, window])
+    }
+
     /// Shows the next session that needs the user, after the shown one.
     fn next_attention(&mut self) -> Task<Message> {
         let now = std::time::Instant::now();
@@ -540,7 +617,12 @@ impl Woop {
             .map(|tab| self.needs_attention(tab, now))
             .collect();
         match next_asking(&asks, self.active) {
-            Some(index) => self.handle(Message::SelectTab(index)),
+            Some(index) => {
+                // The agent, not a shell it is split with.
+                let agent = self.tabs[index].id;
+                let show = self.handle(Message::SelectTab(index));
+                Task::batch([show, self.focus_pane(agent)])
+            }
             None => Task::none(),
         }
     }
@@ -901,7 +983,7 @@ impl Woop {
 
     /// Whether the palette or a menu is open over the window.
     fn overlay_open(&self) -> bool {
-        self.command_palette.is_some() || self.session_menu.is_some()
+        self.command_palette.is_some() || self.block_list.is_some() || self.session_menu.is_some()
     }
 
     /// What was chosen in a session's menu.
@@ -1126,7 +1208,19 @@ impl Woop {
                     return self.run_command(command);
                 }
             }
+            Message::NotifyReady(sender) => self.notified = Some(sender),
+            Message::Notified(tab) => return self.notified(tab),
             Message::PaletteClose => return self.close_palette(),
+            Message::BlocksKey(key, modifiers, text) => {
+                return self.blocks_key(&key, modifiers, text.as_deref());
+            }
+            Message::BlocksGo(id) => return self.close_blocks(Some(id)),
+            Message::BlocksFailed(only) => {
+                if let Some(list) = &mut self.block_list {
+                    list.show_failed(only);
+                }
+            }
+            Message::BlocksClose => return self.close_blocks(None),
             Message::NewTabClicked => {
                 self.settings = None;
                 return self.new_tab();
@@ -1391,12 +1485,17 @@ impl Woop {
         if let Some(command_palette) = &self.command_palette {
             layers = layers.push(self.palette_view(command_palette));
         }
+        if let Some(list) = &self.block_list {
+            let panel = list.view(ui::Style::from(&self.palette));
+            layers = layers.push(self.over_window(panel, Message::BlocksClose));
+        }
         layers.into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             Subscription::run(output_listener),
+            Subscription::run(notify_listener),
             Subscription::run(config_listener),
             iced::window::events().filter_map(window_focus),
         ];
@@ -1420,6 +1519,9 @@ impl Woop {
         // take none meanwhile, so none is captured before it.
         if self.command_palette.is_some() {
             subscriptions.push(keyboard::listen().filter_map(palette_key));
+        }
+        if self.block_list.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(blocks_key_press));
         }
         // Only while the shown panes have symbols to shape.
         if self
@@ -1525,6 +1627,7 @@ impl Woop {
             Command::NextAttention => self.next_attention(),
             Command::Settings => self.toggle_settings(),
             Command::Search => self.open_search(),
+            Command::Commands => self.open_blocks(),
             Command::PreviousFailed | Command::NextFailed => {
                 let direction = if command == Command::NextFailed {
                     1
@@ -1565,7 +1668,6 @@ impl Woop {
     /// The command palette, drawn over the panes. A click outside it closes
     /// it.
     fn palette_view<'a>(&'a self, command_palette: &'a CommandPalette) -> Element<'a, Message> {
-        let entrance = self.entrance();
         /// Commands shown at once; the list follows the chosen one.
         const VISIBLE: usize = 12;
         let style = ui::Style::from(&self.palette);
@@ -1629,15 +1731,79 @@ impl Woop {
             .width(Length::Fixed(560.0))
             .clip(true)
             .style(ui::surface(style.card, style.line, ui::PANEL_RADIUS));
+        self.over_window(panel, Message::PaletteClose)
+    }
+
+    /// Opens the list of the focused pane's commands (ADR 0042).
+    fn open_blocks(&mut self) -> Task<Message> {
+        let Some((id, pane)) = self
+            .focused()
+            .and_then(|id| Some((id, self.panes.get(&id)?)))
+        else {
+            return Task::none();
+        };
+        self.block_list = Some(pane.block_list(id));
+        self.opened = Some(std::time::Instant::now());
+        self.command_palette = None;
+        self.session_menu = None;
+        self.renaming = None;
+        self.settings = None;
+        self.close_search();
+        Task::none()
+    }
+
+    /// Closes the list of commands, going to block `go` if there is one.
+    fn close_blocks(&mut self, go: Option<u64>) -> Task<Message> {
+        if let Some(list) = self.block_list.take()
+            && let Some(block) = go
+            && let Some(pane) = self.panes.get_mut(&list.pane)
+        {
+            pane.go_to_block(block);
+        }
+        self.focus_current()
+    }
+
+    /// A key pressed while the list of commands is open.
+    fn blocks_key(
+        &mut self,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+        text: Option<&str>,
+    ) -> Task<Message> {
+        // Its own shortcut closes it again.
+        let toggle = keys::key_press(key, modifiers, None, &self.idle_key_context())
+            == Some(KeyAction::Command(Command::Commands));
+        let Some(list) = &mut self.block_list else {
+            return Task::none();
+        };
+        if toggle {
+            return self.close_blocks(None);
+        }
+        match list.key(key, modifiers, text) {
+            blocklist::Outcome::Stay => Task::none(),
+            blocklist::Outcome::Close => self.close_blocks(None),
+            blocklist::Outcome::Go(id) => self.close_blocks(Some(id)),
+        }
+    }
+
+    /// A panel over the panes, which it dims. A click outside sends `close`.
+    fn over_window<'a>(
+        &self,
+        panel: impl Into<Element<'a, Message>>,
+        close: Message,
+    ) -> Element<'a, Message> {
+        let entrance = self.entrance();
         let overlay = container(iced::widget::opaque(panel))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Center)
             .padding(iced::Padding {
                 top: 48.0 - 10.0 * (1.0 - entrance),
+                left: 16.0,
+                right: 16.0,
                 ..iced::Padding::ZERO
             })
-            // The window behind it is dimmed, so the palette stands out.
+            // The window behind it is dimmed, so the panel stands out.
             .style(move |_theme| container::Style {
                 background: Some(Background::Color(iced::Color {
                     a: 0.45 * entrance,
@@ -1645,7 +1811,7 @@ impl Woop {
                 })),
                 ..container::Style::default()
             });
-        iced::widget::opaque(mouse_area(overlay).on_press(Message::PaletteClose))
+        iced::widget::opaque(mouse_area(overlay).on_press(close))
     }
 
     /// The sessions shown in the sidebar: each tab, named and described by
@@ -2302,6 +2468,7 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::NextBlock
         | Command::PreviousFailed
         | Command::NextFailed
+        | Command::Commands
         | Command::CopySelection
         | Command::Paste => true,
     }
@@ -2378,6 +2545,23 @@ fn palette_key(event: keyboard::Event) -> Option<Message> {
     }
 }
 
+/// Keys while the list of commands is open.
+fn blocks_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            text,
+            ..
+        } => Some(Message::BlocksKey(
+            key,
+            modifiers,
+            text.map(|text| text.to_string()),
+        )),
+        _ => None,
+    }
+}
+
 /// Reports changes to the configuration file, checked every
 /// [`CONFIG_CHECK_INTERVAL`] by a background thread.
 fn config_listener() -> impl Stream<Item = Message> {
@@ -2440,6 +2624,21 @@ fn ticker(
     })
 }
 
+/// Brings the clicks on notifications into the iced event loop.
+fn notify_listener() -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async |mut output| {
+        let (sender, mut clicks) = mpsc::unbounded();
+        if output.send(Message::NotifyReady(sender)).await.is_err() {
+            return;
+        }
+        while let Some(id) = clicks.next().await {
+            if output.send(Message::Notified(id)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 /// Bridges the sessions' output notifications into the iced event loop.
 fn output_listener() -> impl Stream<Item = Message> {
     iced::stream::channel(16, async |mut output| {
@@ -2458,6 +2657,96 @@ fn output_listener() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn some_pane(id: PaneId) -> Pane {
+        let program = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        let size = TerminalSize::new(10, 40);
+        let session = woop_term::Session::spawn(&ShellCommand::new(program), size).expect("spawn");
+        Pane::new(
+            id,
+            session,
+            size,
+            Metrics::measure(view::default_font(), 14.0),
+            Arc::new(Bindings::default()),
+            None,
+            crate::specs::Specs::new(Vec::new()),
+        )
+    }
+
+    /// A window whose first tab runs an agent in pane 0, split with a shell
+    /// in pane 1, which has the focus; its second tab is shown.
+    fn agent_beside_a_shell() -> Woop {
+        let mut woop = Woop::new();
+        for id in 0..3 {
+            woop.panes.insert(id, some_pane(id));
+        }
+        if let Some(agent) = woop.panes.get_mut(&0) {
+            agent.follow_activity();
+        }
+        let (mut grid, first) = pane_grid::State::new(0);
+        let (focus, _) = grid
+            .split(pane_grid::Axis::Vertical, first, 1)
+            .expect("split");
+        let kind = SessionKind::Terminal;
+        let name = None;
+        woop.tabs.push(Tab {
+            id: 0,
+            grid,
+            focus,
+            kind: kind.clone(),
+            name: name.clone(),
+        });
+        let (grid, focus) = pane_grid::State::new(2);
+        woop.tabs.push(Tab {
+            id: 2,
+            grid,
+            focus,
+            kind,
+            name,
+        });
+        woop.active = 1;
+        woop
+    }
+
+    #[test]
+    fn a_clicked_notification_focuses_its_agent_and_never_a_shell() {
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::Notified(0)));
+        assert_eq!((woop.active, woop.focused()), (0, Some(0)));
+
+        // The agent ended; what is left of its tab is a shell.
+        let mut woop = agent_beside_a_shell();
+        woop.panes.remove(&0);
+        woop.settings = Some(settings::Settings::new(&woop.config));
+        drop(woop.update(Message::Notified(0)));
+        assert_eq!((woop.active, woop.focused()), (1, Some(2)));
+        assert!(woop.settings.is_some(), "nothing is closed for it");
+    }
+
+    #[test]
+    fn going_to_the_session_that_needs_the_user_focuses_its_agent() {
+        let mut woop = agent_beside_a_shell();
+        if let Some(agent) = woop.panes.get_mut(&0) {
+            agent.ask();
+        }
+        drop(woop.next_attention());
+        assert_eq!((woop.active, woop.focused()), (0, Some(0)));
+    }
+
+    #[test]
+    fn a_list_whose_pane_ended_keeps_the_keys_until_it_is_closed() {
+        let mut woop = Woop::new();
+        woop.block_list = Some(blocklist::BlockList::new(7, &[], view::default_font()));
+        drop(woop.update(Message::Frame));
+        assert!(woop.takes_keys(), "keys would reach another shell");
+        let enter = keyboard::Key::Named(keyboard::key::Named::Enter);
+        let press = |key| Message::BlocksKey(key, keyboard::Modifiers::empty(), None);
+        drop(woop.update(press(enter)));
+        assert!(woop.takes_keys());
+        let escape = keyboard::Key::Named(keyboard::key::Named::Escape);
+        drop(woop.update(press(escape)));
+        assert!(!woop.takes_keys());
+    }
 
     #[test]
     fn the_session_shown_is_the_nearest_remembered_one() {

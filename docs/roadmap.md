@@ -93,6 +93,8 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
   - Batch files as agents or shell receive their arguments through `cmd.exe` (also in the agent sessions review).
   - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
+  - A menu of a session that ends closes by itself, and the keys go on to the session shown next. Holding Enter on a row of the palette or of the list of commands can also submit what was in the editor.
+  - A notification that falls within the intervals is never shown, so an agent that rings over and over can hide that another one asks.
   - The time a pump takes is for each session, so many that flood at once, also hidden, add up. Repeating a character (`CSI b`) costs up to 65,535 cells for a few bytes, so one piece of output can take tens of milliseconds.
 
 
@@ -129,13 +131,20 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - [x] One visual language for the rest of the window: tabs on a raised strip with a `+`, block results as tinted chips (✓, ✗ with the exit code, ● running), the completion list as a card with aligned columns and a key hint, the command palette as a centred card over the dimmed window with shortcuts as keycaps, and notices as slim banners in the warning colour ([ADR 0027](adr/0027-one-visual-language-for-the-window.md)).
   - [x] Default theme: deep ink with a teal accent and crisper colours, chosen from three palettes drawn on the new interface; the light theme takes the same accent ([ADR 0028](adr/0028-default-theme-deep-ink-with-a-teal-accent.md)).
   - [x] Milestone audit: security, performance and general reviews, long robustness runs. Fixed: selecting the blank rows below the output no longer moves it, and drags stop at the last row shown; inverse and decorated blanks count as used; the output makes room for an open completion card, so the prompt stays in view; clicks above the output no longer act on the first block; the pane draws again when its focus changes; notices stay on one line; long completion labels end in an ellipsis and are no longer copied on every view; the palette's hover is lighter than its choice; darker success, failure and accent colours and firmer faint text in the light theme ([ADR 0029](adr/0029-interface-refinements-from-the-milestone-7-audit.md)). Low findings are listed in the quality track.
-- [ ] **8. Sessions sidebar and agent sessions.**
-  - Sidebar: a vertical sidebar of sessions replaces the tab strip. Each session shows its name (renamable), an icon by kind, its directory and its status (command running, last command failed, agent working or waiting for you). Sessions are grouped by project, can be reordered, and the sidebar can be collapsed and resized.
-  - Agent sessions: presets for command-line agents (in the configuration, with defaults for common ones found in `PATH`) open in sessions of their own.
-  - Agent status: Woop follows their state from the output (activity, the bell, and desktop-notification sequences, whose text is untrusted, cleaned and bounded), marks sessions that need attention, can jump to the next one, and can notify the desktop while the window is in the background (off by default).
-- [ ] **9. Settings.** A settings view inside the window: themes with live previews, fonts, shell, agent presets, a shortcut editor that records keys and completion specifications. It writes the configuration file while keeping the user's comments and layout, atomically and privately.
-- [ ] **10. Rich blocks.** Blocks as cards with a header that stays in view (command, directory, status, duration), actions on hover (copy command, copy output, run again, collapse), search in the output with highlighted matches, a filter for failed blocks and a list to jump between them.
-- [ ] **11. Advanced input editor.** The command is coloured as it is read (command, subcommand, option, path, string), with ghost suggestions from the history and specifications while typing.
+- [x] **8. Sessions sidebar and agent sessions.**
+  - [x] Sidebar: a vertical sidebar of sessions replaces the tab strip. Each session shows its name (renamable), an icon by kind, its directory and its status. Sessions are grouped by project, can be reordered from their menu, and the sidebar can be hidden and resized ([ADR 0030](adr/0030-sessions-sidebar.md), [ADR 0035](adr/0035-studio-interface.md)).
+  - [x] Agent sessions: presets for command-line agents (in the configuration, with defaults for common ones found in `PATH`) open in sessions of their own ([ADR 0031](adr/0031-agent-sessions.md)).
+  - [x] Agent status: Woop follows their state from the output (activity, the bell, and desktop-notification sequences, whose text is untrusted, cleaned and bounded), marks sessions that need attention, can jump to the next one, and marks the taskbar while the window is in the background ([ADR 0033](adr/0033-agent-state-from-output.md)).
+  - [x] Sessions are remembered ([ADR 0039](adr/0039-remember-sessions.md)).
+  - [x] Milestone audit, together with milestones 9 to 11. Low findings are listed in the quality track.
+  - [x] Desktop notifications on Windows while the window is in the background, off by default ([ADR 0043](adr/0043-desktop-notifications.md)).
+- [ ] **9. Settings.**
+  - [x] A settings view inside the window: themes with previews, fonts, shell, agent presets and a shortcut editor that records keys. It writes the configuration file while keeping the user's comments and layout, atomically and privately ([ADR 0036](adr/0036-settings-write-the-configuration.md)).
+  - [ ] The completion specifications, with their errors.
+- [x] **10. Rich blocks.**
+  - [x] Actions on hover (copy command, copy output, edit and run again, collapse), the command kept in view, search in the output with highlighted matches, and going to the previous and next failed command ([ADR 0037](adr/0037-search-and-sticky-commands.md), [ADR 0040](adr/0040-prompts-stand-back.md)).
+  - [x] The directory, status and duration next to the command that stays in view, and a list of the commands with a filter for those that failed ([ADR 0042](adr/0042-list-of-commands.md)).
+- [x] **11. Advanced input editor.** The command is coloured as it is read (command, subcommand, option, path, string), with ghost suggestions from the history and specifications while typing ([ADR 0038](adr/0038-colours-and-suggestions-in-the-editor.md)).
 - **12. AI providers and assistant.** Set aside: Woop works with the command-line agents people already use and brings no model of its own for now. The `woop-ai` crate stays empty.
 - [ ] **13. Distribution.** Signed installers and packages for each platform, published from CI.
   - [x] Windows: a script builds and installs Woop for the user, with its icon, shortcut and uninstaller.

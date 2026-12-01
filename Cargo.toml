@@ -23,6 +23,8 @@ thiserror = "2.0"
 iced = { version = "0.14.0", features = ["canvas", "advanced"] }
 # Native folder picker, on Windows and macOS only (ADR 0035).
 rfd = { version = "0.18.0", default-features = false }
+# Desktop notifications, on Windows only (ADR 0043).
+tauri-winrt-notification = "0.8.1"
 serde = { version = "1.0.229", features = ["derive"] }
 # Reading the configuration, with the default nesting limit.
 toml = { version = "1.2.2", default-features = false, features = ["std", "serde", "parse"] }

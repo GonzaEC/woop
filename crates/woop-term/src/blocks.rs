@@ -8,6 +8,7 @@
 //! not how many lines there are.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::Term;
@@ -61,6 +62,8 @@ pub struct Block {
     end: Option<Anchor>,
     /// The start of the command, as it was shown when it was submitted.
     title: String,
+    /// The name of the directory its prompt was in.
+    place: Option<Arc<str>>,
     /// Something was typed between the prompt and the output.
     typed: bool,
     exit_code: Option<i32>,
@@ -78,6 +81,7 @@ impl Block {
             output: None,
             end: None,
             title: String::new(),
+            place: None,
             typed: false,
             exit_code: None,
             started_at: None,
@@ -105,6 +109,12 @@ impl Block {
             (Some(_), None) => BlockState::Running,
             (None, None) => BlockState::Prompt,
         }
+    }
+
+    /// The name of the directory the prompt was in, if the shell reported
+    /// it (ADR 0022).
+    pub fn place(&self) -> Option<&str> {
+        self.place.as_deref()
     }
 
     /// The start of the command, as it was shown when it was submitted, for
@@ -239,7 +249,14 @@ impl BlockList {
 
     /// Updates the blocks for a mark received with the cursor at its
     /// current position.
-    pub(crate) fn apply<T>(&mut self, mark: Mark, term: &Term<T>, now: Instant) {
+    /// `place` is the directory that a prompt reported.
+    pub(crate) fn apply<T>(
+        &mut self,
+        mark: Mark,
+        place: Option<String>,
+        term: &Term<T>,
+        now: Instant,
+    ) {
         let cursor = term.grid().cursor.point;
         // Marks inside an unusually long wrapped line cannot be anchored
         // cheaply; they are ignored, as a shell never prints its prompt there.
@@ -277,6 +294,7 @@ impl BlockList {
                 }
                 self.next_id += 1;
                 self.blocks.push(Block::new(self.next_id, anchor));
+                self.set_place(place);
                 if self.blocks.len() > MAX_BLOCKS {
                     // Forget old blocks in batches, so the cost of shifting
                     // the list is spread over many new blocks.
@@ -326,6 +344,26 @@ impl BlockList {
                 block.exit_code = code;
                 block.duration = block.started_at.map(|start| now - start);
             }
+        }
+    }
+
+    /// Notes the directory of the prompt that just started. The same name
+    /// as the previous block's is kept once.
+    fn set_place(&mut self, place: Option<String>) {
+        let [before @ .., block] = self.blocks.as_mut_slice() else {
+            return;
+        };
+        let known = before.last().and_then(|before| before.place.as_ref());
+        block.place = place.map(|place| match known {
+            Some(known) if **known == *place => Arc::clone(known),
+            _ => Arc::from(place),
+        });
+    }
+
+    /// Expands block `id`, if it is collapsed.
+    pub(crate) fn expand(&mut self, id: u64) {
+        if let Ok(index) = self.blocks.binary_search_by_key(&id, |block| block.id) {
+            self.blocks[index].collapsed = false;
         }
     }
 
@@ -670,6 +708,14 @@ impl BlockList {
                 Some(InView::Row(row)) => row.max(start + 1),
                 _ => view_rows,
             };
+            // Above the view, up to where the next prompt is. If nothing
+            // else is in that row, none of it is in view.
+            let next: Option<&ScreenBlock> = visible.last();
+            let next_is_there = next.is_some_and(|next| next.prompt_row == Some(0));
+            let ends_there = block.end.is_some_and(|end| end.offset == 0);
+            if prompt_row.is_none() && end == Some(InView::Row(0)) && ends_there && next_is_there {
+                continue;
+            }
             visible.push(ScreenBlock {
                 id: block.id,
                 prompt_row,
@@ -957,6 +1003,7 @@ fn displayed_text<T>(term: &Term<T>, start: Point, end: Point, max_cells: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marks::MAX_PLACE_CHARS;
     use crate::{Terminal, TerminalSize};
 
     const A: &str = "\x1b]133;A\x07";
@@ -1436,6 +1483,94 @@ mod tests {
         assert!(term.jump_to_block(-1));
         let shown = view_lines(&term);
         assert!(shown[0].ends_with("one"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_block_above_the_view_is_in_it_only_if_its_output_reaches_it() {
+        // The last line of the output ends in the row of the next prompt.
+        let output = format!("{}{A}$ {B}", run("one", "a\r\nb", 0));
+        let term = terminal(1, 30, &output);
+        assert_eq!(term.screen().blocks[0].id, 1, "its output is in that row");
+        let output = format!("{}{A}$ {B}", run("one", "a\r\nb\r\n", 0));
+        let term = terminal(1, 30, &output);
+        assert_ne!(term.screen().blocks[0].id, 1, "it ended above");
+    }
+
+    #[test]
+    fn a_block_with_a_row_of_output_in_view_is_in_it() {
+        // Progress that ends in a carriage return: the mark comes at the
+        // first column of a row that has output.
+        let output = format!("{A}$ {B}one\r\n{C}aa\r\nprogress\r{}\n{A}$ {B}", d(0));
+        let term = terminal(2, 30, &output);
+        assert_eq!(term.screen().blocks[0].id, 1, "{:?}", view_lines(&term));
+    }
+
+    #[test]
+    fn a_prompt_that_is_ignored_changes_no_directory() {
+        let long = "x".repeat(40_000);
+        let output =
+            format!("\x1b]133;A;cwd=/real\x07{long}\x1b]133;A;cwd=/other\x07$ {B}ls\r\n{C}");
+        let term = terminal(20, 30, &output);
+        assert!(
+            term.blocks()
+                .iter()
+                .all(|block| block.place() != Some("other"))
+        );
+    }
+
+    #[test]
+    fn going_to_a_block_shows_its_prompt_and_expands_it() {
+        let mut output = String::new();
+        for name in ["one", "two", "three"] {
+            output += &run(name, &"o\r\n".repeat(8), 0);
+            output += &format!("{A}$ {B}");
+        }
+        let mut term = terminal(4, 30, &output);
+        let ids: Vec<u64> = term.blocks().iter().map(Block::id).collect();
+        for (&id, name) in ids.iter().zip(["one", "two", "three"]) {
+            term.toggle_collapsed(id);
+            assert!(term.go_to_block(id), "{name}");
+            let block = term.blocks().iter().find(|block| block.id() == id);
+            assert!(!block.expect("block").is_collapsed());
+            let shown = view_lines(&term);
+            assert!(shown[0].ends_with(name), "{shown:?}");
+            let first = &term.screen().blocks[0];
+            assert_eq!((first.id, first.prompt_row), (id, Some(0)), "{name}");
+        }
+        assert!(!term.go_to_block(9_999), "no such block");
+        term.advance(b"\x1b[?1049h");
+        assert!(!term.go_to_block(ids[0]), "a full-screen program is shown");
+    }
+
+    #[test]
+    fn each_block_keeps_the_directory_of_its_own_prompt() {
+        let prompt = |dir: &str| format!("\x1b]133;A;cwd={dir}\x07$ {B}");
+        let command = |name: &str| format!("{name}\r\n{C}out\r\n{}", d(0));
+        // In a single read, as when what was typed ahead runs.
+        let output = [
+            prompt("/home/me/one"),
+            command("a"),
+            prompt("/home/me/two/"),
+            command("b"),
+            prompt("%FF"),
+            command("c"),
+            prompt("/"),
+        ]
+        .concat();
+        let term = terminal(20, 30, &output);
+        let places: Vec<_> = term.blocks().iter().map(Block::place).collect();
+        assert_eq!(places, [Some("one"), Some("two"), None, None]);
+    }
+
+    #[test]
+    fn the_directory_of_a_block_is_bounded_and_shared() {
+        let long = "d".repeat(3_000);
+        let one = format!("\x1b]133;A;cwd=/{long}\x07$ {B}x\r\n{C}o\r\n{}", d(0));
+        let term = terminal(20, 30, &one.repeat(3));
+        let places: Vec<_> = term.blocks().iter().filter_map(Block::place).collect();
+        assert_eq!(places.len(), 3);
+        assert_eq!(places[0].chars().count(), MAX_PLACE_CHARS);
+        assert!(std::ptr::eq(places[0], places[2]), "kept once");
     }
 
     #[test]

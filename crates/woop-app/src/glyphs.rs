@@ -316,6 +316,7 @@ fn drawable_with(
     budget.refill(now);
     let name: String = name
         .chars()
+        .filter(|&ch| !ch.is_control() && !crate::completion::is_deceptive(ch))
         .take(max)
         .map(|ch| {
             if ch.is_ascii() {
@@ -350,6 +351,12 @@ mod tests {
         let mut terminal = Terminal::new(TerminalSize::new(100, 300));
         terminal.advance(text.as_bytes());
         terminal.screen()
+    }
+
+    #[test]
+    fn names_lose_what_makes_them_read_differently() {
+        let name = drawable_name("safe\u{202e}txt.\u{200b}x\u{2066}", Font::MONOSPACE);
+        assert_eq!(name, "safetxt.x");
     }
 
     /// A screen of `count` different characters from `first`.
