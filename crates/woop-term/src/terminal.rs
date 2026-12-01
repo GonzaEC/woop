@@ -1192,11 +1192,8 @@ mod tests {
         assert!(terminal.term.grid().history_size() < 6 * 24);
         // Text after it, in the same piece, stays whole.
         let mut terminal = Terminal::new(size);
-        terminal.advance(
-            "a[65535b
-bookkeeper ---- 1000"
-                .as_bytes(),
-        );
+        let abuse = "a\x1b[65535b\r\nbookkeeper ---- 1000";
+        terminal.advance(abuse.as_bytes());
         assert!(terminal.screen_text().contains("bookkeeper ---- 1000"));
         // What programs draw with it is drawn whole.
         let mut terminal = Terminal::new(size);
