@@ -846,7 +846,7 @@ $h = [K]::CreateFileW('{path}', 0x10000, 7, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero
         // The rights to read and to run are different ones.
         let path = program.display();
         let script = format!(
-            "$a = Get-Acl '{path}'; $me = [Security.Principal.WindowsIdentity]::GetCurrent().User; \
+            "$ErrorActionPreference = 'Stop'; $a = [IO.File]::GetAccessControl('{path}'); $me = [Security.Principal.WindowsIdentity]::GetCurrent().User; \
              $r = New-Object Security.AccessControl.FileSystemAccessRule($me, 'ReadData', 'Deny'); \
              $a.AddAccessRule($r); [IO.File]::SetAccessControl('{path}', $a); 'done'"
         );

@@ -180,7 +180,6 @@ fn powershell_still_awaits_a_command_after_a_resize_at_the_prompt() {
 }
 
 #[cfg(windows)]
-#[cfg(windows)]
 #[test]
 fn a_paste_mode_that_was_printed_does_not_reach_the_next_command() {
     let mut session = start(ShellCommand::new("powershell.exe").arg("-NoProfile"));
@@ -224,6 +223,7 @@ fn powershell_runs_the_lines_of_a_command_in_order_if_sent_plain() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn powershell_marks_blocks() {
     check_shell(
