@@ -10,6 +10,8 @@
 //! - [`input`] translates key presses and pasted text into terminal input.
 
 mod blocks;
+mod guard;
+// The same file as in `woop-config`, on which this crate may not depend.
 pub mod input;
 mod marks;
 mod output;
@@ -19,6 +21,10 @@ mod selection;
 mod session;
 pub mod shell_integration;
 mod terminal;
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "../../woop-config/src/trust.rs"]
+mod trust;
 
 pub use blocks::{Block, BlockRows, BlockState, ScreenBlock};
 pub use screen::{Cell, CellStyle, Color, Cursor, CursorShape, Screen};

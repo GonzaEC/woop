@@ -13,6 +13,7 @@ use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{Handler, NamedPrivateMode, Processor, Timeout};
 
 use crate::blocks::{self, Block, BlockList, BlockRows, ViewLine};
+use crate::guard::Guard;
 use crate::marks::{Mark, MarkScanner};
 use crate::screen::Screen;
 use crate::search::{Found, Query};
@@ -116,7 +117,7 @@ impl EventListener for EventProxy {
 
 /// Removes control characters from a title set by a program and limits its
 /// length: the title reaches the operating system's window decorations.
-fn sanitize_title(title: &str) -> String {
+pub(crate) fn sanitize_title(title: &str) -> String {
     title
         .chars()
         .filter(|&ch| !ch.is_control() && !is_invisible_format(ch))
@@ -338,14 +339,15 @@ impl Terminal {
 
     fn feed(&mut self, bytes: &[u8]) {
         for piece in utf8_pieces(bytes, FEED_CHUNK) {
-            self.parser.advance(&mut self.term, piece);
+            let mut guard = Guard::new(&mut self.term, piece.len());
+            self.parser.advance(&mut guard, piece);
             // Synchronized updates (mode 2026) make the parser hold output
             // back until the program ends them, which a hostile program never
             // does. Woop draws once per pump anyway, so any update is ended
             // right away: output, marks and clears are then applied in the
             // order they arrive.
             if self.parser.sync_timeout().pending_timeout() {
-                self.parser.stop_sync(&mut self.term);
+                self.parser.stop_sync(&mut guard);
             }
             self.clamp_view();
             self.update_history(false);
@@ -424,6 +426,18 @@ impl Terminal {
     /// checked to exist. `None` without shell integration.
     pub fn current_directory(&self) -> Option<&str> {
         self.current_directory.as_deref()
+    }
+
+    /// Whether the shell marked a prompt, on any screen: it is at one, unless
+    /// [`Terminal::command_running`].
+    pub fn prompted(&self) -> bool {
+        self.marks.prompted()
+    }
+
+    /// Whether the shell of the last prompt ever asks to be told what is
+    /// pasted (ADR 0051): if it does not, output that asked is not believed.
+    pub fn prompt_takes_pastes(&self) -> bool {
+        self.marks.takes_pastes()
     }
 
     /// Whether the shell reported that a command started and has not
@@ -1142,6 +1156,121 @@ mod tests {
             assert_eq!(terminal.screen_text().trim_end(), "x");
             terminal.advance(b"\x1b[?2004h");
             assert!(terminal.mode().bracketed_paste, "the command's own");
+        }
+    }
+
+    #[test]
+    fn a_cell_keeps_a_bounded_number_of_marks() {
+        let stored = |terminal: &Terminal, column: usize| {
+            let cell = &terminal.term.grid()[Line(0)][Column(column)];
+            cell.zerowidth().map_or(0, <[char]>::len)
+        };
+        let most = crate::screen::MAX_COMBINING;
+        let mut terminal = Terminal::new(TerminalSize::new(3, 4));
+        terminal.advance(format!("a{}b", "\u{301}".repeat(5_000)).as_bytes());
+        assert_eq!((stored(&terminal, 0), stored(&terminal, 1)), (most, 0));
+        assert_eq!(terminal.screen().cell(0, 1).ch, 'b');
+        // Coming back to it, one at a time.
+        for _ in 0..50 {
+            terminal.advance("\x1b[1;2H\u{301}".as_bytes());
+        }
+        assert_eq!(stored(&terminal, 0), most);
+        // Over a wide character, and over the last one of a row.
+        let mut terminal = Terminal::new(TerminalSize::new(3, 4));
+        terminal.advance(format!("日{0}日{0}", "\u{301}".repeat(50)).as_bytes());
+        assert_eq!((stored(&terminal, 0), stored(&terminal, 2)), (most, most));
+        // What is not a mark goes on after a full cell.
+        terminal.advance("é日".as_bytes());
+        assert_eq!(terminal.screen().cell(1, 0).ch, 'é');
+        assert_eq!(terminal.screen().cell(1, 1).ch, '日');
+    }
+
+    #[test]
+    fn repeating_a_character_costs_what_the_screen_can_show() {
+        let size = TerminalSize::new(24, 80);
+        let mut terminal = Terminal::new(size);
+        // A few bytes that ask for over six million characters.
+        terminal.advance(format!("a{}", "\x1b[65535b".repeat(100)).as_bytes());
+        assert!(terminal.term.grid().history_size() < 9 * 24);
+        let mut terminal = Terminal::new(size);
+        let pairs = "a\x1b[65535bb\x1b[65535b".repeat(40);
+        terminal.advance(pairs.as_bytes());
+        assert!(terminal.term.grid().history_size() < 12 * 24);
+        // Text after it, in the same piece, stays whole.
+        let mut terminal = Terminal::new(size);
+        let abuse = "a\x1b[65535b\r\nbookkeeper ---- 1000";
+        terminal.advance(abuse.as_bytes());
+        assert!(terminal.screen_text().contains("bookkeeper ---- 1000"));
+        // What programs draw with it is drawn whole.
+        let mut terminal = Terminal::new(size);
+        let lines = "=\x1b[79b\r\n".repeat(23);
+        terminal.advance(format!("{lines}text after").as_bytes());
+        let text = terminal.screen_text();
+        assert_eq!(text.matches('=').count(), 23 * 80);
+        assert!(text.contains("text after"));
+        // Text that repeats a character is not touched, however long.
+        let mut terminal = Terminal::new(size);
+        terminal.advance("x".repeat(80 * 2_000).as_bytes());
+        assert_eq!(terminal.term.grid().history_size(), 2_000 - 24);
+    }
+
+    #[test]
+    fn the_prompt_says_whether_its_shell_takes_pastes() {
+        let mut terminal = Terminal::new(TerminalSize::new(5, 20));
+        assert!(terminal.prompt_takes_pastes());
+        for (mark, takes) in [
+            ("A;woop=1;paste=no;cwd=/a", false),
+            ("A;woop=1;cwd=/paste=no", true),
+            ("A;paste=no", false),
+            ("B;paste=no", false),
+            ("A", true),
+        ] {
+            terminal.advance(format!("\x1b]133;{mark}\x07").as_bytes());
+            assert_eq!(terminal.prompt_takes_pastes(), takes, "{mark}");
+        }
+    }
+
+    #[test]
+    fn going_back_by_tabs_costs_at_most_the_screen() {
+        // Without stops, the emulator would look for each of 65,535 of them.
+        let mut terminal = Terminal::new(TerminalSize::new(24, 500));
+        let output = format!("\x1b[3g\x1b[1;9999H{}", "\x1b[65535Z".repeat(1_000));
+        let start = std::time::Instant::now();
+        terminal.advance(output.as_bytes());
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        // As far as a whole row of stops, it goes back the same.
+        for count in [1, 2, 9, 10, 11, 500] {
+            let mut terminal = Terminal::new(TerminalSize::new(3, 80));
+            terminal.advance(format!("\x1b[1;80H\x1b[{count}Z").as_bytes());
+            let column = terminal.term.grid().cursor.point.column.0;
+            assert_eq!(column, 72usize.saturating_sub(8 * (count - 1)), "{count}");
+            terminal.advance(format!("\x1b[1;1H\x1b[{count}I").as_bytes());
+            let column = terminal.term.grid().cursor.point.column.0;
+            assert_eq!(column, (8 * count).min(79), "{count}");
+        }
+    }
+
+    #[test]
+    fn titles_and_links_do_not_pile_up() {
+        let mut terminal = Terminal::new(TerminalSize::new(3, 80));
+        let long = "t".repeat(60_000);
+        terminal.advance(format!("\x1b]2;{long}\x07\x1b[22t\x1b]2;x\x07").as_bytes());
+        let _ = terminal.take_events();
+        // What was put aside comes back, cut.
+        terminal.advance(b"\x1b[23t");
+        let events = terminal.take_events();
+        let titles: Vec<usize> = events.iter().filter_map(title_length).collect();
+        assert_eq!(titles, [MAX_TITLE_CHARS]);
+        terminal.advance(b"\x1b]8;;https://example.com/a\x07link\x1b]8;;\x07");
+        let row = &terminal.term.grid()[Line(0)];
+        assert!((0..4).all(|column| row[Column(column)].hyperlink().is_none()));
+        assert!(terminal.screen_text().contains("link"));
+    }
+
+    fn title_length(event: &TerminalEvent) -> Option<usize> {
+        match event {
+            TerminalEvent::Title(title) => Some(title.chars().count()),
+            _ => None,
         }
     }
 

@@ -36,6 +36,9 @@ if [[ -z $__woop_integrated ]]; then
     }
 
     __woop_precmd() {
+        # With this option everything set here would be exported.
+        setopt localoptions noallexport
+        typeset -g +x __woop_token __woop_prefix __woop_suffix
         if [[ -n $__woop_ran ]]; then
             print -n "\e]133;D;$__woop_status;woop=$__woop_token\a"
         fi
@@ -67,10 +70,21 @@ if [[ -z $__woop_integrated ]]; then
         fi
         __woop_prefix=$'%{\e]133;A;woop='"$__woop_token$directory"$'\a%}'
         __woop_suffix=$'%{\e]133;B;woop='"$__woop_token"$'\a%}'
+        # The prompt holds the token: were it exported, every program would
+        # be given it.
+        local name
+        for name in PS1 PROMPT prompt; do
+            [[ ${(Pt)name} == *export* ]] && typeset -g +x $name
+        done
         PS1=$__woop_prefix$PS1$__woop_suffix
     }
 
     __woop_preexec() {
+        setopt localoptions noallexport
+        # The command may export the prompt, which holds the token until the
+        # next one is made.
+        PS1=${PS1/"$__woop_prefix"/}
+        PS1=${PS1/"$__woop_suffix"/}
         __woop_ran=1
         print -n "\e]133;C;woop=$__woop_token\a"
     }

@@ -326,13 +326,10 @@ pub(crate) fn clean(mut names: Vec<String>) -> Vec<String> {
 /// A regular file's text, at most [`MAX_FILE_BYTES`] of it; `None` for
 /// anything else (missing, a directory, a pipe or a device).
 fn read_bounded(path: &Path) -> Option<String> {
-    if !may_follow(path) || !std::fs::metadata(path).ok()?.is_file() {
+    if !may_follow(path) {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = woop_config::open_regular(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())

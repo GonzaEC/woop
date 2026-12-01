@@ -7,17 +7,22 @@
 # Woop passes a per-session token that every mark carries, so that output
 # cannot forge marks. Keep it in a shell variable and remove it from the
 # environment before anything else runs, so programs do not inherit it.
-# Only hexadecimal digits are kept: the token is written into PS1, where
+# Only hexadecimal digits are kept: the token may be written into PS1, where
 # anything else could be expanded.
+# Names an environment brought would stay exported.
+unset __woop_token __woop_start __woop_end __woop_output __woop_integrated
 __woop_token=${WOOP_TOKEN//[^0-9a-f]/}
+export -n __woop_token
 unset WOOP_TOKEN
 
 if [ -f "$HOME/.bashrc" ]; then
     . "$HOME/.bashrc"
 fi
 
-if [ -z "$__woop_integrated" ]; then
+if [ -z "${__woop_integrated-}" ]; then
     __woop_integrated=1
+    __woop_prompted= __woop_at_prompt= __woop_pwd= __woop_directory= __woop_prefix= __woop_suffix=
+    __woop_status=0 __woop_has_ps0= __woop_ps0=
 
     # Returns the status it saves, so the user's PROMPT_COMMAND, which runs
     # next, still sees the last command's exit status in $?.
@@ -60,6 +65,19 @@ if [ -z "$__woop_integrated" ]; then
         printf '%s' "$encoded"
     }
 
+    __woop_end=$'\033]133;B;woop='$__woop_token$'\007'
+    __woop_output=$'\033]133;C;woop='$__woop_token$'\007'
+    # Older versions never ask to be told what is pasted, so that something
+    # they printed did, if it is asked for (ADR 0051).
+    # Exported by `set -a`, in the user's configuration.
+    export -n __woop_token __woop_end __woop_output
+    __woop_pastes=
+    if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+        __woop_pastes=';paste=no'
+    else
+        __woop_has_ps0=1
+    fi
+
     __woop_prompt() {
         if [ -n "$__woop_prompted" ]; then
             printf '\033]133;D;%s;woop=%s\007' "$__woop_status" "$__woop_token"
@@ -95,18 +113,36 @@ if [ -z "$__woop_integrated" ]; then
             PS1=${PS1/"$__woop_prefix"/}
             PS1=${PS1/"$__woop_suffix"/}
         fi
-        __woop_prefix='\[\033]133;A;woop='"$__woop_token$directory"'\007\]'
-        __woop_suffix='\[\033]133;B;woop='"$__woop_token"'\007\]'
-        PS1=$__woop_prefix$PS1$__woop_suffix
+        # The prompt names variables that hold the marks, which bash expands
+        # as it shows it: with the marks themselves, a configuration that
+        # exports PS1 would give the token to every program. With the option
+        # for that off, the prompt holds them and is not exported.
+        __woop_start=$'\033]133;A;woop='$__woop_token$__woop_pastes$directory$'\007'
+        export -n __woop_start
+        local output=
+        [ -n "$__woop_has_ps0" ] && PS0=${PS0-} PS0=${PS0/"$__woop_ps0"/}
+        if shopt -q promptvars; then
+            __woop_prefix='\[${__woop_start-}\]'
+            __woop_suffix='\[${__woop_end-}\]'
+            output='${__woop_output-}'
+        else
+            __woop_prefix='\['$__woop_start'\]'
+            __woop_suffix='\['$__woop_end'\]'
+            output=$__woop_output
+        fi
+        PS1=$__woop_prefix${PS1-}$__woop_suffix
+        if [ -n "$__woop_has_ps0" ]; then
+            # Printed after a command is read and before it runs.
+            __woop_ps0=$output
+            PS0=$__woop_ps0$PS0
+        fi
+        shopt -q promptvars || export -n PS1 PS0 __woop_prefix __woop_suffix __woop_ps0
         return "$__woop_status"
     }
 
     PROMPT_COMMAND="__woop_save_status;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__woop_prompt"
 
-    if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
-        # PS0 is printed after a command is read and before it runs.
-        PS0='\033]133;C;woop='"$__woop_token"'\007'"$PS0"
-    elif [ -z "$(trap -p DEBUG)" ]; then
+    if [ -z "$__woop_has_ps0" ] && [ -z "$(trap -p DEBUG)" ]; then
         # Older versions have no PS0; use the DEBUG trap, which runs before
         # every command, and only mark the first one after a prompt. A DEBUG
         # trap the user already set is left alone: commands are then not

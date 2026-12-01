@@ -352,6 +352,8 @@ struct Woop {
     /// The session that was typed into ended: until then no key reaches
     /// the one that is shown in its place.
     quiet_until: Option<std::time::Instant>,
+    /// What is shown in its place was not drawn yet: the time runs from then.
+    quiet_unseen: bool,
     /// When that ends however long keys go on coming.
     quiet_last: Option<std::time::Instant>,
     /// Where the programs of sessions are.
@@ -417,6 +419,7 @@ impl Woop {
             down: Vec::new(),
             held: Vec::new(),
             quiet_until: None,
+            quiet_unseen: false,
             quiet_last: None,
             programs: programs::Programs::default(),
             notified: None,
@@ -537,7 +540,7 @@ impl Woop {
     /// typed into ended by itself.
     fn drops_key(&self, message: &Message, now: std::time::Instant) -> bool {
         use keyboard::key::Named;
-        let quiet = self.quiet_until.is_some_and(|until| now < until);
+        let quiet = self.quiet_unseen || self.quiet_until.is_some_and(|until| now < until);
         let Message::Pane(_, message) = message else {
             return false;
         };
@@ -1440,7 +1443,7 @@ impl Woop {
                     self.held.retain(|&held| held != key);
                 } else {
                     self.down.push(key);
-                    if self.quiet_until.is_some_and(|until| now < until) {
+                    if self.quiet_unseen || self.quiet_until.is_some_and(|until| now < until) {
                         self.hold(key);
                     }
                 }
@@ -1455,6 +1458,10 @@ impl Woop {
                 return self.focus_current();
             }
             Message::Frame => {
+                if std::mem::take(&mut self.quiet_unseen) {
+                    self.quiet_until = Some(now + QUIET);
+                    self.quiet_last = Some(now + MAX_QUIET);
+                }
                 if let Some(ask) = &mut self.asked_paste {
                     ask.seen(now);
                 }
@@ -1716,7 +1723,7 @@ impl Woop {
             subscriptions.push(keyboard::listen().filter_map(settings_key_press));
         }
         let unseen = self.asked_paste.as_ref().is_some_and(paste::Ask::is_unseen);
-        if unseen || self.overlay_open() && self.entrance() < 1.0 {
+        if unseen || self.quiet_unseen || self.overlay_open() && self.entrance() < 1.0 {
             subscriptions.push(iced::window::frames().map(|_| Message::Frame));
         }
         if self.session_menu.is_some() {
@@ -2314,6 +2321,9 @@ impl Woop {
                 );
                 if let (Some(pane), Some(program)) = (self.panes.get_mut(&id), tried.last()) {
                     pane.runs(&program.to_string_lossy());
+                    if shell.is_some() && shell_integration::shared_directory().is_some() {
+                        pane.tell("Others could change Woop's files: the shell runs without blocks (see the configuration guide)");
+                    }
                 }
                 Some((id, self.read_history(shell)))
             }
@@ -2455,18 +2465,21 @@ impl Woop {
         self.agent_searches += 1;
         let search = self.agent_searches;
         let configured = self.config.agents.clone();
+        let kept = self.agents.clone();
         Task::perform(
             async move {
                 let (sender, receiver) = iced::futures::channel::oneshot::channel();
-                let started = std::thread::Builder::new()
-                    .name("woop-agents".to_owned())
-                    .spawn(move || {
-                        let found = programs::installed(configured, woop_term::find_program);
-                        let _ = sender.send(found);
-                    });
-                match started {
-                    Ok(_) => receiver.await.unwrap_or_default(),
-                    Err(_) => Vec::new(),
+                let before = kept.clone();
+                let started = bounded::start(&bounded::AGENTS, 4, move || {
+                    let found = programs::installed(configured, woop_term::find_program);
+                    let _ = sender.send(found);
+                });
+                // Too many wait for a drive that does not answer: those known
+                // stay.
+                if started {
+                    receiver.await.unwrap_or(before)
+                } else {
+                    before
                 }
             },
             move |found| Message::AgentsFound(search, found),
@@ -2516,6 +2529,7 @@ impl Woop {
         let task = self.close_pane(id);
         if typed_into {
             let now = std::time::Instant::now();
+            self.quiet_unseen = true;
             self.quiet_until = Some(now + QUIET);
             self.quiet_last = Some(now + MAX_QUIET);
             for key in self.down.clone() {
@@ -2586,6 +2600,7 @@ fn start_shell<S, E: std::fmt::Display>(
 /// keep the window from opening. On Windows, none reached through a link,
 /// which could lead to a network share.
 fn still_there(directories: Vec<std::path::PathBuf>) -> HashSet<std::path::PathBuf> {
+    const MOST: usize = 256;
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
     let (sender, receiver) = std::sync::mpsc::channel();
     // A thread for each, so one that does not answer holds up no other.
@@ -2593,13 +2608,11 @@ fn still_there(directories: Vec<std::path::PathBuf>) -> HashSet<std::path::PathB
     let mut waiting = 0;
     for directory in different {
         let sender = sender.clone();
-        let started = std::thread::Builder::new()
-            .name("woop-restore".to_owned())
-            .spawn(move || {
-                let there = !behind_link(&directory) && directory.is_dir();
-                let _ = sender.send(there.then_some(directory));
-            });
-        waiting += usize::from(started.is_ok());
+        let started = bounded::start(&bounded::REMEMBERED, MOST, move || {
+            let there = !behind_link(&directory) && directory.is_dir();
+            let _ = sender.send(there.then_some(directory));
+        });
+        waiting += usize::from(started);
     }
     let mut found = HashSet::new();
     let deadline = std::time::Instant::now() + LIMIT;
@@ -3370,6 +3383,7 @@ mod tests {
         let now = std::time::Instant::now();
         let mut woop = agent_beside_a_shell();
         drop(woop.ended(2));
+        drop(woop.update(Message::Frame));
         for message in [
             pane::Message::RunClicked,
             pane::Message::EditBlockCommand(1),
@@ -3395,10 +3409,53 @@ mod tests {
         drop(woop.ended(2));
         let enter = keyboard::key::Named::Enter;
         drop(woop.update(Message::KeyPressed(enter)));
+        drop(woop.update(Message::Frame));
         let typed = Message::Pane(1, pane::Message::Key(KeyAction::Input(b"\r".to_vec())));
         assert!(woop.drops_key(&typed, now + 2 * MAX_QUIET));
         drop(woop.update(Message::KeyReleased(enter)));
         assert!(!woop.drops_key(&typed, now + 2 * MAX_QUIET));
+    }
+
+    #[test]
+    fn the_wait_after_a_session_ends_runs_from_when_the_next_one_is_seen() {
+        let typed = Message::Pane(1, pane::Message::Key(KeyAction::Input(b"y".to_vec())));
+        let mut woop = agent_beside_a_shell();
+        drop(woop.ended(2));
+        // The window stalls: nothing was drawn, however long it takes.
+        let later = std::time::Instant::now() + 10 * MAX_QUIET;
+        assert!(woop.drops_key(&typed, later));
+        drop(woop.update(Message::Frame));
+        let now = std::time::Instant::now();
+        assert!(woop.drops_key(&typed, now));
+        assert!(!woop.drops_key(&typed, now + QUIET));
+    }
+
+    #[test]
+    fn a_prompt_that_never_takes_pastes_is_not_believed() {
+        let paste = |mark: &[u8]| {
+            let mut pane = some_pane(1);
+            pane.shell_for_tests(shell_integration::Shell::Bash);
+            pane.prompt_for_tests(mark);
+            pane.advance_for_tests(b"\x1b[?2004h");
+            let message = pane::Message::Pasted(Some("a\nb".into()));
+            drop(pane.update(message, &mut History::default()));
+            pane.take_question().is_some()
+        };
+        assert!(paste(b"A;paste=no"));
+        assert!(!paste(b"A"));
+    }
+
+    #[test]
+    fn a_prompt_is_known_before_the_editor_was_ever_on() {
+        // What the profile printed left the other screen on, so the editor
+        // could not turn on, and forged the mode.
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::PowerShell);
+        pane.forget_integration_for_tests();
+        pane.advance_for_tests(b"\x1b[?1049h\x1b[?2004h");
+        let message = pane::Message::Pasted(Some("a\nb".into()));
+        drop(pane.update(message, &mut History::default()));
+        assert!(pane.take_question().is_some());
     }
 
     #[test]
@@ -3482,6 +3539,7 @@ mod tests {
         let shortcut = KeyAction::Workspace(WorkspaceAction::NextTab);
         assert!(!woop.drops_key(&pane(pane::Message::Key(shortcut)), now));
         // Held down, it goes on being dropped for as long as it repeats.
+        drop(woop.update(Message::Frame));
         let start = woop.quiet_until.expect("quiet");
         for _ in 0..20 {
             let at = woop.quiet_until.expect("quiet") - std::time::Duration::from_millis(10);
@@ -3553,9 +3611,10 @@ mod tests {
                 drop(woop.update(Message::KeyReleased(Named::Enter)));
             }
             drop(woop.ended(0));
-            assert_eq!(woop.drops_key(&typed(b"\r"), now + QUIET * 2), down);
+            drop(woop.update(Message::Frame));
+            assert_eq!(woop.drops_key(&typed(b"\r"), now + QUIET * 3), down);
             drop(woop.update(Message::KeyReleased(Named::Enter)));
-            assert!(!woop.drops_key(&typed(b"\r"), now + QUIET * 2));
+            assert!(!woop.drops_key(&typed(b"\r"), now + QUIET * 3));
         }
     }
 
@@ -3567,6 +3626,7 @@ mod tests {
         woop.active = 0;
         drop(woop.focus_pane(0));
         drop(woop.ended(0));
+        drop(woop.update(Message::Frame));
         let now = std::time::Instant::now();
         assert_eq!(woop.focused(), Some(1));
         assert!(woop.drops_key(&typed(), now));
@@ -3574,6 +3634,7 @@ mod tests {
         // Another one ended: nothing changes for who is typing here.
         let mut woop = agent_beside_a_shell();
         drop(woop.ended(0));
+        drop(woop.update(Message::Frame));
         assert_eq!(woop.focused(), Some(2));
         assert!(!woop.drops_key(&typed(), now));
     }

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use woop_pty::{ExitStatus, Pty, PtyError, Result, ShellCommand};
 
 use crate::output::{self, Left};
+use crate::shell_integration::MarkToken;
 use crate::terminal::{Terminal, TerminalEvent, TerminalSize};
 
 const READ_BUFFER_SIZE: usize = 32 * 1024;
@@ -202,7 +203,10 @@ impl Session {
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
         // The terminal clamps the size; the process must see the same one.
-        let terminal = Terminal::new(size);
+        let mut terminal = Terminal::new(size);
+        // Marks count only once somebody gives the token they carry: nobody
+        // knows this one.
+        terminal.require_mark_token(&MarkToken::generate());
         let mut pty = Pty::spawn(command, terminal.size().into())?;
         let reader = pty.take_reader()?;
         let writer = pty

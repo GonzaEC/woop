@@ -887,8 +887,9 @@ impl Pane {
     fn mode(&self) -> woop_term::TerminalMode {
         let terminal = self.session.terminal();
         let mut mode = terminal.mode();
-        let at_prompt = self.integration && !terminal.command_running();
-        if at_prompt && self.shell == Some(Shell::PowerShell) {
+        let at_prompt = terminal.prompted() && !terminal.command_running();
+        let never = self.shell == Some(Shell::PowerShell) || !terminal.prompt_takes_pastes();
+        if at_prompt && never {
             mode.bracketed_paste = false;
         }
         mode
@@ -902,6 +903,11 @@ impl Pane {
         let mut mode = self.mode();
         mode.bracketed_paste &= !self.is_cmd;
         input::runs_when_pasted(text, mode)
+    }
+
+    /// Says something until a key is typed.
+    pub fn tell(&mut self, notice: &'static str) {
+        self.notice = Some(notice);
     }
 
     /// The program the session was started with.
@@ -1486,6 +1492,7 @@ impl Pane {
 
     #[cfg(test)]
     pub fn shell_for_tests(&mut self, shell: Shell) {
+        self.prompt_for_tests(b"A");
         self.integration = true;
         self.shell = Some(shell);
     }
@@ -1507,6 +1514,21 @@ impl Pane {
         // Asked to confirm, since no prompt is on the screen.
         drop(self.editor_key(EditorKey::Submit, history));
         drop(self.editor_key(EditorKey::Submit, history));
+    }
+
+    /// A prompt mark, as the shell's integration prints it.
+    #[cfg(test)]
+    pub fn prompt_for_tests(&mut self, mark: &[u8]) {
+        let token = woop_term::shell_integration::MarkToken::generate();
+        let terminal = self.session.terminal_mut();
+        terminal.require_mark_token(&token);
+        let kind = String::from_utf8_lossy(mark);
+        terminal.advance(format!("\x1b]133;{kind};woop={}\x07", token.as_str()).as_bytes());
+    }
+
+    #[cfg(test)]
+    pub fn forget_integration_for_tests(&mut self) {
+        self.integration = false;
     }
 
     /// Copies the output of block `id`. Selected only to read it: left so,

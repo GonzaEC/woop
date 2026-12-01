@@ -202,11 +202,7 @@ pub fn save(path: &Path, change: &Change) -> Result<(), ConfigError> {
     // what it points at.
     crate::check_private_dir(path)?;
     // A link is followed, so the file it points at is the one replaced.
-    let target = match std::fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
-        Err(error) => return Err(failed(error)),
-    };
+    let target = destination(path).map_err(failed)?;
     let directory = target
         .parent()
         .ok_or_else(|| invalid("the configuration file has no directory".into()))?;
@@ -217,6 +213,25 @@ pub fn save(path: &Path, change: &Change) -> Result<(), ConfigError> {
         return Ok(());
     }
     replace(&target, directory, &text).map_err(failed)
+}
+
+/// Where the file at `path` is or would be: links are followed, also one
+/// to a file that is not there yet.
+fn destination(path: &Path) -> std::io::Result<PathBuf> {
+    /// Most links followed.
+    const MAX_LINKS: usize = 16;
+    let mut place = path.to_owned();
+    for _ in 0..MAX_LINKS {
+        match std::fs::canonicalize(&place) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            found => return found,
+        }
+        match std::fs::read_link(&place) {
+            Ok(link) => place = place.parent().unwrap_or(Path::new("")).join(link),
+            Err(_) => return Ok(place),
+        }
+    }
+    Err(std::io::Error::other("too many links"))
 }
 
 /// Writes `text` next to `target` and renames it over it.
@@ -455,5 +470,18 @@ mod tests {
         );
         let metadata = std::fs::metadata(real.join("woop.toml")).expect("file");
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        // A link to a file that is not there yet leads to it too.
+        let later = dir.join("later.toml");
+        std::os::unix::fs::symlink("dotfiles/new.toml", &later).expect("link");
+        save(&later, &Change::FontSize(20.0)).expect("saved");
+        assert!(
+            std::fs::symlink_metadata(&later)
+                .expect("link")
+                .is_symlink()
+        );
+        assert!(real.join("new.toml").is_file());
+        let round = dir.join("round.toml");
+        std::os::unix::fs::symlink("round.toml", &round).expect("link");
+        assert!(save(&round, &Change::FontSize(20.0)).is_err());
     }
 }

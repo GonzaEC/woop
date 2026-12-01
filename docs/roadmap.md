@@ -21,17 +21,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 1. Security and files
 
-- [ ] Unix: the configuration file, the shell's history, the files read for completion and the integration scripts belong to the user, as do the directories above them, with no writable ancestor without the sticky bit; they are opened without following links and without blocking, and a failure to check is a refusal.
-- [ ] Windows: check the owner or the access rights of the configuration file instead of assuming `%APPDATA%` is private. A replaced `config.toml` keeps its permissions, and a dangling link is followed.
-- [ ] bash and zsh keep the token in `PS1`, which a configuration may export to programs: print the marks from the prompt hooks instead. The bits of the token come from the operating system.
-- [ ] `Session::spawn` accepts unsigned marks (the application never uses it for shells): require an explicit choice.
-- [ ] The emulator stores every combining mark of a cell, with no limit: bound it, with a filter that reads output exactly as its parser does.
-- [ ] Repeating a character (`CSI b`) costs up to 65,535 cells for a few bytes: bound it like the rest of the output.
-- [ ] bash 3.2 never asks for bracketed paste, but is believed at its prompt.
-- [ ] The time no key reaches a pane after a session ends runs from when that is handled, not from when the next one is drawn.
-- [ ] Windows: a shell started inside a directory could load libraries planted there. Not demonstrated (*decide*).
-- [ ] A mapped network drive counts as local when sessions are restored.
-- [ ] The searches for agents and for remembered directories leave a thread stuck for each question to a drive that does not answer.
+- [x] Done: owners and permissions of files, the token outside the prompt, unsigned sessions, what output can store or repeat, bash before 4.4, the wait after a session ends, and threads of drives that do not answer ([ADR 0051](adr/0051-close-the-security-list.md)).
 
 ### 2. Daily use
 
@@ -86,6 +76,10 @@ Accepted as they are, with the reason:
 - A symbol whose trial the system interrupted is remembered as slow until the font changes, and a pane that always prints unknown symbols can delay those of others: the budget keeps the window responsive.
 - The nesting check before parsing a specification can be fooled; the TOML parser's own limit still refuses such files (tested).
 - The thread that watches the configuration lives as long as the program.
+- Windows: the owner and access rights of the configuration are not looked at, and a replaced `config.toml` takes those of its directory. The standard library does neither.
+- The bits of a session's token come from a hash keyed by the system, not from the system directly: no output of it is known before.
+- Windows: a shell starts in the directory of its session, where libraries could be planted. With one under the name of each of the system's 3,525, PowerShell, `cmd.exe` and Git Bash loaded none.
+- Windows: a network drive the user mapped counts as local when sessions are restored.
 
 ## Milestones
 

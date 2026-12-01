@@ -10,6 +10,7 @@ mod keys;
 pub mod spec;
 pub mod state;
 mod theme;
+mod trust;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -18,6 +19,7 @@ use serde::Deserialize;
 
 pub use keys::{Action, ChordKey, KeyChord, NamedKey};
 pub use theme::{Colors, Rgb, THEMES};
+pub use trust::{only_the_user_writes, open_regular};
 
 /// Largest configuration file read, in bytes.
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -213,7 +215,7 @@ fn read_private(path: &Path) -> Result<Option<String>, ConfigError> {
     check_private_dir(path)?;
     // Everything else is checked on the open file, not on the path again, so
     // the file cannot be swapped between the checks and the read.
-    let file = match std::fs::File::open(path) {
+    let file = match trust::open_regular(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(read_error(error)),
@@ -244,39 +246,35 @@ fn read_private(path: &Path) -> Result<Option<String>, ConfigError> {
         .map_err(|_| ConfigError::Invalid(format!("{shown} is not valid UTF-8 text")))
 }
 
-/// Whether a Unix mode lets the group or others write.
-#[cfg(unix)]
-fn writable_by_others(mode: u32) -> bool {
-    mode & 0o022 != 0
-}
-
-/// On Unix, refuses a file that other users can write: it chooses the
-/// program Woop runs.
+/// On Unix, refuses a file that is not the user's or that others can write:
+/// it chooses the program Woop runs.
 #[cfg(unix)]
 fn check_private(path: &Path, metadata: &std::fs::Metadata) -> Result<(), ConfigError> {
-    use std::os::unix::fs::PermissionsExt;
-    if writable_by_others(metadata.permissions().mode()) {
-        return Err(ConfigError::NotPrivate {
-            path: path.display().to_string(),
-        });
+    if trust::is_private_file(metadata) {
+        return Ok(());
     }
-    Ok(())
+    Err(ConfigError::NotPrivate {
+        path: path.display().to_string(),
+    })
 }
 
 /// On Unix, refuses a file in a directory that other users can write, where
-/// they could replace it.
+/// they could replace it, or under one where they could replace that.
 #[cfg(unix)]
 fn check_private_dir(path: &Path) -> Result<(), ConfigError> {
     use std::os::unix::fs::PermissionsExt;
-    if let Some(dir) = path.parent()
-        && let Ok(dir_metadata) = std::fs::metadata(dir)
-        && writable_by_others(dir_metadata.permissions().mode())
-    {
-        return Err(ConfigError::NotPrivate {
-            path: dir.display().to_string(),
-        });
+    let open = |directory: &&Path| {
+        // Even with the sticky bit: anyone could have made the file.
+        std::fs::metadata(directory)
+            .is_ok_and(|metadata| metadata.permissions().mode() & 0o022 != 0)
+    };
+    let shared = path.parent().filter(open).map(Path::to_owned);
+    match shared.or_else(|| trust::first_shared_directory(path)) {
+        Some(directory) => Err(ConfigError::NotPrivate {
+            path: directory.display().to_string(),
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Elsewhere, directories in the user's profile are private to the user.
