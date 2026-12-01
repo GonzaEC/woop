@@ -308,6 +308,29 @@ fn bash_keeps_changes_to_the_prompt() {
     keeps_changes_to_the_prompt(ShellCommand::new("bash").env("HOME", &home));
 }
 
+/// The user's own files are read: the test's, not those of the machine.
+#[cfg(unix)]
+#[test]
+fn zsh_reads_the_users_files() {
+    if !in_path("zsh") {
+        return;
+    }
+    let home = empty_home("zsh-files");
+    for name in [".zshenv", ".zshrc"] {
+        let text = format!("skip_global_compinit=1; MINE=\"$MINE{name}\"; PS1='$ '\n");
+        std::fs::write(home.join(name), text).expect("write");
+    }
+    let mut session = start(ShellCommand::new("zsh").env("HOME", &home));
+    run_block(&mut session, "echo \"mine:$MINE\"");
+    let screen = session.terminal().screen_text();
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.trim_end() == "mine:.zshenv.zshrc"),
+        "{screen}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn zsh_keeps_changes_to_the_prompt() {
