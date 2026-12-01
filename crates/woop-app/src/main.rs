@@ -2321,6 +2321,9 @@ impl Woop {
                 );
                 if let (Some(pane), Some(program)) = (self.panes.get_mut(&id), tried.last()) {
                     pane.runs(&program.to_string_lossy());
+                    if shell.is_some() && shell_integration::shared_directory().is_some() {
+                        pane.tell("Others could change Woop's files: the shell runs without blocks (see the configuration guide)");
+                    }
                 }
                 Some((id, self.read_history(shell)))
             }
@@ -3440,6 +3443,19 @@ mod tests {
         };
         assert!(paste(b"A;paste=no"));
         assert!(!paste(b"A"));
+    }
+
+    #[test]
+    fn a_prompt_is_known_before_the_editor_was_ever_on() {
+        // What the profile printed left the other screen on, so the editor
+        // could not turn on, and forged the mode.
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::PowerShell);
+        pane.forget_integration_for_tests();
+        pane.advance_for_tests(b"\x1b[?1049h\x1b[?2004h");
+        let message = pane::Message::Pasted(Some("a\nb".into()));
+        drop(pane.update(message, &mut History::default()));
+        assert!(pane.take_question().is_some());
     }
 
     #[test]

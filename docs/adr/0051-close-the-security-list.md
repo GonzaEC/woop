@@ -9,12 +9,12 @@ Reviews since milestone 3 left low findings about files, the token of the marks,
 
 ## Decision
 
-- **Files that decide what runs or is offered** (the configuration, specifications, what is remembered, the shell's history and the integration scripts) are used on Unix only if they and every directory above them, as written and with links followed, belong to the user or the administrator, and nobody else can write them. Directories with the sticky bit count as private, except the one a configuration file is in. What cannot be checked is refused. The user is the owner of `/proc/self`, or of the home directory where there is none, since the standard library does not say who runs the program.
+- **Files that decide what runs or is offered** (the configuration, specifications, what is remembered, the shell's history and the integration scripts) are used on Unix only if they and every directory above them, as written and with links followed, belong to the user or the administrator, and nobody else can write them; so do those that each link on the way leads through. Directories with the sticky bit count as private, except the one a configuration file is in. What cannot be checked is refused. The user is the owner of `/proc/self`, or of the home directory where there is none, since the standard library does not say who runs the program.
 - **They are opened without waiting**, and so are the files of repositories and of SSH read for completion: a pipe put in their place is refused. Integration scripts are replaced at once, and links in their place are not followed. A configuration file that is a link to one that does not exist yet is created where the link leads.
-- **The prompt of bash names variables** that hold the marks, so that exporting it gives the token to no program. zsh, where that needs an option that is off, stops exporting the prompt instead.
+- **The prompt of bash names variables** that hold the marks, so that exporting it gives the token to no program; nor are the variables exported, whatever the environment or `set -a` say. zsh, where that needs an option that is off, stops exporting the prompt instead, and takes the marks out of it while a command runs.
 - **A session takes no marks** until it is given the token they carry.
-- **Between the parser and the emulator** a filter passes everything on as it is, but limits the marks stored over a cell to those that are drawn, and the characters one KiB of output writes by repeating one (`CSI b`) to twice the screen. It sees what the parser understood, so it cannot get out of step with it.
-- **bash before 4.4 says in its prompt mark** that it never asks for bracketed paste. At its prompt the mode is not believed, as in PowerShell ([ADR 0050](0050-believe-the-paste-mode-only-from-who-set-it.md)).
+- **Between the parser and the emulator** a filter passes everything on, but limits the marks stored over a cell to those that are drawn, the characters one KiB of output writes by repeating one (`CSI b`) to eight screens, tabs to those of a row, and titles, which can be put aside thousands of times, to what is shown. Links of cells, which Woop does not use, are not kept. It sees what the parser understood, so it cannot get out of step with it.
+- **bash before 4.4 says in its prompt mark** that it never asks for bracketed paste. At its prompt the mode is not believed, as in PowerShell ([ADR 0050](0050-believe-the-paste-mode-only-from-who-set-it.md)). Whether a shell is at its prompt is known from its marks, not from the editor, which the other screen keeps off.
 - **The time no key reaches a pane** after a session ended runs from when what takes its place is drawn.
 - **The threads that ask drives** about agents and remembered directories are bounded too ([ADR 0046](0046-nothing-waits-without-limit.md)). With four searches for agents waiting, those known stay.
 
@@ -27,6 +27,7 @@ Reviews since milestone 3 left low findings about files, the token of the marks,
 
 ## Consequences
 
-- A home or configuration directory its group can write makes Woop ignore the configuration and say so, where it used to look only at the last directory.
-- Output that repeats characters over more than two screens within one KiB loses some of them.
+- A home or configuration directory its group can write makes Woop ignore the configuration and say so, where it used to look only at the last directory. A cache directory like that leaves the shell without the integration, and a notice says it.
+- In a container without privileges, the directories of users it cannot see count as the administrator's, if nobody else can write them: they cannot be told apart from inside.
+- Output that repeats characters over more than eight screens within one KiB loses some of them, and what follows in it may be out of place. Going over the repetitions still takes the parser up to 16 ms for each KiB, or 36 with marks.
 - What is accepted is listed under "Known limits" in the roadmap.

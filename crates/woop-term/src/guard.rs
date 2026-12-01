@@ -14,6 +14,7 @@ use alacritty_terminal::vte::ansi::{
 };
 
 use crate::screen::MAX_COMBINING;
+use crate::terminal::sanitize_title;
 
 /// Times a character may follow itself once the output asked for more
 /// characters than it can show.
@@ -30,7 +31,7 @@ fn may_be_mark(c: char) -> bool {
 pub(crate) struct Guard<'a, T> {
     term: &'a mut Term<T>,
     /// Characters this piece may still repeat: as many as it has bytes, and
-    /// the screen twice over.
+    /// the screen eight times over.
     room: usize,
     last: char,
     run: usize,
@@ -42,10 +43,15 @@ impl<'a, T: EventListener> Guard<'a, T> {
         let cells = term.columns() * term.screen_lines();
         Self {
             term,
-            room: length + 2 * cells,
+            room: length + 8 * cells,
             last: '\0',
             run: 0,
         }
+    }
+
+    /// More tabs than this lead nowhere else.
+    fn at_most_a_row(&self, count: u16) -> u16 {
+        count.min(u16::try_from(self.term.columns()).unwrap_or(u16::MAX))
     }
 
     /// The last character comes again: whether it may. Text and `CSI b` are
@@ -110,7 +116,9 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     }
 
     fn set_title(&mut self, a0: Option<String>) {
-        Handler::set_title(self.term, a0);
+        // Titles can be put aside thousands of times, each whole.
+        let title = a0.map(|title| sanitize_title(&title));
+        Handler::set_title(self.term, title);
     }
 
     fn set_cursor_style(&mut self, a0: Option<CursorStyle>) {
@@ -170,7 +178,7 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     }
 
     fn put_tab(&mut self, a0: u16) {
-        Handler::put_tab(self.term, a0);
+        Handler::put_tab(self.term, self.at_most_a_row(a0));
     }
 
     fn backspace(&mut self) {
@@ -226,11 +234,12 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     }
 
     fn move_backward_tabs(&mut self, a0: u16) {
-        Handler::move_backward_tabs(self.term, a0);
+        // Without stops it would go over the row again for each.
+        Handler::move_backward_tabs(self.term, self.at_most_a_row(a0));
     }
 
     fn move_forward_tabs(&mut self, a0: u16) {
-        Handler::move_forward_tabs(self.term, a0);
+        Handler::move_forward_tabs(self.term, self.at_most_a_row(a0));
     }
 
     fn save_cursor_position(&mut self) {
@@ -353,9 +362,8 @@ impl<T: EventListener> Handler for Guard<'_, T> {
         Handler::text_area_size_chars(self.term);
     }
 
-    fn set_hyperlink(&mut self, a0: Option<Hyperlink>) {
-        Handler::set_hyperlink(self.term, a0);
-    }
+    /// Each cell would keep its link, and Woop uses none.
+    fn set_hyperlink(&mut self, _: Option<Hyperlink>) {}
 
     fn set_mouse_cursor_icon(&mut self, a0: CursorIcon) {
         Handler::set_mouse_cursor_icon(self.term, a0);
@@ -423,5 +431,31 @@ mod tests {
             .zerowidth();
             assert_eq!(marks, None, "{:x}", u32::from(c));
         }
+    }
+
+    #[test]
+    fn the_emulator_is_given_titles_already_cut() {
+        use alacritty_terminal::event::Event;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Titles(Arc<Mutex<Vec<usize>>>);
+
+        impl EventListener for Titles {
+            fn send_event(&self, event: Event) {
+                if let Event::Title(title) = event {
+                    self.0.lock().expect("lock").push(title.chars().count());
+                }
+            }
+        }
+
+        let titles = Titles::default();
+        let mut term = Term::new(Config::default(), &Size, titles.clone());
+        let mut guard = Guard::new(&mut term, 1);
+        guard.set_title(Some("t".repeat(60_000)));
+        guard.push_title();
+        guard.set_title(Some("short".into()));
+        guard.pop_title();
+        assert_eq!(*titles.0.lock().expect("lock"), [256, 5, 256]);
     }
 }

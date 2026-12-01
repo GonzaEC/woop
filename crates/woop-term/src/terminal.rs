@@ -117,7 +117,7 @@ impl EventListener for EventProxy {
 
 /// Removes control characters from a title set by a program and limits its
 /// length: the title reaches the operating system's window decorations.
-fn sanitize_title(title: &str) -> String {
+pub(crate) fn sanitize_title(title: &str) -> String {
     title
         .chars()
         .filter(|&ch| !ch.is_control() && !is_invisible_format(ch))
@@ -426,6 +426,12 @@ impl Terminal {
     /// checked to exist. `None` without shell integration.
     pub fn current_directory(&self) -> Option<&str> {
         self.current_directory.as_deref()
+    }
+
+    /// Whether the shell marked a prompt, on any screen: it is at one, unless
+    /// [`Terminal::command_running`].
+    pub fn prompted(&self) -> bool {
+        self.marks.prompted()
     }
 
     /// Whether the shell of the last prompt ever asks to be told what is
@@ -1185,11 +1191,11 @@ mod tests {
         let mut terminal = Terminal::new(size);
         // A few bytes that ask for over six million characters.
         terminal.advance(format!("a{}", "\x1b[65535b".repeat(100)).as_bytes());
-        assert!(terminal.term.grid().history_size() < 3 * 24);
+        assert!(terminal.term.grid().history_size() < 9 * 24);
         let mut terminal = Terminal::new(size);
         let pairs = "a\x1b[65535bb\x1b[65535b".repeat(40);
         terminal.advance(pairs.as_bytes());
-        assert!(terminal.term.grid().history_size() < 6 * 24);
+        assert!(terminal.term.grid().history_size() < 12 * 24);
         // Text after it, in the same piece, stays whole.
         let mut terminal = Terminal::new(size);
         let abuse = "a\x1b[65535b\r\nbookkeeper ---- 1000";
@@ -1221,6 +1227,50 @@ mod tests {
         ] {
             terminal.advance(format!("\x1b]133;{mark}\x07").as_bytes());
             assert_eq!(terminal.prompt_takes_pastes(), takes, "{mark}");
+        }
+    }
+
+    #[test]
+    fn going_back_by_tabs_costs_at_most_the_screen() {
+        // Without stops, the emulator would look for each of 65,535 of them.
+        let mut terminal = Terminal::new(TerminalSize::new(24, 500));
+        let output = format!("\x1b[3g\x1b[1;9999H{}", "\x1b[65535Z".repeat(1_000));
+        let start = std::time::Instant::now();
+        terminal.advance(output.as_bytes());
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        // As far as a whole row of stops, it goes back the same.
+        for count in [1, 2, 9, 10, 11, 500] {
+            let mut terminal = Terminal::new(TerminalSize::new(3, 80));
+            terminal.advance(format!("\x1b[1;80H\x1b[{count}Z").as_bytes());
+            let column = terminal.term.grid().cursor.point.column.0;
+            assert_eq!(column, 72usize.saturating_sub(8 * (count - 1)), "{count}");
+            terminal.advance(format!("\x1b[1;1H\x1b[{count}I").as_bytes());
+            let column = terminal.term.grid().cursor.point.column.0;
+            assert_eq!(column, (8 * count).min(79), "{count}");
+        }
+    }
+
+    #[test]
+    fn titles_and_links_do_not_pile_up() {
+        let mut terminal = Terminal::new(TerminalSize::new(3, 80));
+        let long = "t".repeat(60_000);
+        terminal.advance(format!("\x1b]2;{long}\x07\x1b[22t\x1b]2;x\x07").as_bytes());
+        let _ = terminal.take_events();
+        // What was put aside comes back, cut.
+        terminal.advance(b"\x1b[23t");
+        let events = terminal.take_events();
+        let titles: Vec<usize> = events.iter().filter_map(title_length).collect();
+        assert_eq!(titles, [MAX_TITLE_CHARS]);
+        terminal.advance(b"\x1b]8;;https://example.com/a\x07link\x1b]8;;\x07");
+        let row = &terminal.term.grid()[Line(0)];
+        assert!((0..4).all(|column| row[Column(column)].hyperlink().is_none()));
+        assert!(terminal.screen_text().contains("link"));
+    }
+
+    fn title_length(event: &TerminalEvent) -> Option<usize> {
+        match event {
+            TerminalEvent::Title(title) => Some(title.chars().count()),
+            _ => None,
         }
     }
 

@@ -36,6 +36,9 @@ if [[ -z $__woop_integrated ]]; then
     }
 
     __woop_precmd() {
+        # With this option everything set here would be exported.
+        setopt localoptions noallexport
+        typeset -g +x __woop_token __woop_prefix __woop_suffix
         if [[ -n $__woop_ran ]]; then
             print -n "\e]133;D;$__woop_status;woop=$__woop_token\a"
         fi
@@ -77,6 +80,11 @@ if [[ -z $__woop_integrated ]]; then
     }
 
     __woop_preexec() {
+        setopt localoptions noallexport
+        # The command may export the prompt, which holds the token until the
+        # next one is made.
+        PS1=${PS1/"$__woop_prefix"/}
+        PS1=${PS1/"$__woop_suffix"/}
         __woop_ran=1
         print -n "\e]133;C;woop=$__woop_token\a"
     }

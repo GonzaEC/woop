@@ -4,6 +4,8 @@
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 /// Opening with this does not wait for the other end of a pipe.
 #[cfg(all(
@@ -48,7 +50,7 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(O_NONBLOCK);
     }
-    #[cfg(not(unix))]
+    // Opening a device can act; the open file is looked at again.
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular());
     }
@@ -86,34 +88,78 @@ pub(crate) fn is_private_file(metadata: &Metadata) -> bool {
     belongs(metadata.uid()) && metadata.mode() & 0o022 == 0
 }
 
-/// The first directory above `path` that others could change, or that could
-/// not be looked at. One that is not there holds nothing.
+/// The first directory on the way to `path` that others could change, or
+/// that could not be looked at: those it is written with, those that each
+/// link on the way leads through, and where it is. One that is not there
+/// holds nothing.
 #[cfg(unix)]
-pub(crate) fn first_shared_directory(path: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn first_shared_directory(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let parent = path.parent()?;
-    let shared = |directory: &Path| match std::fs::metadata(directory) {
-        // With the sticky bit, others cannot replace what is the user's.
+    // Looked at without following: each is where a link before it led.
+    let shared = |directory: &Path| match std::fs::symlink_metadata(directory) {
         Ok(metadata) => {
             let mode = metadata.mode();
-            !belongs(metadata.uid()) || mode & 0o022 != 0 && mode & 0o1000 == 0
+            let owned = belongs(metadata.uid()) || Some(metadata.uid()) == unmapped();
+            // With the sticky bit, others cannot replace what is the user's.
+            !owned || mode & 0o022 != 0 && mode & 0o1000 == 0
         }
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     };
-    // Where the file itself is, whatever links lead to it.
-    let real = match std::fs::canonicalize(path) {
-        Ok(real) => real,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::canonicalize(parent)
-            .map(|parent| parent.join("file"))
-            .unwrap_or_default(),
-        Err(_) => return Some(parent.to_owned()),
+    match directories_to(path) {
+        Some(directories) => directories.into_iter().find(|directory| shared(directory)),
+        None => path.parent().map(Path::to_owned),
+    }
+}
+
+/// Every directory looked into to reach `path`, following its links one by
+/// one. `None` if it is not absolute, has too many links, or one cannot be
+/// read.
+#[cfg(unix)]
+fn directories_to(path: &Path) -> Option<Vec<PathBuf>> {
+    use std::path::Component;
+    /// Most links followed, and parts of paths looked at.
+    const MOST: usize = 1_000;
+    if !path.is_absolute() {
+        return None;
+    }
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
     };
-    let written = parent.ancestors();
-    written
-        .chain(real.ancestors().skip(1))
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .find(|directory| shared(directory))
-        .map(Path::to_owned)
+    // The next part is the last one.
+    let mut left = parts(path);
+    let mut place = PathBuf::from("/");
+    let mut directories = Vec::new();
+    for _ in 0..MOST {
+        let Some(part) = left.pop() else {
+            return Some(directories);
+        };
+        match part.components().next() {
+            Some(Component::RootDir) => place = PathBuf::from("/"),
+            // What is before it was followed already.
+            Some(Component::ParentDir) => {
+                place.pop();
+            }
+            Some(Component::Normal(name)) => {
+                directories.push(place.clone());
+                match std::fs::read_link(place.join(name)) {
+                    Ok(target) => left.extend(parts(&target)),
+                    // Not a link, or not there.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                        ) =>
+                    {
+                        place.push(name);
+                    }
+                    Err(_) => return None,
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `owner` is the user, or the administrator, who can change
@@ -121,6 +167,26 @@ pub(crate) fn first_shared_directory(path: &Path) -> Option<std::path::PathBuf> 
 #[cfg(unix)]
 fn belongs(owner: u32) -> bool {
     owner == 0 || user() == Some(owner)
+}
+
+/// Who owns what belongs to users this program cannot see. In a container
+/// without privileges the system's own directories are theirs: the
+/// administrator of the machine, outside of it, cannot be told from others.
+#[cfg(unix)]
+fn unmapped() -> Option<u32> {
+    static OWNER: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *OWNER.get_or_init(|| {
+        let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
+        let owner = std::fs::read_to_string("/proc/sys/kernel/overflowuid").ok()?;
+        hides_users(&map).then(|| owner.trim().parse().ok())?
+    })
+}
+
+/// Whether a map of users leaves some out.
+#[cfg(unix)]
+fn hides_users(map: &str) -> bool {
+    let whole = ["0", "0", "4294967295"];
+    !map.split_whitespace().eq(whole)
 }
 
 /// The user this program runs as.
@@ -139,7 +205,6 @@ fn user() -> Option<u32> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("woop-trust-{name}-{}", std::process::id()));
@@ -195,6 +260,49 @@ mod tests {
         assert!(private(&link));
         chmod(&dir.join("shared"), 0o777);
         assert!(!private(&link));
+    }
+
+    #[test]
+    fn every_directory_a_chain_of_links_leads_through_counts() {
+        let dir = scratch("chain");
+        for name in ["shared", "real"] {
+            std::fs::create_dir(dir.join(name)).expect("create");
+            chmod(&dir.join(name), 0o700);
+        }
+        let real = dir.join("real/file");
+        std::fs::write(&real, "x").expect("write");
+        chmod(&real, 0o600);
+        // a/link leads to shared/middle, which leads back to a private one.
+        let link = |target: &Path, name: &str| {
+            std::os::unix::fs::symlink(target, dir.join(name)).expect("link");
+        };
+        link(Path::new("../real"), "shared/middle");
+        link(&dir.join("shared/middle"), "a/link");
+        let path = dir.join("a/link/file");
+        assert!(private(&path));
+        chmod(&dir.join("shared"), 0o777);
+        assert!(!private(&path));
+        assert_eq!(
+            first_shared_directory(&path),
+            Some(std::fs::canonicalize(dir.join("shared")).expect("there"))
+        );
+        // A link to itself leads nowhere.
+        link(Path::new("round"), "round");
+        assert!(first_shared_directory(&dir.join("round/file")).is_some());
+        assert!(first_shared_directory(Path::new("relative/file")).is_some());
+    }
+
+    #[test]
+    fn a_map_of_users_that_is_whole_hides_none() {
+        assert!(!hides_users("         0          0 4294967295\n"));
+        for map in [
+            "1000 1000 1\n",
+            "0 100000 65536\n",
+            "0 1000 1\n1 1001 65536",
+            "",
+        ] {
+            assert!(hides_users(map), "{map}");
+        }
     }
 
     #[test]

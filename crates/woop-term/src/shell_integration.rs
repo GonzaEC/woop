@@ -244,7 +244,12 @@ fn integrates_with(shell: Shell, args: &[std::ffi::OsString]) -> bool {
 fn write_files(files: &[(&str, &str)]) -> Option<PathBuf> {
     let dir = integration_dir()?;
     write_files_in(&dir, files).ok()?;
-    Some(dir)
+    // Where it is, with no link left to change before the shell reads it.
+    if cfg!(unix) {
+        fs::canonicalize(dir).ok()
+    } else {
+        Some(dir)
+    }
 }
 
 /// Writes `files` into `dir`, creating it if needed. On Unix the directory
@@ -269,27 +274,23 @@ fn write_files_in(dir: &Path, files: &[(&str, &str)]) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `dir` and those above it belong to the user or the administrator
-/// and nobody else can replace what is in them.
+/// The directory that keeps the integration from being used, because others
+/// could change what the shell would run from it.
+#[cfg(unix)]
+pub fn shared_directory() -> Option<PathBuf> {
+    crate::trust::first_shared_directory(&integration_dir()?.join("file"))
+}
+
+/// Elsewhere, directories in the user's profile are private to the user.
+#[cfg(not(unix))]
+pub fn shared_directory() -> Option<PathBuf> {
+    None
+}
+
+/// Whether nobody else can change what is in `dir`.
 #[cfg(unix)]
 fn only_the_user_writes(dir: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let owner = |path: &Path| fs::metadata(path).ok().map(|metadata| metadata.uid());
-    // Who runs this: the system says it on Linux; elsewhere, whose the home
-    // is.
-    let user =
-        owner(Path::new("/proc/self")).or_else(|| owner(Path::new(&std::env::var_os("HOME")?)));
-    let private = |path: &Path| {
-        fs::metadata(path).is_ok_and(|metadata| {
-            let others = metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0;
-            (metadata.uid() == 0 || Some(metadata.uid()) == user) && !others
-        })
-    };
-    // As it is written, and where its links lead.
-    let Ok(real) = fs::canonicalize(dir) else {
-        return false;
-    };
-    dir.ancestors().chain(real.ancestors()).all(private)
+    crate::trust::first_shared_directory(&dir.join("file")).is_none()
 }
 
 /// Elsewhere, directories in the user's profile are private to the user.

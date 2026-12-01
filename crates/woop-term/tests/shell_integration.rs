@@ -356,10 +356,10 @@ fn zsh_marks_blocks() {
 #[cfg(unix)]
 fn an_exported_prompt_has_no_token(command: ShellCommand) {
     let mut session = start(command);
-    run_block(&mut session, "export PS1; echo exported");
+    run_block(&mut session, "set -a");
     let (_, code) = run_block(
         &mut session,
-        "printenv PS1 | grep -c 'woop=[0-9a-f]' | sed 's/^/found /'",
+        "export PS1; printenv | grep -c 'woop=[0-9a-f]' | sed 's/^/found /'",
     );
     assert_eq!(code, Some(0));
     let screen = session.terminal().screen_text();
