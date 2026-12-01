@@ -1573,6 +1573,15 @@ impl Pane {
         self.above.as_ref().map_or(0, |above| above.rows)
     }
 
+    /// What follows a change of the screen, without reading what the real
+    /// shell prints, which comes whenever it does.
+    #[cfg(test)]
+    pub fn observe_for_tests(&mut self) {
+        let was_active = self.editor_active();
+        self.refresh();
+        drop(self.after_change(Task::none(), was_active, false));
+    }
+
     /// Copies the output of block `id`. Selected only to read it: left so,
     /// the next Ctrl+C would copy it again instead of interrupting.
     fn copy_output(&mut self, id: u64) -> Task<Message> {

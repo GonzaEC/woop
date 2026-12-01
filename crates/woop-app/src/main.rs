@@ -3527,31 +3527,31 @@ mod tests {
             }
         };
         prompt(&mut pane, &["A", "B"]);
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         assert!(pane.writes_for_tests());
         drop(pane.update(write.clone(), &mut history));
         // Something in the background takes the other screen.
         pane.advance_for_tests(b"\x1b[?1049h");
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         assert!(pane.writes_for_tests(), "it has text");
         drop(pane.update(write, &mut history));
         assert_eq!(pane.text_for_tests().trim_end(), "xx");
         assert!(pane.written_for_tests().is_empty());
         // Cleared, it goes.
         pane.clear_for_tests();
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         assert!(!pane.writes_for_tests());
         // A command that runs takes it at once.
         let mut pane = some_pane(1);
         pane.shell_for_tests(shell_integration::Shell::Bash);
         prompt(&mut pane, &["A", "B"]);
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         pane.edit_for_tests(iced::widget::text_editor::Action::Edit(
             iced::widget::text_editor::Edit::Insert('x'),
         ));
         prompt(&mut pane, &["C"]);
         pane.advance_for_tests(b"\x1b[?1049h");
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         assert!(!pane.writes_for_tests());
     }
 
@@ -3566,14 +3566,14 @@ mod tests {
                 pane.advance_for_tests(b"$ ");
             }
         }
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         assert_eq!(pane.rows_above_for_tests(), 1);
         // The screen was cleared: what was above it does not come back.
         pane.advance_for_tests(b"\x1b[2J\x1b[Hone\r\n");
         pane.prompt_for_tests(b"A");
         pane.advance_for_tests(b"$ ");
         pane.prompt_for_tests(b"B");
-        drop(pane.process_output(true));
+        pane.observe_for_tests();
         assert_eq!(pane.rows_above_for_tests(), 0);
     }
 
