@@ -15,7 +15,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 ## Pending reviews and measurements
 
 - Before each release: newer versions of `cargo-deny`, which nothing proposes (ADR 0045).
-- A security review of the fixes of ADR 0047.
+- A security review of the fixes of ADR 0048.
 - Contrast of secondary text in each theme.
 
 ## Pending manual tests

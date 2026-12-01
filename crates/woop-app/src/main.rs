@@ -254,7 +254,13 @@ struct SessionMenu {
 
 /// How long no key reaches a pane after the one that was typed into ended by
 /// itself.
-const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+const QUIET: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Keys that come within this of each other may be one that is held down.
+const REPEAT: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// Longest time no key reaches a pane for that reason.
+const MAX_QUIET: std::time::Duration = std::time::Duration::from_secs(5);
 
 struct Woop {
     /// Sends a pane's id when its session has output; set once the
@@ -333,6 +339,8 @@ struct Woop {
     /// The session that was typed into ended: until then no key reaches
     /// the one that is shown in its place.
     quiet_until: Option<std::time::Instant>,
+    /// When that ends however long keys go on coming.
+    quiet_last: Option<std::time::Instant>,
     /// Where the programs of sessions are.
     programs: programs::Programs,
     /// Where clicks on notifications are sent.
@@ -394,6 +402,7 @@ impl Woop {
             down: Vec::new(),
             held: Vec::new(),
             quiet_until: None,
+            quiet_last: None,
             programs: programs::Programs::default(),
             notified: None,
             agents: Vec::new(),
@@ -505,26 +514,33 @@ impl Woop {
     /// typed into ended by itself.
     fn drops_key(&self, message: &Message, now: std::time::Instant) -> bool {
         use keyboard::key::Named;
+        let Message::Pane(_, message) = message else {
+            return false;
+        };
+        let key = match message {
+            // Shortcuts of the window reach no session.
+            pane::Message::Key(KeyAction::Workspace(_) | KeyAction::Command(_)) => return false,
+            pane::Message::EditorPress(press) => match press.key {
+                keyboard::Key::Named(key) => Some(key),
+                _ => None,
+            },
+            // As each mode and modifier encodes them.
+            pane::Message::Key(KeyAction::Input(bytes)) => match bytes.as_slice() {
+                b"\r" | b"\n" | b"\r\n" | b"\x1b\r" | b"\x1b\n" => Some(Named::Enter),
+                b"\x1b" | b"\x1b\x1b" => Some(Named::Escape),
+                _ => None,
+            },
+            _ => None,
+        };
         let quiet = self.quiet_until.is_some_and(|until| now < until);
-        match message {
-            Message::Pane(_, pane::Message::EditorPress(press)) => {
-                let held = match press.key {
-                    keyboard::Key::Named(key) => self.held.contains(&key),
-                    _ => false,
-                };
-                quiet || held
-            }
-            Message::Pane(_, pane::Message::Key(KeyAction::Input(bytes))) => {
-                // As each mode and modifier encodes them.
-                let key = match bytes.as_slice() {
-                    b"\r" | b"\n" | b"\r\n" | b"\x1b\r" | b"\x1b\n" => Some(Named::Enter),
-                    b"\x1b" | b"\x1b\x1b" => Some(Named::Escape),
-                    _ => None,
-                };
-                quiet || key.is_some_and(|key| self.held.contains(&key))
-            }
-            Message::Pane(_, pane::Message::Key(_)) => quiet,
-            _ => false,
+        quiet && message.is_keyboard_input() || key.is_some_and(|key| self.held.contains(&key))
+    }
+
+    /// A key was dropped because the session typed into had ended: if it is
+    /// held down more will come, so the wait goes on while they do.
+    fn stay_quiet(&mut self, now: std::time::Instant) {
+        if let (Some(until), Some(last)) = (self.quiet_until, self.quiet_last) {
+            self.quiet_until = Some(until.max(now + REPEAT).min(last));
         }
     }
 
@@ -1170,7 +1186,9 @@ impl Woop {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        if self.drops_key(&message, std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        if self.drops_key(&message, now) {
+            self.stay_quiet(now);
             return Task::none();
         }
         match message {
@@ -1361,7 +1379,10 @@ impl Woop {
             Message::SettingsClicked => return self.toggle_settings(),
             Message::Settings(event) => return self.settings_event(event),
             Message::KeyPressed(key) => {
-                if !self.down.contains(&key) {
+                if self.down.contains(&key) {
+                    // Down already, and not a repeat: its release was missed.
+                    self.held.retain(|&held| held != key);
+                } else {
                     self.down.push(key);
                 }
             }
@@ -2121,11 +2142,17 @@ impl Woop {
                 })
         });
         let mut shell = None;
-        let (default, missing) = self.programs.default_shell();
-        let programs = &mut self.programs;
+        // Used by both, one after the other.
+        let programs = std::cell::RefCell::new(std::mem::take(&mut self.programs));
+        let mut missing = None;
+        let default = || {
+            let (shell, why) = programs.borrow_mut().default_shell();
+            missing = why;
+            shell
+        };
         let mut tried = Vec::new();
         let (started, shell_error) = start_shell(configured, default, |command| {
-            let command = programs.resolve(command)?;
+            let command = programs.borrow_mut().resolve(command)?;
             tried.push(command.program.clone());
             // The last command tried is the one that runs.
             shell = shell_integration::Shell::detect(&command.program);
@@ -2136,6 +2163,7 @@ impl Woop {
             shell_integration::spawn(command, size, notify.clone())
                 .map_err(|error| error.to_string())
         });
+        self.programs = programs.into_inner();
         // Looked for again the next time, in case they moved.
         let failed = if started.is_ok() {
             tried.len() - 1
@@ -2365,7 +2393,9 @@ impl Woop {
         let typed_into = self.focused() == Some(id);
         let task = self.close_pane(id);
         if typed_into {
-            self.quiet_until = Some(std::time::Instant::now() + QUIET);
+            let now = std::time::Instant::now();
+            self.quiet_until = Some(now + QUIET);
+            self.quiet_last = Some(now + MAX_QUIET);
             for key in self.down.clone() {
                 self.hold(key);
             }
@@ -2417,15 +2447,15 @@ impl Woop {
 /// why the configured shell could not start.
 fn start_shell<S, E: std::fmt::Display>(
     configured: Option<ShellCommand>,
-    default: ShellCommand,
+    default: impl FnOnce() -> ShellCommand,
     mut start: impl FnMut(ShellCommand) -> Result<S, E>,
 ) -> (Result<S, E>, Option<String>) {
     let Some(command) = configured else {
-        return (start(default), None);
+        return (start(default()), None);
     };
     match start(command) {
         Ok(session) => (Ok(session), None),
-        Err(error) => (start(default), Some(error.to_string())),
+        Err(error) => (start(default()), Some(error.to_string())),
     }
 }
 
@@ -2981,6 +3011,82 @@ mod tests {
     }
 
     #[test]
+    fn the_usual_shell_is_looked_for_only_if_it_is_needed() {
+        let configured = || Some(ShellCommand::new("bash"));
+        let never = || -> ShellCommand { panic!("looked for") };
+        let (started, error) = start_shell(configured(), never, |_| Ok::<_, String>(1));
+        assert_eq!((started, error), (Ok(1), None));
+        let usual = || ShellCommand::new("usual");
+        let start = |command: ShellCommand| {
+            if command.program == "usual" {
+                Ok(2)
+            } else {
+                Err("broken".to_owned())
+            }
+        };
+        let (started, error) = start_shell(configured(), usual, start);
+        assert_eq!((started, error), (Ok(2), Some("broken".to_owned())));
+    }
+
+    #[test]
+    fn every_kind_of_typing_is_dropped_after_a_session_ends_but_not_shortcuts() {
+        use iced::widget::text_editor::{Action, Edit};
+        let mut woop = agent_beside_a_shell();
+        woop.active = 0;
+        drop(woop.focus_pane(0));
+        drop(woop.ended(0));
+        let now = std::time::Instant::now();
+        let pane = |message| Message::Pane(1, message);
+        let text = pane::Message::EditorAction(Action::Edit(Edit::Insert('y')));
+        assert!(woop.drops_key(&pane(text), now));
+        let bytes = KeyAction::Input(b"\x04".to_vec());
+        assert!(woop.drops_key(&pane(pane::Message::Key(bytes.clone())), now));
+        let shortcut = KeyAction::Workspace(WorkspaceAction::NextTab);
+        assert!(!woop.drops_key(&pane(pane::Message::Key(shortcut)), now));
+        // Held down, it goes on being dropped for as long as it repeats.
+        let start = woop.quiet_until.expect("quiet");
+        for _ in 0..20 {
+            let at = woop.quiet_until.expect("quiet") - std::time::Duration::from_millis(10);
+            assert!(woop.drops_key(&pane(pane::Message::Key(bytes.clone())), at));
+            woop.stay_quiet(at);
+        }
+        assert!(woop.quiet_until.expect("quiet") > start);
+        // Not for ever.
+        for _ in 0..500 {
+            let at = woop.quiet_until.expect("quiet") - std::time::Duration::from_millis(10);
+            woop.stay_quiet(at);
+        }
+        assert!(woop.quiet_until.expect("quiet") <= start + MAX_QUIET);
+    }
+
+    #[test]
+    fn a_missed_release_does_not_keep_a_key_held() {
+        use keyboard::key::Named;
+        let mut woop = agent_beside_a_shell();
+        // The release was read before the press that closes the panel.
+        woop.renaming = Some((2, "name".into()));
+        drop(woop.update(Message::KeyPressed(Named::Enter)));
+        drop(woop.update(Message::KeyReleased(Named::Enter)));
+        let enter = keyboard::Key::Named(Named::Enter);
+        drop(woop.update(Message::RenameKey(enter, None)));
+        drop(woop.update(Message::KeyPressed(Named::Enter)));
+        drop(woop.update(Message::KeyReleased(Named::Enter)));
+        assert!(woop.held.is_empty(), "one press at most is lost");
+        drop(woop.update(Message::KeyPressed(Named::Enter)));
+        // It never came: pressed twice without one.
+        woop.hold(Named::Enter);
+        drop(woop.update(Message::KeyPressed(Named::Enter)));
+        assert!(woop.held.is_empty());
+        // The press that closes the panel, read before it is closed.
+        let mut woop = agent_beside_a_shell();
+        woop.renaming = Some((2, "name".into()));
+        drop(woop.update(Message::KeyPressed(Named::Enter)));
+        let enter = keyboard::Key::Named(Named::Enter);
+        drop(woop.update(Message::RenameKey(enter, None)));
+        assert_eq!(woop.held, [Named::Enter], "it is down");
+    }
+
+    #[test]
     fn only_keys_that_are_down_are_held() {
         use keyboard::key::Named;
         let now = std::time::Instant::now();
@@ -3223,7 +3329,7 @@ mod tests {
         let mut tried = Vec::new();
         let (started, error) = start_shell(
             Some(configured.clone()),
-            ShellCommand::default_shell(),
+            ShellCommand::default_shell,
             |command| {
                 tried.push(command.clone());
                 if command == ShellCommand::default_shell() {
@@ -3240,11 +3346,11 @@ mod tests {
         // A shell that starts is used, and nothing is reported.
         let (started, error) = start_shell(
             Some(ShellCommand::new("sh")),
-            ShellCommand::default_shell(),
+            ShellCommand::default_shell,
             |_| Ok::<_, &str>(1),
         );
         assert_eq!((started, error), (Ok(1), None));
-        let (_, error) = start_shell(None, ShellCommand::default_shell(), |_| {
+        let (_, error) = start_shell(None, ShellCommand::default_shell, |_| {
             Err::<(), _>("broken")
         });
         assert_eq!(error, None, "only the configured shell is reported");

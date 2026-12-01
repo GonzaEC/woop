@@ -1,6 +1,6 @@
 # 0047. Run only what was checked
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0048](0048-allow-what-is-known-to-be-safe.md)
 - **Date:** 2026-12-01
 
 ## Context
