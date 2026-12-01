@@ -529,8 +529,8 @@ fn empty_home(name: &str) -> std::path::PathBuf {
 fn in_path(program: &str) -> bool {
     let there = std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()));
-    // The runners come without these.
-    let absent = program == "fish" || (program == "zsh" && cfg!(target_os = "linux"));
+    // The one that nothing installs (ADR 0055).
+    let absent = program == "fish" && cfg!(target_os = "macos");
     let required = std::env::var_os("CI").is_some() && !absent;
     assert!(
         there || !required,

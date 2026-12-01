@@ -34,8 +34,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 4. Tests and upkeep
 
-- [ ] fish, and zsh on Linux, in CI: their end-to-end tests are written, and run where they are installed; the runners come without them, and installing them changes a workflow (*decide*).
-- [x] Done: end-to-end tests of PowerShell 7, the bookkeeping of tabs and focus in a type of its own, and the budget for symbols in every text that comes from outside.
+- [x] Done: end-to-end tests of PowerShell 7, fish, and zsh on Linux ([ADR 0055](adr/0055-shells-on-ci.md)), the bookkeeping of tabs and focus in a type of its own, and the budget for symbols in every text that comes from outside.
 
 ### 5. Release
 

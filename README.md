@@ -42,7 +42,7 @@
 | bash 3.2 and later (also Git Bash), zsh, fish | Yes |
 | Others, such as `cmd.exe` | Work as in any terminal, without them |
 
-The integration loads on its own, after your configuration, and changes none of your files. Automated tests run Windows PowerShell, PowerShell 7, bash, and zsh on macOS; fish is not covered yet.
+The integration loads on its own, after your configuration, and changes none of your files. Automated tests run Windows PowerShell, PowerShell 7, bash, zsh, and fish on Linux.
 
 ## Installing
 
