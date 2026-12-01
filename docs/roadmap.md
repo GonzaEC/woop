@@ -138,9 +138,9 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - [x] Sessions are remembered ([ADR 0039](adr/0039-remember-sessions.md)).
   - [x] Milestone audit, together with milestones 9 to 11. Low findings are listed in the quality track.
   - [x] Desktop notifications on Windows while the window is in the background, off by default ([ADR 0043](adr/0043-desktop-notifications.md)).
-- [ ] **9. Settings.**
+- [x] **9. Settings.**
   - [x] A settings view inside the window: themes with previews, fonts, shell, agent presets and a shortcut editor that records keys. It writes the configuration file while keeping the user's comments and layout, atomically and privately ([ADR 0036](adr/0036-settings-write-the-configuration.md)).
-  - [ ] The completion specifications, with their errors.
+  - [x] The completion specifications, where each comes from, and what is wrong with the user's files.
 - [x] **10. Rich blocks.**
   - [x] Actions on hover (copy command, copy output, edit and run again, collapse), the command kept in view, search in the output with highlighted matches, and going to the previous and next failed command ([ADR 0037](adr/0037-search-and-sticky-commands.md), [ADR 0040](adr/0040-prompts-stand-back.md)).
   - [x] The directory, status and duration next to the command that stays in view, and a list of the commands with a filter for those that failed ([ADR 0042](adr/0042-list-of-commands.md)).
