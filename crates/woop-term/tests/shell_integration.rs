@@ -520,6 +520,14 @@ fn fish_wraps_the_prompt_of_the_configuration() {
 fn empty_home(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("woop-integration-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create home");
+    // Ubuntu's own configuration of zsh asks a question before anything
+    // else if a directory of the system is open to others, as on the runner.
+    std::fs::write(
+        dir.join(".zshenv"),
+        "skip_global_compinit=1
+",
+    )
+    .expect("write .zshenv");
     dir
 }
 
