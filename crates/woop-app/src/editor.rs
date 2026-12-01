@@ -408,7 +408,11 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
             .font(metrics.font)
             .size(metrics.font_size)
             .line_height(text::LineHeight::Absolute(metrics.cell_height.into()))
-            .color(crate::theme::mix(style.card, style.text, 0.35))
+            .color(theme::faint(
+                style.text,
+                style.card,
+                theme::Faint::Suggestion,
+            ))
             .wrapping(text::Wrapping::None);
         editor = editor.push(container(ghost).padding(Padding {
             top: PADDING,

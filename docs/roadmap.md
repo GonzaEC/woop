@@ -41,7 +41,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 - [ ] A security review of the fixes of [ADR 0050](adr/0050-believe-the-paste-mode-only-from-who-set-it.md), and of everything above.
 - [ ] The audit (`scripts/audit.sh`), with long runs in debug and release, and what [deferred checks](deferred-checks.md) lists.
 - [ ] The manual tests of [deferred checks](deferred-checks.md) on Windows; macOS and Linux tried by a person at least once.
-- [ ] Contrast of secondary text in each theme.
+- [x] Contrast of every text in each theme, checked by a test.
 - [ ] Packages for each platform built and published from CI, with checksums; signed installers (*decide*: signing costs money).
 
 ### Known limits

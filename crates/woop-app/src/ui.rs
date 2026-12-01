@@ -101,7 +101,7 @@ impl From<&Palette> for Style {
         );
         Self {
             text: fg,
-            muted: theme::mix(fg, bg, 0.4),
+            muted: theme::faint(fg, bg, theme::Faint::Detail),
             chrome,
             hover: theme::mix(chrome, fg, 0.05),
             chosen: theme::mix(chrome, fg, 0.1),

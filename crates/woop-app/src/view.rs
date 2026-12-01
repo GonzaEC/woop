@@ -397,7 +397,7 @@ impl TerminalView<'_> {
     fn look_at(&self, cell: &Cell, col: usize, prompt: usize) -> Look {
         let mut look = self.look(cell);
         if col < prompt {
-            look.fg = theme::mix(look.fg, look.bg, 0.55);
+            look.fg = theme::faint(look.fg, look.bg, theme::Faint::Prompt);
         }
         look
     }
