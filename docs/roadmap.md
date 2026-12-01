@@ -26,11 +26,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 ### 2. Daily use
 
 - [x] Done: the editor, its completions and colours, settings, shortcuts and bash arrays ([ADR 0052](adr/0052-the-editor-follows-what-is-shown.md)).
-- [ ] Search finds a match that wraps onto the next row. Search, renaming and menus take an input method.
-- [ ] Selecting a fold's summary selects what it stands for.
-- [ ] The grid: no row of shift when a command hides the cursor, history instead of blank rows at the top of the scrollback, and a command that is not dimmed where output rewrote its row.
-- [ ] A block's actions act only where they are drawn, leave room in narrow panes, and copying a command has a gesture that does not clash with moving windows on Linux besides them.
-- [ ] A notice that appears or goes does not rebuild the panes' widgets. If a session being renamed ends, something says so.
+- [x] Done: the grid, blocks, the search, input methods and notices ([ADR 0053](adr/0053-what-is-shown-is-what-acts.md)).
 
 ### 3. Performance and memory
 

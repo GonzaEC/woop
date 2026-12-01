@@ -183,6 +183,8 @@ pub struct Pane {
     specs: Arc<Specs>,
     /// Rows of the snapshot in use ([`crate::view::used_rows`]).
     used_rows: usize,
+    /// Rows of the history shown where those of the hidden prompt would be.
+    above: Option<Screen>,
     /// The shift and focus the cached drawing was made with.
     drawn: std::cell::Cell<Option<(usize, bool)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
@@ -281,6 +283,7 @@ impl Pane {
             requests: 0,
             listing: false,
             used_rows: 0,
+            above: None,
             drawn: std::cell::Cell::new(None),
             glyphs: Glyphs::default(),
             search: None,
@@ -532,6 +535,8 @@ impl Pane {
             self.close_completion();
         }
         if self.editor_active() != was_active {
+            // The rows of the prompt are drawn or not with it.
+            self.above = self.read_above();
             // The grid's cursor is hidden while the editor is active.
             self.cache.clear();
         }
@@ -750,6 +755,7 @@ impl Pane {
             shift,
             glyphs: &self.glyphs,
             search: self.search.as_ref(),
+            above: self.above.as_ref().filter(|above| above.rows <= shift),
         };
         let tools = canvas(BlockTools(grid()))
             .width(Length::Fill)
@@ -1562,6 +1568,20 @@ impl Pane {
         self.set_editor_text("");
     }
 
+    #[cfg(test)]
+    pub fn rows_above_for_tests(&self) -> usize {
+        self.above.as_ref().map_or(0, |above| above.rows)
+    }
+
+    /// What follows a change of the screen, without reading what the real
+    /// shell prints, which comes whenever it does.
+    #[cfg(test)]
+    pub fn observe_for_tests(&mut self) {
+        let was_active = self.editor_active();
+        self.refresh();
+        drop(self.after_change(Task::none(), was_active, false));
+    }
+
     /// Copies the output of block `id`. Selected only to read it: left so,
     /// the next Ctrl+C would copy it again instead of interrupting.
     fn copy_output(&mut self, id: u64) -> Task<Message> {
@@ -1741,6 +1761,19 @@ impl Pane {
         i32::try_from(low.min(self.session.terminal().history_size())).unwrap_or(0)
     }
 
+    /// The rows of the history that fill those of a prompt that is not
+    /// drawn, if the screen is otherwise full: after it was cleared, nothing
+    /// may come back.
+    fn read_above(&self) -> Option<Screen> {
+        /// Most rows of a prompt and the blank ones before it.
+        const MOST: usize = 4;
+        let rows = usize::try_from(self.low_rows()).ok()?;
+        if rows == 0 || rows > MOST || rows >= self.screen.rows {
+            return None;
+        }
+        self.session.terminal().rows_above(rows)
+    }
+
     /// Reads the branch of the directory the shell is in now.
     fn start_branch_read(&mut self) -> Task<Message> {
         self.reading_branch = true;
@@ -1840,6 +1873,7 @@ impl Pane {
         self.stale = false;
         self.screen = Terminal::screen(self.session.terminal());
         self.used_rows = crate::view::used_rows(&self.screen);
+        self.above = self.read_above();
         self.read_strip();
         self.glyphs.step(&self.screen, self.metrics.font);
         self.cache.clear();

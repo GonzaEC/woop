@@ -58,6 +58,8 @@ pub struct Block {
     id: u64,
     prompt: Anchor,
     input: Option<Anchor>,
+    /// The characters before the input, to tell whether output rewrote them.
+    prompt_end: [char; PROMPT_END],
     output: Option<Anchor>,
     end: Option<Anchor>,
     /// The start of the command, as it was shown when it was submitted.
@@ -78,6 +80,7 @@ impl Block {
             id,
             prompt,
             input: None,
+            prompt_end: [' '; PROMPT_END],
             output: None,
             end: None,
             title: String::new(),
@@ -310,6 +313,7 @@ impl BlockList {
                     && anchor >= block.prompt
                 {
                     block.input = Some(anchor);
+                    block.prompt_end = before_cell(term, cursor);
                 }
             }
             Mark::OutputStart => {
@@ -720,9 +724,15 @@ impl BlockList {
                 id: block.id,
                 prompt_row,
                 prompt_col: block.prompt.offset % columns,
-                input: block.input.and_then(|input| match locate(input) {
-                    InView::Row(row) => Some((row, input.offset % columns)),
-                    _ => None,
+                input: block.input.and_then(|input| {
+                    let InView::Row(row) = locate(input) else {
+                        return None;
+                    };
+                    let col = input.offset % columns;
+                    // Only while what is there is the prompt: output may
+                    // have written over it.
+                    let place = Point::new(Line(view.get(row)?.line()?), Column(col));
+                    (before_cell(term, place) == block.prompt_end).then_some((row, col))
                 }),
                 rows: start..stop.min(view_rows),
                 state: block.state(),
@@ -821,6 +831,25 @@ fn first_row_of_line<T>(term: &Term<T>, mut row: i32) -> Option<i32> {
         row -= 1;
     }
     Some(row)
+}
+
+/// How many characters of a prompt's end are kept.
+const PROMPT_END: usize = 8;
+
+/// The characters of the row before `place`, from the nearest one, and
+/// blanks where there are none.
+fn before_cell<T>(term: &Term<T>, place: Point) -> [char; PROMPT_END] {
+    let mut before = [' '; PROMPT_END];
+    let grid = term.grid();
+    if place.line < grid.topmost_line() || place.line > grid.bottommost_line() {
+        return before;
+    }
+    let row = &grid[place.line];
+    let end = place.column.0.min(grid.columns());
+    for (kept, col) in before.iter_mut().zip((0..end).rev()) {
+        *kept = row[Column(col)].c;
+    }
+    before
 }
 
 /// Converts a point on the screen into an anchor, given the number of

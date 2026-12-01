@@ -284,12 +284,12 @@ proptest! {
             if found.total > 0 {
                 // The match is in view, marked and selected.
                 let screen = term.screen();
-                let shown = (0..screen.rows).any(|row| {
-                    query
-                        .columns(screen.row(row))
-                        .iter()
-                        .any(|columns| screen.cell(row, columns.start).selected)
-                });
+                let shown = screen.cells.iter().any(|cell| cell.selected);
+                // Every piece marked is inside the screen.
+                for (_, row, columns) in query.places(&screen) {
+                    prop_assert!(row < screen.rows && columns.start < columns.end);
+                    prop_assert!(columns.end <= screen.cols);
+                }
                 prop_assert!(shown, "{found:?}");
             }
         }

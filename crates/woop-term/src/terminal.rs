@@ -16,7 +16,7 @@ use crate::blocks::{self, Block, BlockList, BlockRows, ViewLine};
 use crate::guard::Guard;
 use crate::marks::{Mark, MarkScanner};
 use crate::screen::Screen;
-use crate::search::{Found, Query};
+use crate::search::{Found, Matcher, Query};
 use crate::selection::{SelectionKind, SelectionPoint};
 use crate::shell_integration::MarkToken;
 
@@ -161,6 +161,10 @@ pub struct Terminal {
     /// The working directory the shell reported in its last signed prompt
     /// mark (ADR 0022).
     current_directory: Option<String>,
+    /// The lines of the summary a selection started on.
+    fold_selected: Option<(i32, i32, usize)>,
+    /// The line a selection started on, and how long the history was.
+    selected_from: Option<(i32, usize)>,
 }
 
 /// Length of the incomplete UTF-8 character at the end of `bytes`: a lead
@@ -255,6 +259,8 @@ impl Terminal {
             utf8_carry: Vec::new(),
             command_running: false,
             current_directory: None,
+            fold_selected: None,
+            selected_from: None,
         }
     }
 
@@ -719,7 +725,8 @@ impl Terminal {
         self.term.grid().display_offset()
     }
 
-    /// Starts a new selection at `point`, replacing any previous one.
+    /// Starts a new selection at `point`, replacing any previous one. On the
+    /// summary of a collapsed block, all that it stands for is selected.
     pub fn start_selection(&mut self, kind: SelectionKind, point: SelectionPoint) {
         let kind = match kind {
             SelectionKind::Simple => SelectionType::Simple,
@@ -727,17 +734,104 @@ impl Terminal {
             SelectionKind::Line => SelectionType::Lines,
             SelectionKind::Block => SelectionType::Block,
         };
+        let history = self.term.grid().history_size();
+        let fold = self.fold_at(point.row);
         let (point, side) = self.grid_point(point);
+        self.selected_from = Some((point.line.0, history));
+        self.fold_selected = fold.map(|(first, until)| (first, until, history));
+        if let Some(fold) = fold {
+            self.select_lines(fold.0, fold.1);
+            return;
+        }
         self.term.selection = Some(Selection::new(kind, point, side));
     }
 
     /// Moves the end of the current selection to `point`. Does nothing if
     /// there is no selection.
     pub fn extend_selection(&mut self, point: SelectionPoint) {
-        let (point, side) = self.grid_point(point);
-        if let Some(selection) = &mut self.term.selection {
-            selection.update(point, side);
+        let target = self.fold_at(point.row);
+        let (mut end, mut side) = self.grid_point(point);
+        let last = Column(self.term.grid().columns().saturating_sub(1));
+        // Output may have moved it up since.
+        let history = self.term.grid().history_size();
+        let selected = self.fold_selected.map(|(first, until, then)| {
+            let up = i32::try_from(history.saturating_sub(then)).unwrap_or(0);
+            (first - up, until - up)
+        });
+        let start = match selected {
+            // What the selection started at, from its other end.
+            Some((first, until)) if end.line.0 < first => Some((Line(until), last, Side::Right)),
+            Some((first, until)) => {
+                if target == Some((first, until)) {
+                    self.select_lines(first, until);
+                    return;
+                }
+                Some((Line(first), Column(0), Side::Left))
+            }
+            None => None,
+        };
+        // A summary is selected whole, from the side it is come to.
+        if let Some((first, until)) = target {
+            let from_above = self.selected_from.is_none_or(|(line, then)| {
+                let up = i32::try_from(history.saturating_sub(then)).unwrap_or(0);
+                line - up < first
+            });
+            (end, side) = if from_above {
+                (Point::new(Line(until), last), Side::Right)
+            } else {
+                (Point::new(Line(first), Column(0)), Side::Left)
+            };
         }
+        if let Some((line, column, start_side)) = start {
+            let point = Point::new(line, column);
+            self.term.selection = Some(Selection::new(SelectionType::Simple, point, start_side));
+        }
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(end, side);
+        }
+    }
+
+    /// The grid lines the row of the view stands for, if it is the summary
+    /// of a collapsed block.
+    fn fold_at(&self, row: usize) -> Option<(i32, i32)> {
+        match self.view().get(row)? {
+            ViewLine::Folded { first, hidden } => {
+                let hidden = i32::try_from(*hidden).ok()?;
+                Some((*first, first + hidden - 1))
+            }
+            _ => None,
+        }
+    }
+
+    fn select_lines(&mut self, first: i32, until: i32) {
+        let last = Column(self.term.grid().columns().saturating_sub(1));
+        let start = Point::new(Line(first), Column(0));
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(Point::new(Line(until), last), Side::Right);
+        self.term.selection = Some(selection);
+    }
+
+    /// The rows above the view, at most `count` and the last one nearest to
+    /// it, to show where the view leaves room. None on the alternate screen,
+    /// with collapsed blocks or while scrolled back.
+    pub fn rows_above(&self, count: usize) -> Option<Screen> {
+        let grid = self.term.grid();
+        let alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if count == 0
+            || alt_screen
+            || grid.display_offset() > 0
+            || count > grid.history_size()
+            || self.blocks().iter().any(Block::is_collapsed)
+        {
+            return None;
+        }
+        let count = i32::try_from(count).ok()?;
+        let view: Vec<ViewLine> = (-count..0).map(ViewLine::Grid).collect();
+        Some(Screen::from_view(
+            &self.term,
+            &view,
+            usize::from(self.size.cols),
+        ))
     }
 
     /// Removes the current selection.
@@ -854,17 +948,17 @@ impl Terminal {
             .and_then(|selection| selection.to_range(&self.term))
             .map(|range| (range.start.line, range.start.column.0));
         // Only the matches that may be the answer are kept: output decides
-        // how many there are.
-        type Place = (usize, Line, std::ops::Range<usize>);
+        // how many there are, and how long a line that wraps is.
+        type Place = (usize, Point, Point);
         let (mut first, mut last, mut before, mut after) =
             (None::<Place>, None::<Place>, None::<Place>, None::<Place>);
         let mut total = 0;
         let grid = self.term.grid();
-        let mut text = Vec::with_capacity(grid.columns());
+        let last_column = Column(grid.columns() - 1);
+        let mut matcher = Matcher::new(query);
         for line in grid.topmost_line().0..=grid.bottommost_line().0 {
             let line = Line(line);
             let row = &grid[line];
-            text.clear();
             for col in 0..grid.columns() {
                 let cell = &row[Column(col)];
                 let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
@@ -873,23 +967,29 @@ impl Terminal {
                 }
                 // What is not shown is not found.
                 let hidden = cell.flags.contains(Flags::HIDDEN);
-                text.push((col, if hidden { ' ' } else { cell.c }));
-            }
-            query.find(&text, grid.columns(), |columns| {
-                let place = (total, line, columns);
+                let wide = usize::from(cell.flags.contains(Flags::WIDE_CHAR));
+                let ch = if hidden { ' ' } else { cell.c };
+                let place = Point::new(line, Column(col));
+                let Some((start, mut end)) = matcher.next(place, ch) else {
+                    continue;
+                };
+                end.column = (end.column + wide).min(last_column);
+                let place = (total, start, end);
                 total += 1;
                 if let Some(from) = from {
-                    if (line, place.2.start) < from {
-                        before = Some(place.clone());
-                    } else if (line, place.2.start) > from && after.is_none() {
-                        after = Some(place.clone());
+                    let at = (start.line, start.column.0);
+                    if at < from {
+                        before = Some(place);
+                    } else if at > from && after.is_none() {
+                        after = Some(place);
                     }
                 }
-                if first.is_none() {
-                    first = Some(place.clone());
-                }
+                first.get_or_insert(place);
                 last = Some(place);
-            });
+            }
+            if !row[last_column].flags.contains(Flags::WRAPLINE) {
+                matcher.restart();
+            }
         }
         self.term.selection = None;
         let found = match (from, direction < 0) {
@@ -898,20 +998,16 @@ impl Terminal {
             (Some(_), true) => before.or(last),
             (Some(_), false) => after.or(first),
         };
-        let Some((index, line, columns)) = found else {
+        let Some((index, start, end)) = found else {
             return Found::default();
         };
-        let mut selection = Selection::new(
-            SelectionType::Simple,
-            Point::new(line, Column(columns.start)),
-            Side::Left,
-        );
-        selection.update(Point::new(line, Column(columns.end - 1)), Side::Right);
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
         self.term.selection = Some(selection);
         if !self.term.mode().contains(TermMode::ALT_SCREEN) {
-            self.blocks.expand_at(&self.term, line.0);
+            self.blocks.expand_at(&self.term, start.line.0);
         }
-        self.show_line(line.0);
+        self.show_line(start.line.0);
         Found {
             index: index + 1,
             total,
@@ -1272,6 +1368,111 @@ mod tests {
             TerminalEvent::Title(title) => Some(title.chars().count()),
             _ => None,
         }
+    }
+
+    /// A terminal with a collapsed block between two others.
+    fn folded() -> Terminal {
+        let mut terminal = Terminal::new(TerminalSize::new(12, 20));
+        for (name, lines) in [
+            ("one", "a\r\n"),
+            ("two", "b1\r\nb2\r\nb3\r\n"),
+            ("three", "c\r\n"),
+        ] {
+            let run = format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07{name}\r\n\x1b]133;C\x07{lines}\x1b]133;D;0\x07"
+            );
+            terminal.advance(run.as_bytes());
+        }
+        let id = terminal.blocks()[1].id();
+        assert_eq!(terminal.toggle_collapsed(id), Some(true));
+        terminal
+    }
+
+    #[test]
+    fn selecting_the_summary_of_a_block_selects_what_it_stands_for() {
+        let row_of = |terminal: &Terminal, text: &str| {
+            let shown = terminal.screen_text_shown();
+            let row = shown.lines().position(|line| line.contains(text));
+            row.unwrap_or_else(|| panic!("{text} in {shown}"))
+        };
+        let mut terminal = folded();
+        let (first, fold, last) = (
+            row_of(&terminal, "$ one"),
+            row_of(&terminal, "hidden"),
+            row_of(&terminal, "$ three"),
+        );
+        for kind in [
+            SelectionKind::Simple,
+            SelectionKind::Word,
+            SelectionKind::Line,
+        ] {
+            terminal.start_selection(kind, SelectionPoint::new(fold, 3));
+            assert_eq!(terminal.selection_text().as_deref(), Some("b1\nb2\nb3"));
+        }
+        // A drag inside it, below it and above it.
+        terminal.extend_selection(SelectionPoint::new(fold, 9));
+        assert_eq!(terminal.selection_text().as_deref(), Some("b1\nb2\nb3"));
+        terminal.extend_selection(right(last, 4));
+        assert_eq!(
+            terminal.selection_text().as_deref(),
+            Some("b1\nb2\nb3\n$ thr")
+        );
+        terminal.extend_selection(SelectionPoint::new(fold - 1, 2));
+        assert_eq!(
+            terminal.selection_text().as_deref(),
+            Some("two\nb1\nb2\nb3")
+        );
+        // Coming to it from above, and from below.
+        terminal.start_selection(SelectionKind::Simple, SelectionPoint::new(first, 2));
+        terminal.extend_selection(SelectionPoint::new(fold, 1));
+        let text = terminal.selection_text().expect("selected");
+        assert!(text.starts_with("one\n") && text.ends_with("b3"), "{text}");
+        terminal.start_selection(SelectionKind::Simple, right(last, 4));
+        terminal.extend_selection(SelectionPoint::new(fold, 9));
+        let text = terminal.selection_text().expect("selected");
+        assert!(
+            text.starts_with("b1\n") && text.ends_with("$ thr"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn rows_above_the_view_are_shown_only_at_the_bottom_of_a_plain_history() {
+        let mut terminal = Terminal::new(TerminalSize::new(3, 10));
+        terminal.advance(b"1\r\n2\r\n3\r\n4\r\n5");
+        let above = terminal.rows_above(2).expect("there");
+        assert_eq!(
+            (above.rows, above.cell(0, 0).ch, above.cell(1, 0).ch),
+            (2, '1', '2')
+        );
+        assert!(terminal.rows_above(0).is_none());
+        assert!(terminal.rows_above(3).is_none(), "more than there are");
+        terminal.scroll(1);
+        assert!(terminal.rows_above(1).is_none());
+        terminal.scroll_to_bottom();
+        terminal.advance(b"\x1b[?1049h");
+        assert!(terminal.rows_above(1).is_none());
+    }
+
+    #[test]
+    fn a_hidden_cursor_still_has_its_row() {
+        let mut terminal = Terminal::new(TerminalSize::new(4, 10));
+        terminal.advance(b"a\r\n\r\n\x1b[?25l");
+        let screen = terminal.screen();
+        assert_eq!((screen.cursor, screen.cursor_row), (None, Some(2)));
+    }
+
+    #[test]
+    fn where_a_command_starts_counts_while_its_prompt_is_there() {
+        let mut terminal = Terminal::new(TerminalSize::new(4, 20));
+        terminal.advance(b"\x1b]133;A\x07dir> \x1b]133;B\x07ls\r\n\x1b]133;C\x07");
+        let input = |terminal: &Terminal| terminal.screen().blocks[0].input;
+        assert_eq!(input(&terminal), Some((0, 5)));
+        // The same text again, and other text.
+        terminal.advance(b"\x1b[1;1Hdir> ");
+        assert_eq!(input(&terminal), Some((0, 5)));
+        terminal.advance(b"\x1b[1;1Hprogress 50%");
+        assert_eq!(input(&terminal), None);
     }
 
     #[test]
