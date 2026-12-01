@@ -523,7 +523,15 @@ fn empty_home(name: &str) -> std::path::PathBuf {
     dir
 }
 
+/// Whether `program` is installed. On CI one that should be there fails the
+/// test instead of skipping it: a test that was skipped looks like one that
+/// passed.
 fn in_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    let there = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()));
+    assert!(
+        there || std::env::var_os("CI").is_none(),
+        "{program} is not installed on this runner"
+    );
+    there
 }
