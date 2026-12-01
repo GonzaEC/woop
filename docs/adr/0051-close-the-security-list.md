@@ -1,6 +1,6 @@
 # 0051. Close the list of small security items
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0056](0056-after-the-final-review.md)
 - **Date:** 2026-12-01
 
 ## Context

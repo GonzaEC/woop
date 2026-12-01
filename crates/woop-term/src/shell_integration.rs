@@ -223,9 +223,11 @@ fn user_zsh_directory(command: &ShellCommand) -> std::ffi::OsString {
             .find(|(known, _)| known == name)
             .map(|(_, value)| value.clone())
     };
-    ["ZDOTDIR", "HOME"]
-        .into_iter()
-        .find_map(|name| of_session(name).or_else(|| std::env::var_os(name)))
+    // What the session says comes before what Woop was started with.
+    of_session("ZDOTDIR")
+        .or_else(|| of_session("HOME"))
+        .or_else(|| std::env::var_os("ZDOTDIR"))
+        .or_else(|| std::env::var_os("HOME"))
         .unwrap_or_default()
 }
 
@@ -466,6 +468,12 @@ mod tests {
         // The last value is the one that counts.
         let command = command.env("ZDOTDIR", "/later");
         assert_eq!(given(&command), "/later");
+        // Its home comes before the directory Woop was started with, which
+        // is not looked at here: it depends on the machine.
+        let command = ShellCommand::new("zsh")
+            .env("ZDOTDIR", "/a")
+            .env("HOME", "/b");
+        assert_eq!(given(&command), "/a");
     }
 
     #[test]

@@ -140,13 +140,21 @@ if [ -z "${__woop_integrated-}" ]; then
         return "$__woop_status"
     }
 
-    if [ "${#PROMPT_COMMAND[@]}" -gt 1 ]; then
+    # Set also if it was not, or only some element of an array was.
+    PROMPT_COMMAND=${PROMPT_COMMAND-}
+    case $(declare -p PROMPT_COMMAND 2>/dev/null) in
+    'declare -a'*) __woop_array=1 ;;
+    *) __woop_array= ;;
+    esac
+    # Earlier ones run only the first.
+    if [ -n "$__woop_array" ] && { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; }; then
         # Later versions run every element of an array in turn: the prompt
         # is marked after the last one, once they have changed it.
-        PROMPT_COMMAND[0]="__woop_save_status;${PROMPT_COMMAND[0]-}"
+        PROMPT_COMMAND[0]="__woop_save_status"$'\n'"${PROMPT_COMMAND[0]-}"
         PROMPT_COMMAND+=(__woop_prompt)
     else
-        PROMPT_COMMAND="__woop_save_status;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__woop_prompt"
+        # On lines of their own: it may end in a semicolon.
+        PROMPT_COMMAND="__woop_save_status${PROMPT_COMMAND:+$'\n'$PROMPT_COMMAND}"$'\n'"__woop_prompt"
     fi
 
     if [ -z "$__woop_has_ps0" ] && [ -z "$(trap -p DEBUG)" ]; then

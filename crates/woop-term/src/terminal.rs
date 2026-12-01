@@ -13,7 +13,7 @@ use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{Handler, NamedPrivateMode, Processor, Timeout};
 
 use crate::blocks::{self, Block, BlockList, BlockRows, ViewLine};
-use crate::guard::Guard;
+use crate::guard::{Guard, MAX_RUN};
 use crate::marks::{Found as FoundMark, Mark, MarkScanner};
 use crate::screen::{Cell, Screen};
 use crate::search::{Found, Matcher, Query};
@@ -163,6 +163,8 @@ pub struct Terminal {
     current_directory: Option<String>,
     /// The lines of the summary a selection started on.
     fold_selected: Option<(i32, i32, usize)>,
+    /// What output may still cost by repeating characters, in cells.
+    room: usize,
     /// How long the history was when the screen was last cleared: what is
     /// above that was on it, or before.
     cleared_at: usize,
@@ -215,6 +217,20 @@ fn utf8_pieces(mut bytes: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
 /// Lines of scrollback kept, at least.
 pub(crate) const HISTORY_LINES: usize = 10_000;
 
+/// Screens that output may write by repeating characters (`CSI b`) before
+/// it has to wait for more bytes.
+const REPEAT_SCREENS: usize = 8;
+
+/// Cells that each byte received lets output write that way: a line of a
+/// wide window, for what asking for it takes.
+const REPEAT_PER_BYTE: usize = 64;
+
+/// The most that output may cost at once by repeating characters, in cells,
+/// on a screen of `cells`.
+fn most_room(cells: usize) -> usize {
+    (REPEAT_SCREENS * cells).max(65_536)
+}
+
 /// Longest window title accepted from a program, in characters.
 const MAX_TITLE_CHARS: usize = 256;
 
@@ -265,6 +281,7 @@ impl Terminal {
             command_running: false,
             current_directory: None,
             fold_selected: None,
+            room: most_room(usize::from(size.rows) * usize::from(size.cols)),
             cleared_at: 0,
             history_lines: HISTORY_LINES,
             selected_from: None,
@@ -290,6 +307,8 @@ impl Terminal {
     /// the parser still buffers (an invalid sequence before it) is always
     /// followed by a lead byte or ESC, which it handles like unsplit input.
     fn advance_joined(&mut self, bytes: &[u8]) {
+        let most = most_room(self.term.columns() * self.term.screen_lines());
+        self.room = (self.room + REPEAT_PER_BYTE * bytes.len()).min(most);
         let (bytes, rest) = bytes.split_at(bytes.len() - incomplete_utf8_suffix(bytes));
         self.utf8_carry.extend_from_slice(rest);
         let now = Instant::now();
@@ -302,6 +321,17 @@ impl Terminal {
             start: from,
         } in marks
         {
+            if let Mark::Repeat(count) = mark {
+                // The parser goes over every one of them, also those that
+                // the guard drops. Its last byte is kept from it: the
+                // sequence that follows takes the place of this one, with
+                // no more than there is room for.
+                self.feed(&bytes[start..end - 1]);
+                let count = usize::from(count).min(self.room + MAX_RUN);
+                self.feed(format!("\x1b[{count}b").as_bytes());
+                start = end;
+                continue;
+            }
             match from {
                 // The emulator does nothing with a mark but write it down
                 // for a message that nobody reads. It is given an empty
@@ -309,7 +339,7 @@ impl Terminal {
                 // leaves it in the same state.
                 Some(from) if from >= start => {
                     self.feed(&bytes[start..from]);
-                    self.parser.advance(&mut self.term, b"\x1b\\");
+                    self.parse(b"\x1b\\");
                 }
                 _ => self.feed(&bytes[start..end]),
             }
@@ -333,7 +363,7 @@ impl Terminal {
             if mark == Mark::SequenceTooLong {
                 // CAN cancels the sequence in the emulator, which would
                 // otherwise keep buffering it for as long as output goes on.
-                self.parser.advance(&mut self.term, &[0x18]);
+                self.parse(&[0x18]);
             } else if mark == Mark::HistoryCleared {
                 self.history_cleared(alt_screen);
             } else if !alt_screen {
@@ -367,23 +397,27 @@ impl Terminal {
 
     fn feed(&mut self, bytes: &[u8]) {
         for piece in utf8_pieces(bytes, FEED_CHUNK) {
-            let mut guard = Guard::new(&mut self.term, piece.len());
-            self.parser.advance(&mut guard, piece);
-
-            // Synchronized updates (mode 2026) make the parser hold output
-            // back until the program ends them, which a hostile program never
-            // does. Woop draws once per pump anyway, so any update is ended
-            // right away: output, marks and clears are then applied in the
-            // order they arrive.
-            if self.parser.sync_timeout().pending_timeout() {
-                self.parser.stop_sync(&mut guard);
-            }
-            let cleared = guard.cleared;
+            self.parse(piece);
             self.clamp_view();
             self.update_history(false);
-            if cleared {
-                self.cleared_at = self.history;
-            }
+        }
+    }
+
+    /// The only way output reaches the emulator, always through the guard:
+    /// what ends a sequence makes it act too.
+    fn parse(&mut self, bytes: &[u8]) {
+        let mut guard = Guard::new(&mut self.term, bytes.len(), &mut self.room);
+        self.parser.advance(&mut guard, bytes);
+        // Synchronized updates (mode 2026) make the parser hold output
+        // back until the program ends them, which a hostile program never
+        // does. Woop draws once per pump anyway, so any update is ended
+        // right away: output, marks and clears are then applied in the
+        // order they arrive.
+        if self.parser.sync_timeout().pending_timeout() {
+            self.parser.stop_sync(&mut guard);
+        }
+        if guard.cleared {
+            self.cleared_at = self.term.grid().history_size();
         }
     }
 
@@ -422,6 +456,8 @@ impl Terminal {
             self.blocks.clear();
         }
         if reflowed || lost {
+            self.fold_selected = None;
+            self.selected_from = None;
             self.blocks.recount_history(&self.term);
         } else if history > self.history {
             self.blocks.history_grew(&self.term, history - self.history);
@@ -433,6 +469,9 @@ impl Terminal {
             grid.update_history(self.history_lines);
             grid.update_history(EMULATOR_HISTORY);
             self.blocks.remove_top_lines(removed);
+            // Where it started is no longer known; the emulator keeps it.
+            self.fold_selected = None;
+            self.selected_from = None;
             self.cleared_at = self.cleared_at.saturating_sub(excess);
         }
         self.history = self.term.grid().history_size();
@@ -797,6 +836,10 @@ impl Terminal {
     /// Moves the end of the current selection to `point`. Does nothing if
     /// there is no selection.
     pub fn extend_selection(&mut self, point: SelectionPoint) {
+        // Output took it away: there is nothing to extend.
+        if self.term.selection.is_none() {
+            return;
+        }
         let target = self.fold_at(point.row);
         let (mut end, mut side) = self.grid_point(point);
         let last = Column(self.term.grid().columns().saturating_sub(1));
@@ -1336,11 +1379,11 @@ mod tests {
         let mut terminal = Terminal::new(size);
         // A few bytes that ask for over six million characters.
         terminal.advance(format!("a{}", "\x1b[65535b".repeat(100)).as_bytes());
-        assert!(terminal.term.grid().history_size() < 9 * 24);
+        assert!(terminal.term.grid().history_size() < 1_000);
         let mut terminal = Terminal::new(size);
         let pairs = "a\x1b[65535bb\x1b[65535b".repeat(40);
         terminal.advance(pairs.as_bytes());
-        assert!(terminal.term.grid().history_size() < 12 * 24);
+        assert!(terminal.term.grid().history_size() < 1_200);
         // Text after it, in the same piece, stays whole.
         let mut terminal = Terminal::new(size);
         let abuse = "a\x1b[65535b\r\nbookkeeper ---- 1000";
@@ -1575,7 +1618,7 @@ mod tests {
 
     #[test]
     fn what_was_cleared_does_not_come_back_above_the_screen() {
-        let old = "old\r\n".repeat(40);
+        let old = "old\r\n".repeat(1_000);
         for clear in ["\x1b[2J\x1b[H", "\x1b[H\x1b[J", "\x1b[H\x1b[2J"] {
             let mut terminal = Terminal::new(TerminalSize::new(10, 20));
             terminal.advance(old.as_bytes());
@@ -1590,7 +1633,8 @@ mod tests {
             assert!(terminal.rows_above(4).is_none(), "{clear:?}");
             // Also after the history was made shorter.
             terminal.set_history_lines(5);
-            assert!(terminal.rows_above(4).is_none());
+            assert!(terminal.rows_above(3).is_some(), "{clear:?}");
+            assert!(terminal.rows_above(4).is_none(), "{clear:?}");
         }
         // Line editors clear what is below the cursor at each key.
         let mut terminal = Terminal::new(TerminalSize::new(10, 20));
@@ -1600,6 +1644,210 @@ mod tests {
         // All of it, with the history.
         terminal.advance(b"\x1bc");
         assert!(terminal.rows_above(1).is_none());
+    }
+
+    /// Cells the emulator was made to write or move by `output`, about.
+    fn work(output: &str) -> usize {
+        let mut terminal = Terminal::new(TerminalSize::new(50, 200));
+        let before = crate::guard::WORK.with(std::cell::Cell::get);
+        // As it is read: each piece may bring room.
+        for piece in output.as_bytes().chunks(512) {
+            terminal.advance(piece);
+        }
+        crate::guard::WORK.with(std::cell::Cell::get) - before
+    }
+
+    #[test]
+    fn no_output_makes_the_emulator_work_without_limit() {
+        // What cuts output into pieces, writes over a cell or moves the row
+        // must not give more room to repeat.
+        let per_byte = |unit: &str| {
+            let output = unit.repeat(8 * 1024 / unit.len());
+            // Less what a whole screen may be drawn with at first.
+            work(&output).saturating_sub(most_room(50 * 200)) / output.len()
+        };
+        for unit in [
+            "a\x1b[65535b",
+            "a\x1b[65535b\x1b[3J",
+            "a\x1b[65535b\x1bc",
+            "\x1b[4ha\x1b[65535b\x1b[3J",
+            "\x1b[4ha\x1b[65535b",
+            "a\u{301}\x1b[65535b\x1b[3J",
+            "a\x1b[65535bb\x1b[9999b",
+            "a\x1b[200b\x1b]133;A\x07",
+            "a\x1b[065535b",
+            "a\x1b[65535;1b",
+            "a\x1b[6\n5535b",
+            "a\x1b[65535:1b",
+        ] {
+            let cost = per_byte(unit);
+            assert!(cost < 3_000, "{unit:?} costs {cost} cells for each byte");
+        }
+        // As programs draw with it.
+        let mut terminal = Terminal::new(TerminalSize::new(50, 200));
+        for _ in 0..40 {
+            terminal.advance("\x1b[H".as_bytes());
+            for row in 1..=50 {
+                let line = format!("\x1b[{row};1H\x1b[3{}m=\x1b[199b", row % 8);
+                terminal.advance(line.as_bytes());
+            }
+            let text = terminal.screen_text();
+            assert_eq!(text.matches('=').count(), 50 * 200);
+            terminal.advance(b"\x1b[2J");
+        }
+    }
+
+    #[test]
+    fn what_ends_a_sequence_is_filtered_too() {
+        // One that is too long is cut short, and a mark ends what is open:
+        // the emulator takes what it has as it was.
+        let long = "x".repeat(70 * 1024);
+        let mark = "\x1b]133;A\x07";
+        for end in [long.as_str(), mark, "\x18", "\x1b[0m"] {
+            let mut terminal = Terminal::new(TerminalSize::new(3, 20));
+            let url = format!("\x1b]8;;http://{}{end}", "u".repeat(3_000));
+            terminal.advance(url.as_bytes());
+            terminal.advance(b"\x1b\\\x1b[Hlink");
+            let row = &terminal.term.grid()[Line(0)];
+            let linked = (0..4).any(|column| row[Column(column)].hyperlink().is_some());
+            assert!(!linked, "after {} bytes", end.len());
+            let mut terminal = Terminal::new(TerminalSize::new(3, 20));
+            let title = format!("\x1b]2;{}{end}", "t".repeat(3_000));
+            terminal.advance(title.as_bytes());
+            terminal.advance(b"\x1b\\\x1b[22t");
+            assert!(
+                longest_title() <= MAX_TITLE_CHARS,
+                "after {} bytes",
+                end.len()
+            );
+        }
+    }
+
+    /// The longest title the emulator was given, in this thread.
+    fn longest_title() -> usize {
+        crate::guard::TITLE.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn a_drag_from_a_summary_survives_a_history_made_shorter() {
+        let terminal = folded();
+        let shown = terminal.screen_text_shown();
+        let fold = shown.lines().position(|line| line.contains("hidden"));
+        let fold = fold.expect("a summary");
+        for change in ["\x1b[3J", "\x1b[?1049h"] {
+            let mut terminal = folded();
+            terminal.start_selection(SelectionKind::Simple, SelectionPoint::new(fold, 3));
+            terminal.advance(change.as_bytes());
+            let selected = terminal.selection_text();
+            terminal.extend_selection(SelectionPoint::new(0, 9));
+            if selected.is_none() {
+                assert_eq!(terminal.selection_text(), None, "{change:?}");
+            }
+        }
+        // The oldest lines were forgotten: it still starts where it did.
+        let mut terminal = Terminal::new(TerminalSize::new(12, 20));
+        terminal.advance("old\r\n".repeat(1_000).as_bytes());
+        for (name, lines) in [("one", "a\r\n"), ("two", "b1\r\nb2\r\nb3\r\n")] {
+            let run = format!(
+                "{}{name}\r\n\x1b]133;C\x07{lines}\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07"
+            );
+            terminal.advance(run.as_bytes());
+        }
+        let id = terminal.blocks()[1].id();
+        terminal.toggle_collapsed(id);
+        let shown = terminal.screen_text_shown();
+        let fold = shown
+            .lines()
+            .position(|line| line.contains("hidden"))
+            .expect("a summary");
+        terminal.start_selection(SelectionKind::Simple, SelectionPoint::new(fold, 3));
+        terminal.advance("z\r\n".repeat(50).as_bytes());
+        terminal.set_history_lines(500);
+        assert_eq!(terminal.history_size(), 500);
+        terminal.extend_selection(right(0, 0));
+        let text = terminal.selection_text().expect("still there");
+        assert!(
+            text.starts_with("b1\nb2\nb3\nz"),
+            "{:?}",
+            &text[..12.min(text.len())]
+        );
+    }
+
+    #[test]
+    fn repetitions_do_what_the_emulator_alone_does() {
+        // Each way of writing one, alone and next to others, whole and cut.
+        let ways = [
+            "\x1b[70b",
+            "\x1b[070b",
+            "\x1b[70;1b",
+            "\x1b[70:2b",
+            "\x1b[;70b",
+            "\x1b[?70b",
+            "\x1b[70 b",
+            "\x1b[70$b",
+            "\x1b[7\n0b",
+            "\x1b[7\x7f0b",
+            "\x1b[70\x18b",
+            "\x1b[70\x1b[b",
+            "\x1b[b",
+            "\x1b[0b",
+            "\x1b[200b",
+            "\x1b[>80b",
+            "\x1b[90\u{f1}b",
+        ];
+        let many = format!("\x1b[70{}b", ";1".repeat(40));
+        let some = format!("\x1b[70{}b", ";1".repeat(28));
+        let ways: Vec<&str> = ways
+            .into_iter()
+            .chain([many.as_str(), some.as_str()])
+            .collect();
+        let size = TerminalSize::new(6, 20);
+        let text = |term: &dyn Fn(Line, Column) -> char| -> String {
+            (0..6)
+                .flat_map(|line| (0..20).map(move |col| (line, col)))
+                .map(|(line, col)| term(Line(line), Column(col)))
+                .collect()
+        };
+        for first in &ways {
+            for second in &ways {
+                for before in [
+                    "a",
+                    "\u{f1}",
+                    "日",
+                    "a\x1b]133;A\x07",
+                    "\x1b[4ha",
+                    "a\x1b[1m",
+                    "",
+                ] {
+                    let output = format!("{before}{first}c{second}.");
+                    let (sender, _events) = mpsc::channel();
+                    let mut alone = Term::new(Config::default(), &size, EventProxy { sender });
+                    let mut parser: Processor = Processor::new();
+                    parser.advance(&mut alone, output.as_bytes());
+                    let expected = text(&|line, col| alone.grid()[line][col].c);
+                    let mut whole = Terminal::new(size);
+                    whole.advance(output.as_bytes());
+                    let shown = text(&|line, col| whole.term.grid()[line][col].c);
+                    assert_eq!(shown, expected, "{output:?}");
+                    let mut cut = Terminal::new(size);
+                    for byte in output.as_bytes() {
+                        cut.advance(&[*byte]);
+                    }
+                    let shown = text(&|line, col| cut.term.grid()[line][col].c);
+                    assert_eq!(shown, expected, "{output:?}, byte by byte");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_reaches_the_emulator_in_one_place() {
+        let source = include_str!("terminal.rs");
+        let code = source.split("mod tests {").next().expect("the code");
+        for call in ["parser.advance(", "parser.stop_sync("] {
+            assert_eq!(code.matches(call).count(), 1, "{call}");
+        }
     }
 
     #[test]

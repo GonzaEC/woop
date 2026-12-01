@@ -167,11 +167,12 @@ fn wait_for_editor(session: &mut Session) {
 #[cfg(windows)]
 #[test]
 fn powershell_still_awaits_a_command_after_a_resize_at_the_prompt() {
-    let mut session = start(
+    let mut session = start(away_from_the_users_files(
         ShellCommand::new("powershell.exe")
             .arg("-NoLogo")
             .arg("-NoProfile"),
-    );
+        "5",
+    ));
     wait_for_editor(&mut session);
     session.resize(TerminalSize::new(22, 100)).expect("resize");
     // Matches on the command's output rather than waiting a fixed time for
@@ -182,7 +183,10 @@ fn powershell_still_awaits_a_command_after_a_resize_at_the_prompt() {
 #[cfg(windows)]
 #[test]
 fn a_paste_mode_that_was_printed_does_not_reach_the_next_command() {
-    let mut session = start(ShellCommand::new("powershell.exe").arg("-NoProfile"));
+    let mut session = start(away_from_the_users_files(
+        ShellCommand::new("powershell.exe").arg("-NoProfile"),
+        "5",
+    ));
     run_block(&mut session, r#"Write-Host "$([char]27)[?2004h""#);
     assert!(session.terminal().mode().bracketed_paste, "left on");
     session.write(b"Read-Host\r").expect("write");
@@ -197,7 +201,10 @@ fn a_paste_mode_that_was_printed_does_not_reach_the_next_command() {
 #[test]
 fn powershell_runs_the_lines_of_a_command_in_order_if_sent_plain() {
     // What Woop sends at its prompt whatever mode was printed (ADR 0050).
-    let mut session = start(ShellCommand::new("powershell.exe").arg("-NoProfile"));
+    let mut session = start(away_from_the_users_files(
+        ShellCommand::new("powershell.exe").arg("-NoProfile"),
+        "5",
+    ));
     run_block(&mut session, r#"Write-Host "$([char]27)[?2004h""#);
     let mut mode = session.terminal().mode();
     assert!(mode.bracketed_paste, "left on");
@@ -227,9 +234,12 @@ fn powershell_runs_the_lines_of_a_command_in_order_if_sent_plain() {
 #[test]
 fn powershell_marks_blocks() {
     check_shell(
-        ShellCommand::new("powershell.exe")
-            .arg("-NoLogo")
-            .arg("-NoProfile"),
+        away_from_the_users_files(
+            ShellCommand::new("powershell.exe")
+                .arg("-NoLogo")
+                .arg("-NoProfile"),
+            "5",
+        ),
         "cmd /c exit 3",
         3,
         "echo \"[$env:WOOP_TOKEN]\"",
@@ -263,6 +273,27 @@ fn bash_keeps_the_exit_status_for_the_users_prompt_command() {
 
     let screen = session.terminal().screen_text();
     assert!(screen.contains("woop-status=3"), "screen was:\n{screen}");
+}
+
+/// Configurations that used to leave bash without the integration.
+#[cfg(unix)]
+#[test]
+fn bash_is_integrated_whatever_its_configuration_says() {
+    for (name, config) in [
+        ("nounset", "set -u\n"),
+        ("semicolon", "PROMPT_COMMAND='true;'\n"),
+        ("array", "PROMPT_COMMAND=([2]='true')\n"),
+        ("nounset-array", "set -u\nPROMPT_COMMAND=(true true)\n"),
+    ] {
+        let home = empty_home(&format!("bash-{name}"));
+        std::fs::write(home.join(".bashrc"), format!("PS1='$ '\n{config}")).expect("write");
+        let mut session = start(ShellCommand::new("bash").env("HOME", &home));
+        assert_eq!(
+            run_block(&mut session, "echo woop"),
+            ("echo woop".to_owned(), Some(0)),
+            "{name}"
+        );
+    }
 }
 
 /// A prompt that already carries its own, unsigned marks (as some prompt
@@ -433,6 +464,36 @@ fn bash_says_whether_it_takes_pastes() {
     assert_eq!(session.terminal().prompt_takes_pastes(), version >= 404);
 }
 
+/// PowerShell with a place of its own for its history: what a test types
+/// must not be in the user's.
+fn away_from_the_users_files(command: ShellCommand, name: &str) -> ShellCommand {
+    let dir = std::env::temp_dir().join(format!("woop-pwsh-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create");
+    command
+        // Where Windows keeps the rest of the profile from.
+        .env("USERPROFILE", &dir)
+        .env("HOME", &dir)
+        .env("XDG_DATA_HOME", &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+}
+
+/// What the tests type is not added to the user's own history.
+#[cfg(windows)]
+#[test]
+fn powershell_of_the_tests_keeps_its_history_away_from_the_users() {
+    let command = ShellCommand::new("powershell.exe").arg("-NoProfile");
+    let mut session = start(away_from_the_users_files(command, "5"));
+    run_block(
+        &mut session,
+        "(Get-PSReadLineOption).HistorySavePath.Contains('woop-pwsh-')",
+    );
+    let screen = session.terminal().screen_text();
+    assert!(
+        screen.lines().any(|line| line.trim_end() == "True"),
+        "{screen}"
+    );
+}
+
 /// PowerShell 7, where it is installed: every runner of CI has it.
 fn pwsh() -> Option<ShellCommand> {
     let name = if cfg!(windows) { "pwsh.exe" } else { "pwsh" };
@@ -442,7 +503,8 @@ fn pwsh() -> Option<ShellCommand> {
     }
     let command = ShellCommand::new(name).arg("-NoLogo");
     // Its first start would look for news of it.
-    Some(command.env("POWERSHELL_UPDATECHECK", "Off"))
+    let command = command.env("POWERSHELL_UPDATECHECK", "Off");
+    Some(away_from_the_users_files(command, "7"))
 }
 
 #[test]
