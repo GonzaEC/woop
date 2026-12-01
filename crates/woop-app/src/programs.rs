@@ -3,9 +3,9 @@
 //! answer.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use woop_config::Agent;
 use woop_term::ShellCommand;
@@ -15,11 +15,19 @@ use crate::bounded;
 /// How long the window waits for a program to be found.
 const LIMIT: Duration = Duration::from_secs(1);
 
+/// How long after a search took too long no other is tried.
+const PAUSE: Duration = Duration::from_secs(10);
+
+/// What a search gave: `None` if it took too long.
+type Answer<T> = Option<Option<T>>;
+
 /// The programs found since the configuration was read.
 #[derive(Debug, Default)]
 pub struct Programs {
     found: HashMap<OsString, PathBuf>,
     default: Option<ShellCommand>,
+    /// When a search last took too long.
+    slow: Option<Instant>,
 }
 
 impl Programs {
@@ -28,20 +36,49 @@ impl Programs {
         *self = Self::default();
     }
 
+    /// Forgets `program`, which did not start.
+    pub fn forget_one(&mut self, program: &OsStr) {
+        self.found.remove(program);
+        self.found.retain(|_, path| path.as_os_str() != program);
+        if self
+            .default
+            .as_ref()
+            .is_some_and(|shell| shell.program == program)
+        {
+            self.default = None;
+        }
+    }
+
+    /// Looks for something, unless another search just took too long: with
+    /// a drive that does not answer, each would make the window wait again.
+    fn search<T>(&mut self, now: Instant, find: impl FnOnce() -> Answer<T>) -> Answer<T> {
+        if self
+            .slow
+            .is_some_and(|slow| now.saturating_duration_since(slow) < PAUSE)
+        {
+            return None;
+        }
+        let answer = find();
+        self.slow = answer.is_none().then_some(now);
+        answer
+    }
+
     /// `command` with its program by its full path, or why not.
     pub fn resolve(&mut self, command: ShellCommand) -> Result<ShellCommand, String> {
-        self.resolve_with(command, |program| {
+        self.resolve_with(command, Instant::now(), |program| {
             let program = program.to_owned();
-            bounded::within(LIMIT, move || woop_term::find_program(&program))
+            bounded::within(&bounded::PROGRAMS, LIMIT, move || {
+                woop_term::find_program(&program)
+            })
         })
     }
 
-    /// [`Programs::resolve`] with what looks for a program: `None` if it
-    /// took too long.
+    /// [`Programs::resolve`] with the time and what looks for a program.
     fn resolve_with(
         &mut self,
         mut command: ShellCommand,
-        find: impl FnOnce(&str) -> Option<Option<PathBuf>>,
+        now: Instant,
+        find: impl FnOnce(&str) -> Answer<PathBuf>,
     ) -> Result<ShellCommand, String> {
         if Path::new(&command.program).is_absolute() {
             return Ok(command);
@@ -51,32 +88,51 @@ impl Programs {
             return Ok(command);
         }
         let shown = command.program.to_string_lossy().into_owned();
-        let path = match command.program.to_str().map(find) {
-            Some(Some(Some(path))) => path,
-            Some(None) => return Err(format!("looking for `{shown}` in PATH took too long")),
-            _ => return Err(format!("`{shown}` was not found in PATH")),
+        let answer = match command.program.to_str() {
+            Some(program) => self.search(now, || find(program)),
+            None => Some(None),
+        };
+        let path = match answer {
+            Some(Some(path)) => path,
+            Some(None) => return Err(format!("`{shown}` was not found in PATH")),
+            None => return Err(format!("looking for `{shown}` in PATH took too long")),
         };
         self.found.insert(command.program, path.clone());
         command.program = path.into();
         Ok(command)
     }
 
-    /// The user's usual shell, or the system's own if it is not found in
-    /// time, so that the window is never left without one.
-    pub fn default_shell(&mut self) -> ShellCommand {
-        let find = || {
-            let mut command = ShellCommand::default_shell();
-            let program = command.program.to_str()?;
-            command.program = woop_term::find_program(program)?.into();
-            Some(command)
-        };
-        self.default
-            .get_or_insert_with(|| {
-                bounded::within(LIMIT, find)
-                    .flatten()
-                    .unwrap_or_else(system_shell)
+    /// The user's usual shell, or if it is not found in time the system's
+    /// own, so that the window is never left without one; then also why.
+    pub fn default_shell(&mut self) -> (ShellCommand, Option<String>) {
+        self.default_shell_with(Instant::now(), || {
+            bounded::within(&bounded::PROGRAMS, LIMIT, || {
+                let mut command = ShellCommand::default_shell();
+                let program = command.program.to_str()?;
+                command.program = woop_term::find_program(program)?.into();
+                Some(command)
             })
-            .clone()
+        })
+    }
+
+    fn default_shell_with(
+        &mut self,
+        now: Instant,
+        find: impl FnOnce() -> Answer<ShellCommand>,
+    ) -> (ShellCommand, Option<String>) {
+        if let Some(known) = &self.default {
+            return (known.clone(), None);
+        }
+        let why = match self.search(now, find) {
+            Some(Some(shell)) => {
+                self.default = Some(shell.clone());
+                return (shell, None);
+            }
+            Some(None) => "your usual shell was not found",
+            None => "looking for your usual shell took too long",
+        };
+        // Not kept: it is looked for again for the next session.
+        (system_shell(), Some(why.to_owned()))
     }
 }
 
@@ -122,37 +178,70 @@ mod tests {
 
     #[test]
     fn a_program_is_looked_for_once() {
+        let now = Instant::now();
         let mut programs = Programs::default();
         let command = || ShellCommand::new("fish").arg("-l");
-        let found = programs.resolve_with(command(), |name| {
+        let found = programs.resolve_with(command(), now, |name| {
             assert_eq!(name, "fish");
             Some(Some(path("fish")))
         });
         let found = found.expect("found");
         assert_eq!(found.program, path("fish").into_os_string());
         assert_eq!(found.args, command().args);
-        let never = |_: &str| -> Option<Option<PathBuf>> { panic!("looked for again") };
-        let again = programs.resolve_with(command(), never).expect("known");
+        let never = |_: &str| -> Answer<PathBuf> { panic!("looked for again") };
+        let again = programs.resolve_with(command(), now, never).expect("known");
         assert_eq!(again.program, found.program);
         // A full path needs no looking.
-        assert!(programs.resolve_with(found, never).is_ok());
-        programs.forget();
-        let gone = programs.resolve_with(command(), |_| Some(None));
-        assert!(gone.expect_err("gone").contains("not found"));
+        assert!(programs.resolve_with(found.clone(), now, never).is_ok());
+        // It did not start: by its name or by its path, it is looked for.
+        for program in [OsString::from("fish"), found.program] {
+            programs.forget_one(&program);
+            let gone = programs.resolve_with(command(), now, |_| Some(None));
+            assert!(gone.expect_err("gone").contains("not found"));
+            let back = programs.resolve_with(command(), now, |_| Some(Some(path("fish"))));
+            assert!(back.is_ok());
+        }
     }
 
     #[test]
-    fn a_search_that_takes_too_long_is_told_and_not_remembered() {
+    fn after_a_slow_search_the_window_does_not_wait_again_at_once() {
+        let now = Instant::now();
         let mut programs = Programs::default();
-        let slow = programs.resolve_with(ShellCommand::new("sh"), |_| None);
+        let sh = || ShellCommand::new("sh");
+        let slow = programs.resolve_with(sh(), now, |_| None);
         assert!(slow.expect_err("slow").contains("too long"));
-        let later = programs.resolve_with(ShellCommand::new("sh"), |_| Some(Some(path("sh"))));
+        let never = |_: &str| -> Answer<PathBuf> { panic!("waited again") };
+        let soon = programs.resolve_with(sh(), now + PAUSE / 2, never);
+        assert!(soon.expect_err("slow").contains("too long"));
+        let (_, why) = programs.default_shell_with(now + PAUSE / 2, || panic!("waited again"));
+        assert!(why.is_some());
+        let later = programs.resolve_with(sh(), now + PAUSE, |_| Some(Some(path("sh"))));
         assert!(later.is_ok());
     }
 
     #[test]
+    fn a_shell_in_place_of_the_usual_one_is_told_and_not_kept() {
+        let now = Instant::now();
+        for answer in [None, Some(None)] {
+            let mut programs = Programs::default();
+            let (shell, why) = programs.default_shell_with(now, || answer);
+            assert_eq!(shell, system_shell());
+            assert!(why.is_some());
+            let usual = ShellCommand::new(path("usual"));
+            let later = now + PAUSE;
+            let found = programs.default_shell_with(later, || Some(Some(usual.clone())));
+            assert_eq!(found, (usual.clone(), None));
+            let known = programs.default_shell_with(later, || panic!("looked for again"));
+            assert_eq!(known, (usual.clone(), None));
+            programs.forget_one(&usual.program);
+            let (_, why) = programs.default_shell_with(later, || Some(None));
+            assert!(why.is_some(), "it did not start");
+        }
+    }
+
+    #[test]
     fn there_is_always_a_shell_by_its_full_path() {
-        let shell = Programs::default().default_shell();
+        let (shell, _) = Programs::default().default_shell();
         assert!(Path::new(&shell.program).is_absolute(), "{shell:?}");
         let shell = system_shell();
         assert!(Path::new(&shell.program).is_file(), "{shell:?}");

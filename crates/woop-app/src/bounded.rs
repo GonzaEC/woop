@@ -10,7 +10,11 @@ use std::time::Duration;
 /// asked, so that a dead drive cannot collect threads without end.
 const MAX_THREADS: usize = 16;
 
-static THREADS: AtomicUsize = AtomicUsize::new(0);
+/// Directories and programs are counted apart, so that a drive that does
+/// not answer for one does not keep the others from being asked about.
+pub static DIRECTORIES: AtomicUsize = AtomicUsize::new(0);
+/// See [`DIRECTORIES`].
+pub static PROGRAMS: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts a thread for as long as it runs, however it ends.
 struct Running(&'static AtomicUsize);
@@ -33,13 +37,6 @@ impl Drop for Running {
 /// What `work` gives, unless it takes longer than `limit`: then it goes on
 /// alone, and what it gives is lost.
 pub fn within<T: Send + 'static>(
-    limit: Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    run(&THREADS, limit, work)
-}
-
-fn run<T: Send + 'static>(
     count: &'static AtomicUsize,
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
@@ -70,25 +67,25 @@ mod tests {
         for _ in 0..MAX_THREADS * 3 {
             let (release, wait) = mpsc::channel::<()>();
             stuck.push(release);
-            assert_eq!(run(&COUNT, soon, move || wait.recv().is_ok()), None);
+            assert_eq!(within(&COUNT, soon, move || wait.recv().is_ok()), None);
             assert!(COUNT.load(Ordering::Acquire) <= MAX_THREADS);
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(COUNT.load(Ordering::Acquire), MAX_THREADS);
-        assert_eq!(run(&COUNT, soon, || 1), None, "all of them are stuck");
+        assert_eq!(within(&COUNT, soon, || 1), None, "all of them are stuck");
         // They are counted until they end.
         drop(stuck);
         let deadline = Instant::now() + Duration::from_secs(5);
         while COUNT.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
             std::thread::sleep(soon);
         }
-        assert_eq!(run(&COUNT, Duration::from_secs(5), || 1), Some(1));
+        assert_eq!(within(&COUNT, Duration::from_secs(5), || 1), Some(1));
     }
 
     #[test]
     fn work_that_panics_gives_nothing_and_is_not_counted() {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let gave: Option<()> = run(&COUNT, Duration::from_secs(5), || panic!("on purpose"));
+        let gave: Option<()> = within(&COUNT, Duration::from_secs(5), || panic!("on purpose"));
         assert_eq!(gave, None);
         let deadline = Instant::now() + Duration::from_secs(5);
         while COUNT.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
