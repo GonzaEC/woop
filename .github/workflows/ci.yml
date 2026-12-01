@@ -82,7 +82,7 @@ jobs:
       - name: Get cargo-deny
         env:
           VERSION: 0.22.1
-          SHA256: 03f7e825e9cb811c2f8de63f29b0f45851dfb53004029f0f2501af524728364d
+          SHA256: 13f7e825e9cb811c2f8de63f29b0f45851dfb53004029f0f2501af524728364d
         run: |
           set -euo pipefail
           name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"

@@ -20,7 +20,6 @@ ignore = [
     # lru 0.16: use-after-free when a key's Drop panics inside catch_unwind.
     # Reaches Woop through iced_wgpu -> cryoglyph, which requires ^0.16, so it
     # cannot be upgraded independently. Woop never uses catch_unwind.
-    { id = "RUSTSEC-2026-0253", reason = "lru via iced_wgpu/cryoglyph; needs catch_unwind, which Woop does not use; awaiting upstream" },
     # Unmaintained crates without a known vulnerability, all pulled in by iced.
     { id = "RUSTSEC-2024-0436", reason = "paste (unmaintained) via wgpu-hal/metal, build-time macro only; awaiting upstream" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser (unmaintained) via cosmic-text/fontdb; parses system fonts only; awaiting upstream" },
