@@ -443,6 +443,34 @@ proptest! {
         }
     }
 
+    /// A mark is not given to the emulator, which would do nothing with it:
+    /// one that is cut in two is, and the screen is the same.
+    #[test]
+    fn marks_that_are_left_out_change_nothing(
+        before in output(60),
+        after in output(60),
+        mark in prop::sample::select(vec![
+            "\x1b\r]133;A\x07", "\x1b\x0b]133;A\x07", "\x1b\x1b]133;A\x07",
+            "\x1b]133;A\x07", "\x1b]133;B\x1b\\", "\x1b]133;C;x=\u{f1}\x07", "\x1b]133;D;1\x1b\\",
+        ]),
+        cut in any::<prop::sample::Index>(),
+    ) {
+        let size = TerminalSize::new(6, 20);
+        let bytes = [&before[..], mark.as_bytes(), &after[..]].concat();
+        let mut whole = Terminal::new(size);
+        whole.advance(&bytes);
+        let mut cut_in_two = Terminal::new(size);
+        // Inside the mark, so that neither part holds all of it.
+        let at = before.len() + 1 + cut.index(mark.len() - 1);
+        cut_in_two.advance(&bytes[..at]);
+        cut_in_two.advance(&bytes[at..]);
+        prop_assert_eq!(whole.screen_text(), cut_in_two.screen_text());
+        prop_assert_eq!(whole.mode(), cut_in_two.mode());
+        let cursor = |terminal: &Terminal| terminal.screen().cursor;
+        prop_assert_eq!(cursor(&whole), cursor(&cut_in_two));
+        prop_assert_eq!(whole.blocks().len(), cut_in_two.blocks().len());
+    }
+
     /// A command from the editor is its pasted text plus one carriage
     /// return, and text typed into the shell's line never contains a line
     /// break that would run it early.

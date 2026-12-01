@@ -32,10 +32,6 @@ const BYTES_PER_PUMP: usize = 128 * 1024;
 /// a microsecond each.
 const TIME_PER_PUMP: Duration = Duration::from_millis(4);
 
-/// The same for a session that is not shown. Each flooding session takes
-/// this at every frame, however many there are.
-const TIME_PER_HIDDEN_PUMP: Duration = Duration::from_millis(1);
-
 /// Output is applied in pieces of at most this size, between which the time
 /// is looked at.
 const PIECE: usize = 1024;
@@ -291,10 +287,10 @@ impl Session {
     }
 
     /// Applies output received so far to the terminal, like
-    /// [`Session::pump`], of a session that is not shown: in less time, so
-    /// that many of them leave some for the one that is.
-    pub fn pump_hidden(&mut self) -> Result<Vec<TerminalEvent>> {
-        self.pump_for(TIME_PER_HIDDEN_PUMP)
+    /// [`Session::pump`], in at most about `limit`: many sessions that print
+    /// at once share the time there is.
+    pub fn pump_within(&mut self, limit: Duration) -> Result<Vec<TerminalEvent>> {
+        self.pump_for(limit.min(TIME_PER_PUMP))
     }
 
     /// Processes output until `condition` holds or `timeout` elapses.

@@ -14,8 +14,8 @@ use alacritty_terminal::vte::ansi::{Handler, NamedPrivateMode, Processor, Timeou
 
 use crate::blocks::{self, Block, BlockList, BlockRows, ViewLine};
 use crate::guard::Guard;
-use crate::marks::{Mark, MarkScanner};
-use crate::screen::Screen;
+use crate::marks::{Found as FoundMark, Mark, MarkScanner};
+use crate::screen::{Cell, Screen};
 use crate::search::{Found, Matcher, Query};
 use crate::selection::{SelectionKind, SelectionPoint};
 use crate::shell_integration::MarkToken;
@@ -163,6 +163,8 @@ pub struct Terminal {
     current_directory: Option<String>,
     /// The lines of the summary a selection started on.
     fold_selected: Option<(i32, i32, usize)>,
+    /// Lines of scrollback kept, at least.
+    history_lines: usize,
     /// The line a selection started on, and how long the history was.
     selected_from: Option<(i32, usize)>,
 }
@@ -260,6 +262,7 @@ impl Terminal {
             command_running: false,
             current_directory: None,
             fold_selected: None,
+            history_lines: HISTORY_LINES,
             selected_from: None,
         }
     }
@@ -289,8 +292,23 @@ impl Terminal {
         let mut start = 0;
         let marks = self.marks.scan(bytes);
         let mut places = self.marks.take_places().into_iter();
-        for (end, mark) in marks {
-            self.feed(&bytes[start..end]);
+        for FoundMark {
+            end,
+            mark,
+            start: from,
+        } in marks
+        {
+            match from {
+                // The emulator does nothing with a mark but write it down
+                // for a message that nobody reads. It is given an empty
+                // sequence instead, which ends what came before it and
+                // leaves it in the same state.
+                Some(from) if from >= start => {
+                    self.feed(&bytes[start..from]);
+                    self.parser.advance(&mut self.term, b"\x1b\\");
+                }
+                _ => self.feed(&bytes[start..end]),
+            }
             // Taken also where no block is kept, so they stay in step.
             let place = match mark {
                 Mark::PromptStart => places.next().flatten(),
@@ -399,15 +417,22 @@ impl Terminal {
         } else if history > self.history {
             self.blocks.history_grew(&self.term, history - self.history);
         }
-        if history > HISTORY_LINES + TRIM_SLACK {
-            let excess = history - HISTORY_LINES;
+        if history > self.history_lines + TRIM_SLACK {
+            let excess = history - self.history_lines;
             let removed = blocks::line_starts_in_top_rows(&self.term, excess);
             let grid = self.term.grid_mut();
-            grid.update_history(HISTORY_LINES);
+            grid.update_history(self.history_lines);
             grid.update_history(EMULATOR_HISTORY);
             self.blocks.remove_top_lines(removed);
         }
         self.history = self.term.grid().history_size();
+    }
+
+    /// Keeps about `lines` of scrollback from now on, and never more than
+    /// 10,000. What is more than that is forgotten at once.
+    pub fn set_history_lines(&mut self, lines: usize) {
+        self.history_lines = lines.min(HISTORY_LINES);
+        self.update_history(false);
     }
 
     /// From now on, accepts only shell integration marks that carry `token`
@@ -543,8 +568,19 @@ impl Terminal {
 
     /// Returns a snapshot of the visible screen, for rendering.
     pub fn screen(&self) -> Screen {
+        self.snapshot(Vec::new())
+    }
+
+    /// Replaces `screen` with a snapshot of the visible screen, using its
+    /// memory.
+    pub fn screen_into(&self, screen: &mut Screen) {
+        *screen = self.snapshot(std::mem::take(&mut screen.cells));
+    }
+
+    fn snapshot(&self, cells: Vec<Cell>) -> Screen {
         let view = self.view();
-        let mut screen = Screen::from_view(&self.term, &view, usize::from(self.size.cols));
+        let cols = usize::from(self.size.cols);
+        let mut screen = Screen::from_view(&self.term, &view, cols, cells);
         if !self.term.mode().contains(TermMode::ALT_SCREEN) {
             screen.blocks = self.blocks.visible(&self.term, &view);
             screen.awaiting_command = self.blocks.awaiting_command(&self.term);
@@ -831,6 +867,7 @@ impl Terminal {
             &self.term,
             &view,
             usize::from(self.size.cols),
+            Vec::new(),
         ))
     }
 
@@ -1473,6 +1510,55 @@ mod tests {
         assert_eq!(input(&terminal), Some((0, 5)));
         terminal.advance(b"\x1b[1;1Hprogress 50%");
         assert_eq!(input(&terminal), None);
+    }
+
+    #[test]
+    fn the_history_kept_can_be_made_shorter_and_longer_again() {
+        let mut terminal = Terminal::new(TerminalSize::new(5, 20));
+        let lines = |terminal: &Terminal| terminal.history_size();
+        terminal.advance("x\r\n".repeat(8_000).as_bytes());
+        terminal.set_history_lines(1_000);
+        assert_eq!(lines(&terminal), 1_000);
+        terminal.advance("x\r\n".repeat(5_000).as_bytes());
+        assert!(lines(&terminal) <= 1_000 + TRIM_SLACK);
+        terminal.set_history_lines(1_000_000);
+        terminal.advance("x\r\n".repeat(30_000).as_bytes());
+        assert!((HISTORY_LINES..=HISTORY_LINES + TRIM_SLACK).contains(&lines(&terminal)));
+        // On the other screen it waits: the history is hidden.
+        terminal.advance(b"\x1b[?1049h");
+        terminal.set_history_lines(2_000);
+        terminal.advance(b"\x1b[?1049lx");
+        assert!(lines(&terminal) <= 2_000 + TRIM_SLACK);
+        // Blocks stay where they are.
+        let mut terminal = Terminal::new(TerminalSize::new(5, 20));
+        terminal.advance("x\r\n".repeat(3_000).as_bytes());
+        terminal
+            .advance(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+        terminal.set_history_lines(1_000);
+        let id = terminal.blocks()[0].id();
+        assert_eq!(terminal.block_command(id).as_deref(), Some("ls"));
+        assert_eq!(terminal.screen().blocks[0].prompt_row, Some(2));
+    }
+
+    #[test]
+    fn a_snapshot_that_uses_the_memory_of_another_is_the_same() {
+        let mut terminal = Terminal::new(TerminalSize::new(5, 20));
+        terminal.advance("\x1b[41mred e\u{301}\x1b[0m 日本\r\n".as_bytes());
+        let mut screen = terminal.screen();
+        for output in [
+            "\x1b[2J\x1b[Hshort",
+            "\x1b[?25l",
+            "\x1b[?1049h\x1b[42mother",
+        ] {
+            terminal.advance(output.as_bytes());
+            terminal.screen_into(&mut screen);
+            assert_eq!(screen, terminal.screen());
+        }
+        for size in [TerminalSize::new(9, 7), TerminalSize::new(2, 60)] {
+            terminal.resize(size);
+            terminal.screen_into(&mut screen);
+            assert_eq!(screen, terminal.screen());
+        }
     }
 
     #[test]

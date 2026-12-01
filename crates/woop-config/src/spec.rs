@@ -28,6 +28,9 @@ const MAX_NESTING: usize = 24;
 /// Most specification files read from the user's directory.
 const MAX_FILES: usize = 256;
 
+/// Most bytes read in all from them.
+const MAX_TOTAL: usize = 4 * 1024 * 1024;
+
 /// A command, or one of its subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Command {
@@ -153,10 +156,20 @@ pub fn load_dir(dir: &Path) -> (Vec<Command>, Vec<ConfigError>) {
     files.sort();
     files.truncate(MAX_FILES);
     let mut specs = Vec::new();
+    let mut total = 0;
     for file in files {
         let shown = file.display().to_string();
         match crate::read_private(&file) {
-            Ok(Some(text)) => match parse(&text) {
+            Ok(Some(text)) if text.len() > MAX_TOTAL - total => {
+                errors.push(ConfigError::Invalid(format!(
+                    "{shown}: the specifications are too large together"
+                )));
+                break;
+            }
+            Ok(Some(text)) => match parse({
+                total += text.len();
+                &text
+            }) {
                 Ok(spec) => specs.push(spec),
                 Err(ConfigError::Invalid(message)) => {
                     errors.push(ConfigError::Invalid(format!("{shown}: {message}")));
@@ -501,6 +514,31 @@ mod tests {
         }
         let long = format!("name = \"{}\"", "x".repeat(MAX_NAME_CHARS + 1));
         assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn files_that_are_too_large_together_are_told() {
+        let dir = std::env::temp_dir().join(format!("woop-specs-total-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create");
+        let filler = format!("# {}\n", "x".repeat(60_000));
+        for index in 0..80 {
+            let text = format!("name = \"tool{index}\"\n{filler}");
+            std::fs::write(dir.join(format!("{index:02}.toml")), text).expect("write");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = |mode| std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&dir, private(0o700)).expect("chmod");
+            for entry in std::fs::read_dir(&dir).expect("list").flatten() {
+                std::fs::set_permissions(entry.path(), private(0o600)).expect("chmod");
+            }
+        }
+        let (specs, errors) = load_dir(&dir);
+        assert_eq!(specs.len(), 69, "as many as fit in 4 MiB");
+        assert_eq!(errors.len(), 1);
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod gate;
 mod glyphs;
 mod history;
 mod ime;
+mod keeper;
 mod keys;
 mod lookup;
 mod notify;
@@ -120,6 +121,8 @@ pub enum Message {
     BlocksFailed(bool),
     /// A click outside the list of commands.
     BlocksClose,
+    /// The next session of the last run is opened.
+    RestoreNext,
     /// A key was pressed while the question about a paste is open; whether it
     /// is held down.
     PasteKey(keyboard::Key, bool),
@@ -261,6 +264,47 @@ struct SessionMenu {
     confirm: bool,
 }
 
+/// Which panes print now, to share among them the time that is not for the
+/// one with the focus (ADR 0054).
+#[derive(Debug, Default)]
+struct Printing(Vec<(PaneId, std::time::Instant)>);
+
+impl Printing {
+    /// Time of each round for panes without the focus, together.
+    const TOGETHER: std::time::Duration = std::time::Duration::from_millis(4);
+
+    /// How long one that is not shown may take, whatever the others do.
+    const HIDDEN: std::time::Duration = std::time::Duration::from_millis(1);
+
+    /// Pane `id` printed: how long applying it may take.
+    fn limit(
+        &mut self,
+        id: PaneId,
+        focused: bool,
+        shown: bool,
+        now: std::time::Instant,
+    ) -> std::time::Duration {
+        const RECENT: std::time::Duration = std::time::Duration::from_millis(100);
+        if focused {
+            return Self::TOGETHER;
+        }
+        self.0
+            .retain(|&(one, at)| one != id && now.saturating_duration_since(at) < RECENT);
+        self.0.push((id, now));
+        let each = Self::TOGETHER / u32::try_from(self.0.len()).unwrap_or(u32::MAX);
+        if shown { each } else { each.min(Self::HIDDEN) }
+    }
+}
+
+/// Lines of scrollback each pane keeps, when there are panes of these
+/// columns: together about as many cells as six full ones of 200 columns
+/// (some 300 MB). Never less than 1,000.
+fn history_lines(columns: impl Iterator<Item = u16>) -> usize {
+    const CELLS: usize = 12_000_000;
+    let columns: usize = columns.map(|columns| usize::from(columns.max(1))).sum();
+    (CELLS / columns.max(1)).clamp(1_000, 10_000)
+}
+
 /// How long no key reaches a pane after the one that was typed into ended by
 /// itself.
 const QUIET: std::time::Duration = std::time::Duration::from_millis(700);
@@ -357,6 +401,17 @@ struct Woop {
     quiet_until: Option<std::time::Instant>,
     /// What is shown in its place was not drawn yet: the time runs from then.
     quiet_unseen: bool,
+    /// The panes that print now.
+    printing: Printing,
+    /// Writes what is remembered.
+    keeper: keeper::Keeper,
+    /// Sessions of the last run still to be opened, with their place among
+    /// them, the next one last.
+    to_open: Vec<(usize, woop_config::state::Tab)>,
+    /// Their directories that are still there.
+    there: HashSet<std::path::PathBuf>,
+    /// For each session opened again, its place among those.
+    opened_from: HashMap<u64, usize>,
     /// When that ends however long keys go on coming.
     quiet_last: Option<std::time::Instant>,
     /// Where the programs of sessions are.
@@ -424,6 +479,11 @@ impl Woop {
             held: Vec::new(),
             quiet_until: None,
             quiet_unseen: false,
+            printing: Printing::default(),
+            keeper: keeper::Keeper::default(),
+            to_open: Vec::new(),
+            there: HashSet::new(),
+            opened_from: HashMap::new(),
             quiet_last: None,
             programs: programs::Programs::default(),
             notified: None,
@@ -520,6 +580,11 @@ impl Woop {
     fn update(&mut self, message: Message) -> Task<Message> {
         self.look();
         let task = self.handle(message);
+        // Panes that open, close or change size share what is kept.
+        let kept = history_lines(self.panes.values().map(|pane| pane.size().cols));
+        for pane in self.panes.values_mut() {
+            pane.keep_history(kept);
+        }
         // A list of completions does not outlive the focus of its pane.
         let focused = self.focused();
         if focused != self.had_focus {
@@ -967,14 +1032,14 @@ impl Woop {
     /// Remembers the sessions and the window.
     fn remember(&mut self) {
         // Nothing was opened yet: what the last run left is still right.
-        if self.output.is_none() {
+        // While some wait to be opened, too.
+        if self.output.is_none() || !self.to_open.is_empty() {
             return;
         }
         self.remembered = self.shape();
-        if let Some(path) = woop_config::state::path()
-            && let Err(error) = woop_config::state::save(&path, &self.state())
-        {
-            eprintln!("woop: {error}");
+        if let Some(path) = woop_config::state::path() {
+            let state = self.state();
+            self.keeper.keep(path, state);
         }
     }
 
@@ -984,48 +1049,82 @@ impl Woop {
         (self.tabs.len(), self.panes.len(), self.sidebar_open)
     }
 
-    /// Opens the sessions of the last run, or one if there were none. What
-    /// cannot be opened again is left out.
+    /// Opens the sessions of the last run, or one if there were none: the
+    /// one that was shown first, and the rest one at a time. What cannot be
+    /// opened again is left out.
     fn restore(&mut self) -> Task<Message> {
         let state = std::mem::take(&mut self.restoring);
         let mut wanted = Vec::new();
         for tab in &state.tabs {
             directories(&tab.layout, &mut wanted);
         }
-        let there = still_there(wanted);
-        let mut tasks = Vec::new();
-        for tab in &state.tabs {
-            let mut first = None;
-            let Some(layout) = self.restore_layout(&tab.layout, &there, &mut tasks, &mut first)
-            else {
-                continue;
-            };
-            let grid = pane_grid::State::with_configuration(layout);
-            let Some(id) = first else {
-                continue;
-            };
-            let Some(focus) = grid
-                .iter()
-                .find(|&(_, &pane)| pane == id)
-                .map(|(&at, _)| at)
-            else {
-                continue;
-            };
-            self.tabs.push(Tab {
-                id,
-                grid,
-                focus,
-                kind: SessionKind::Terminal,
-                name: tab.name.clone(),
-            });
-        }
-        if self.tabs.is_empty() {
-            tasks.push(self.new_tab());
-        } else {
-            self.active = state.active.min(self.tabs.len() - 1);
-            tasks.push(self.focus_current());
+        self.there = still_there(wanted);
+        let shown = state.active.min(state.tabs.len().saturating_sub(1));
+        self.to_open = state.tabs.into_iter().enumerate().rev().collect();
+        if let Some(at) = self.to_open.iter().position(|&(place, _)| place == shown) {
+            let first = self.to_open.remove(at);
+            self.to_open.push(first);
         }
         self.remembered = self.shape();
+        self.restore_next()
+    }
+
+    /// Opens the next session of the last run, and then asks for another.
+    fn restore_next(&mut self) -> Task<Message> {
+        let Some((place, tab)) = self.to_open.pop() else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        let mut first = None;
+        let there = std::mem::take(&mut self.there);
+        let layout = self.restore_layout(&tab.layout, &there, &mut tasks, &mut first);
+        self.there = there;
+        let grid = layout.map(pane_grid::State::with_configuration);
+        let opened = grid.zip(first).and_then(|(grid, id)| {
+            let focus = grid
+                .iter()
+                .find(|&(_, &pane)| pane == id)
+                .map(|(&at, _)| at);
+            let focus = focus?;
+            Some((grid, id, focus))
+        });
+        if let Some((grid, id, focus)) = opened {
+            // After those that were before it; the user may have opened or
+            // closed others meanwhile.
+            let before = |tab: &Tab| self.opened_from.get(&tab.id).is_some_and(|&at| at < place);
+            let index = self
+                .tabs
+                .iter()
+                .rposition(before)
+                .map_or(0, |last| last + 1);
+            if !self.tabs.is_empty() && index <= self.active {
+                self.active += 1;
+            }
+            self.opened_from.insert(id, place);
+            self.tabs.insert(
+                index,
+                Tab {
+                    id,
+                    grid,
+                    focus,
+                    kind: SessionKind::Terminal,
+                    name: tab.name,
+                },
+            );
+            if self.tabs.len() == 1 {
+                tasks.push(self.focus_current());
+            }
+        }
+        if self.to_open.is_empty() {
+            self.opened_from.clear();
+            self.there.clear();
+            if self.tabs.is_empty() {
+                tasks.push(self.new_tab());
+            }
+            self.remembered = self.shape();
+        } else {
+            tasks.push(Task::done(Message::RestoreNext));
+        }
         Task::batch(tasks)
     }
 
@@ -1285,11 +1384,14 @@ impl Woop {
             }
             Message::Output(id) => {
                 let shown = self.is_shown(id);
+                let limit = self
+                    .printing
+                    .limit(id, self.focused() == Some(id), shown, now);
                 let Some(pane) = self.panes.get_mut(&id) else {
                     return Task::none();
                 };
                 let task = pane
-                    .process_output(shown)
+                    .process_output(shown, limit)
                     .map(move |m| Message::Pane(id, m));
                 // A pane closes when its shell exits.
                 if pane.is_closed() {
@@ -1414,6 +1516,7 @@ impl Woop {
                 }
             }
             Message::BlocksClose => return self.close_blocks(None),
+            Message::RestoreNext => return self.restore_next(),
             Message::PasteKey(key, repeat) => return self.paste_key(&key, repeat),
             Message::PasteConfirm => {
                 // A double click may land on the button as it appears.
@@ -1468,6 +1571,7 @@ impl Woop {
             }
             Message::WindowClose => {
                 self.remember();
+                self.keeper.finish();
                 return iced::exit();
             }
             Message::SearchKey(key, modifiers, text) => {
@@ -2594,6 +2698,11 @@ impl Woop {
         task
     }
 
+    /// There are no sessions, nor any still to be opened.
+    fn is_over(&self) -> bool {
+        self.tabs.is_empty() && self.to_open.is_empty()
+    }
+
     /// Closes pane `id`, ending its session. Its tab closes with its last
     /// pane, and the window with its last tab.
     fn close_pane(&mut self, id: PaneId) -> Task<Message> {
@@ -2621,8 +2730,14 @@ impl Woop {
             // The last pane of the tab.
             None => {
                 self.tabs.remove(index);
-                if self.tabs.is_empty() {
+                // Others may still be opened.
+                if self.tabs.is_empty() && !self.is_over() {
+                    self.active = 0;
+                    return Task::none();
+                }
+                if self.is_over() {
                     self.remember();
+                    self.keeper.finish();
                     return iced::exit();
                 }
                 self.active = active_after_closing(self.active, index);
@@ -3611,6 +3726,115 @@ mod tests {
         );
         woop.asked_paste = Some(paste::Ask::new(2, "a\nb".into()));
         assert!(woop.written().is_none());
+    }
+
+    #[test]
+    fn panes_without_the_focus_share_their_time() {
+        let mut printing = Printing::default();
+        let now = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let mut limit = |id, focused, shown, now| printing.limit(id, focused, shown, now);
+        assert_eq!(limit(1, true, true, now), ms(4));
+        assert_eq!(limit(2, false, true, now), ms(4));
+        assert_eq!(limit(3, false, true, now), ms(2));
+        // The one with the focus waits for none of them.
+        assert_eq!(limit(1, true, true, now), ms(4));
+        assert_eq!(limit(4, false, false, now), ms(1));
+        for id in 5..42 {
+            limit(id, false, false, now);
+        }
+        assert_eq!(limit(5, false, false, now), ms(4) / 40);
+        // Only those that print now count.
+        assert_eq!(limit(3, false, true, now + ms(200)), ms(4));
+    }
+
+    #[test]
+    fn panes_share_the_history_that_is_kept() {
+        let lines = |panes: usize, columns| history_lines(std::iter::repeat_n(columns, panes));
+        assert_eq!(
+            (lines(0, 200), lines(1, 200), lines(6, 200)),
+            (10_000, 10_000, 10_000)
+        );
+        assert_eq!((lines(12, 200), lines(40, 100)), (5_000, 3_000));
+        assert_eq!((lines(500, 500), lines(3, 0)), (1_000, 10_000));
+        // Given to every pane when one opens, and back when it closes.
+        let mut woop = agent_beside_a_shell();
+        let kept = |woop: &Woop, id| woop.panes[&id].history_for_tests();
+        for id in 10..400 {
+            let pane = some_pane(id);
+            woop.panes.insert(id, pane);
+            if woop.panes.len() > 12 {
+                break;
+            }
+        }
+        for pane in woop.panes.values_mut() {
+            drop(pane.update(
+                pane::Message::Resized(TerminalSize::new(5, 1_000)),
+                &mut History::default(),
+            ));
+        }
+        drop(woop.update(Message::Frame));
+        assert_eq!((kept(&woop, 0), kept(&woop, 10)), (1_000, 1_000));
+        // One more, when all are at the least there is.
+        woop.panes.insert(500, some_pane(500));
+        drop(woop.update(Message::Frame));
+        assert_eq!(kept(&woop, 500), 1_000);
+        woop.panes.retain(|&id, _| id < 2);
+        drop(woop.update(Message::Frame));
+        assert_eq!(kept(&woop, 0), 6_000);
+    }
+
+    #[test]
+    fn sessions_are_opened_again_one_at_a_time_and_in_their_order() {
+        let tab = |name: &str| woop_config::state::Tab {
+            name: Some(name.to_owned()),
+            layout: Layout::Pane(None),
+        };
+        let names = |woop: &Woop| -> Vec<String> {
+            woop.tabs
+                .iter()
+                .filter_map(|tab| tab.name.clone())
+                .collect()
+        };
+        let open = |active| {
+            let mut woop = Woop::new();
+            let (sender, _) = mpsc::unbounded();
+            woop.output = Some(sender);
+            woop.restoring = State {
+                tabs: ["a", "b", "c", "d"].map(tab).to_vec(),
+                active,
+                ..State::default()
+            };
+            drop(woop.restore());
+            woop
+        };
+        let mut woop = open(2);
+        // The one that was shown comes first, and nothing is remembered yet.
+        assert_eq!((names(&woop), woop.active), (vec!["c".to_owned()], 0));
+        let mut opened = Vec::new();
+        while !woop.to_open.is_empty() {
+            drop(woop.update(Message::RestoreNext));
+            assert_eq!(woop.tabs[woop.active].name.as_deref(), Some("c"));
+            opened.push(names(&woop).concat());
+        }
+        assert_eq!(opened, ["ac", "abc", "abcd"]);
+        assert!(woop.opened_from.is_empty());
+        // It was closed before the others came: they come all the same.
+        let mut woop = open(0);
+        let id = woop.tabs[0].id;
+        drop(woop.close_pane(id));
+        assert!(!woop.is_over(), "the window stays");
+        for _ in 0..3 {
+            drop(woop.update(Message::RestoreNext));
+        }
+        assert_eq!(names(&woop).concat(), "bcd");
+        // None could be opened: there is one anyway.
+        let mut woop = Woop::new();
+        let (sender, _) = mpsc::unbounded();
+        woop.output = Some(sender);
+        drop(woop.restore());
+        drop(woop.update(Message::RestoreNext));
+        assert_eq!(woop.tabs.len(), 1);
     }
 
     #[test]

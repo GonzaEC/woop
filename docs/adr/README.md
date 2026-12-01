@@ -72,3 +72,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0051](0051-close-the-security-list.md) | Close the list of small security items | Accepted |
 | [0052](0052-the-editor-follows-what-is-shown.md) | The editor follows what is shown | Accepted |
 | [0053](0053-what-is-shown-is-what-acts.md) | What is shown is what acts | Accepted |
+| [0054](0054-share-the-time-and-the-memory.md) | Share the time and the memory | Accepted |
