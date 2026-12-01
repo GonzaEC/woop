@@ -260,20 +260,25 @@ fn find_option<'a>(node: &'a Command, globals: &[&'a Opt], name: &str) -> Option
 /// otherwise the first name that matches. Each option is offered once.
 fn options(node: &Command, globals: &[&Opt], request: &PathRequest) -> Vec<Candidate> {
     let prefix = request.word.value.as_str();
-    let mut seen = std::collections::HashSet::new();
+    let mut taken = std::collections::HashSet::new();
     node.options
         .iter()
         .chain(globals.iter().copied())
         .filter_map(|option| {
-            let name = option
+            // Those of an earlier option mean that one.
+            let names: Vec<&str> = option
                 .names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| !taken.contains(name))
+                .collect();
+            taken.extend(names.iter().copied());
+            let name = names
                 .iter()
                 .filter(|name| !prefix.starts_with("--") || name.starts_with("--"))
                 .find(|name| name.starts_with(prefix))?;
-            seen.insert(name.as_str()).then(|| {
-                let label = option.names.join(", ");
-                request.candidate(Kind::Option, &label, name, &option.description)
-            })
+            let label = names.join(", ");
+            Some(request.candidate(Kind::Option, &label, name, &option.description))
         })
         .collect()
 }
@@ -388,6 +393,37 @@ mod tests {
             "#,
         )
         .expect("valid")
+    }
+
+    #[test]
+    fn an_option_hides_only_the_names_it_takes() {
+        let spec = woop_config::spec::parse(
+            r#"
+            name = "gh"
+            options = [{ names = ["-h", "--help"], description = "Help", global = true }]
+            [[subcommands]]
+            name = "login"
+            options = [{ names = ["-h", "--hostname"], description = "Host", args = "text" }]
+            "#,
+        )
+        .expect("valid");
+        let shown = |line: &str| -> Vec<String> {
+            let words = words_before(line, line.len(), Shell::Bash);
+            let word = words.last().expect("word").clone();
+            let request = PathRequest {
+                line: 0,
+                cursor: line.len(),
+                word,
+                shell: Shell::Bash,
+                ignore_case: false,
+                separator: '/',
+            };
+            let mut found = suggest(&spec, &words, &request).candidates;
+            found.drain(..).map(|candidate| candidate.label).collect()
+        };
+        assert_eq!(shown("gh login -"), ["-h, --hostname", "--help"]);
+        assert_eq!(shown("gh login --he"), ["--help"]);
+        assert_eq!(shown("gh login -h"), ["-h, --hostname"]);
     }
 
     fn complete(line: &str) -> Suggestion {

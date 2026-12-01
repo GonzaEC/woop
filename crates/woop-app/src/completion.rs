@@ -10,6 +10,9 @@ use woop_term::shell_integration::Shell;
 /// Most directory entries read for one completion.
 const MAX_ENTRIES: usize = 10_000;
 
+/// Most entries of a directory looked at.
+const MAX_READ: usize = 200_000;
+
 /// Most history commands offered.
 const MAX_HISTORY: usize = 10;
 
@@ -299,25 +302,31 @@ pub struct Entry {
     pub is_dir: bool,
 }
 
-/// Reads up to [`MAX_ENTRIES`] entries of `dir`. Names that are not valid
-/// UTF-8 or that hold control characters are left out. Blocks on file
-/// I/O: run it off the interface thread.
-pub fn list_directory(dir: &Path) -> Vec<Entry> {
+/// Reads the entries of `dir` offered for `prefix`, at most [`MAX_ENTRIES`]
+/// of the first [`MAX_READ`]. Names that are not valid UTF-8 or that hold
+/// control characters are left out. Blocks on file I/O: run it off the
+/// interface thread.
+pub fn list_directory(dir: &Path, prefix: &str, ignore_case: bool) -> Vec<Entry> {
+    list_at_most(dir, prefix, ignore_case, MAX_ENTRIES)
+}
+
+fn list_at_most(dir: &Path, prefix: &str, ignore_case: bool, most: usize) -> Vec<Entry> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     entries
-        .take(MAX_ENTRIES)
+        .take(MAX_READ)
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            if name.chars().any(is_deceptive) {
+            if name.chars().any(is_deceptive) || !offered(&name, prefix, ignore_case) {
                 return None;
             }
             let file_type = entry.file_type().ok()?;
             let is_dir = file_type.is_dir() || (file_type.is_symlink() && link_is_dir(&entry));
             Some(Entry { name, is_dir })
         })
+        .take(most)
         .collect()
 }
 
@@ -425,26 +434,28 @@ impl PathRequest {
     }
 }
 
+/// Whether `name` is offered for `prefix`: names that start with a dot only
+/// if one was written. Compared without allocating, since this runs over
+/// every entry, on the interface thread.
+fn offered(name: &str, prefix: &str, ignore_case: bool) -> bool {
+    if name.starts_with('.') && !prefix.starts_with('.') {
+        return false;
+    }
+    if !ignore_case {
+        return name.starts_with(prefix);
+    }
+    let mut lower = name.chars().flat_map(char::to_lowercase);
+    let mut wanted = prefix.chars().flat_map(char::to_lowercase);
+    wanted.all(|ch| lower.next() == Some(ch))
+}
+
 /// Paths in `entries` that complete the request's word, sorted by name.
 pub fn path_candidates(request: &PathRequest, entries: &[Entry]) -> Vec<Candidate> {
     let (dir, prefix) = request.parts();
     let separator = request.separator();
-    let lower_prefix = prefix.to_lowercase();
-    // Compared without allocating: this runs over every entry, on the
-    // interface thread.
-    let starts = |name: &str| {
-        if request.ignore_case {
-            let mut lower = name.chars().flat_map(char::to_lowercase);
-            lower_prefix.chars().all(|ch| lower.next() == Some(ch))
-        } else {
-            name.starts_with(prefix)
-        }
-    };
     let mut matching: Vec<(String, &Entry)> = entries
         .iter()
-        .filter(|entry| {
-            (prefix.starts_with('.') || !entry.name.starts_with('.')) && starts(&entry.name)
-        })
+        .filter(|entry| offered(&entry.name, prefix, request.ignore_case))
         .map(|entry| (entry.name.to_lowercase(), entry))
         .collect();
     let order = |a: &(String, &Entry), b: &(String, &Entry)| {
@@ -1264,6 +1275,29 @@ mod tests {
     }
 
     #[test]
+    fn a_match_far_into_a_large_directory_is_found() {
+        let dir = std::env::temp_dir().join(format!("woop-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test file system");
+        for i in 0..50 {
+            std::fs::write(dir.join(format!("a{i}")), "").expect("test file system");
+        }
+        for name in ["Zebra", ".zebra"] {
+            std::fs::write(dir.join(name), "").expect("test file system");
+        }
+        let names = |prefix, ignore_case| -> Vec<String> {
+            let found = list_at_most(&dir, prefix, ignore_case, 5);
+            found.into_iter().map(|entry| entry.name).collect()
+        };
+        assert_eq!(names("ze", true), ["Zebra"]);
+        assert!(names("ze", false).is_empty());
+        assert_eq!(names(".z", true), [".zebra"]);
+        assert_eq!(names("", true).len(), 5);
+        assert!(!names("", true).contains(&".zebra".to_owned()));
+        std::fs::remove_dir_all(&dir).expect("test file system");
+    }
+
+    #[test]
     fn listing_leaves_out_names_that_cannot_be_typed() {
         let dir = std::env::temp_dir().join(format!("woop-listing-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).expect("test file system");
@@ -1274,10 +1308,10 @@ mod tests {
         if cfg!(unix) {
             std::fs::write(dir.join("bad\nname"), "").expect("test file system");
         }
-        let mut listing = list_directory(&dir);
+        let mut listing = list_directory(&dir, "", true);
         listing.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(listing, entries(&[("file", false), ("sub", true)]));
-        assert!(list_directory(&dir.join("missing")).is_empty());
+        assert!(list_directory(&dir.join("missing"), "", true).is_empty());
         std::fs::remove_dir_all(&dir).expect("test file system");
     }
 }

@@ -332,6 +332,8 @@ struct Woop {
     session_menu: Option<SessionMenu>,
     /// The sessions that need the user, and those announced.
     asking: notify::Announcer,
+    /// The pane that had the focus after the last message.
+    had_focus: Option<PaneId>,
     /// Keys that may be held and are down.
     down: Vec<keyboard::key::Named>,
     /// Keys that closed a panel and are still held.
@@ -399,6 +401,7 @@ impl Woop {
             sidebar_scrolled: 0.0,
             session_menu: None,
             asking: notify::Announcer::default(),
+            had_focus: None,
             down: Vec::new(),
             held: Vec::new(),
             quiet_until: None,
@@ -494,6 +497,14 @@ impl Woop {
     fn update(&mut self, message: Message) -> Task<Message> {
         self.look();
         let task = self.handle(message);
+        // A list of completions does not outlive the focus of its pane.
+        let focused = self.focused();
+        if focused != self.had_focus {
+            let before = std::mem::replace(&mut self.had_focus, focused);
+            if let Some(pane) = before.and_then(|id| self.panes.get_mut(&id)) {
+                pane.close_completion();
+            }
+        }
         // Whatever changed the shown tab, its panes are drawn next, from an
         // up-to-date snapshot.
         if let Some(tab) = self.tabs.get(self.active) {
@@ -1038,12 +1049,14 @@ impl Woop {
             },
             settings::Outcome::Save(change) => {
                 let result = match woop_config::path() {
-                    Some(path) => woop_config::edit::save(&path, &change),
-                    None => return Task::none(),
+                    Some(path) => {
+                        woop_config::edit::save(&path, &change).map_err(|error| error.to_string())
+                    }
+                    None => Err("There is no configuration directory to save it in".to_owned()),
                 };
                 let saved = result.is_ok();
                 if let Some(settings) = &mut self.settings {
-                    settings.saved(result.map_err(|error| error.to_string()));
+                    settings.saved(result);
                 }
                 if !saved {
                     return Task::none();
@@ -1510,6 +1523,9 @@ impl Woop {
                 .as_ref()
                 .map(|error| format!("Some command specifications were not used: {error}")),
             self.agent_error.clone(),
+            self.focused()
+                .and_then(|id| self.panes.get(&id)?.hidden_notice())
+                .map(str::to_owned),
         ];
         let style = ui::Style::from(palette);
         for notice in notices.into_iter().flatten() {
@@ -3008,6 +3024,53 @@ mod tests {
                 assert!(!woop.drops_key(&typed(bytes), now), "{name} {bytes:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_is_selected_in_the_editor_can_be_copied_from_the_palette() {
+        use iced::widget::text_editor::{Action, Edit};
+        let mut pane = some_pane(1);
+        assert_eq!(pane.text_to_copy(), None);
+        for action in [
+            Action::Edit(Edit::Paste(Arc::new("git status".to_owned()))),
+            Action::SelectAll,
+        ] {
+            pane.edit_for_tests(action);
+        }
+        assert_eq!(pane.text_to_copy().as_deref(), Some("git status"));
+    }
+
+    #[test]
+    fn a_pane_without_the_panel_says_why_nothing_happened() {
+        let mut pane = some_pane(1);
+        assert_eq!(pane.hidden_notice(), None);
+        drop(pane.update(
+            pane::Message::Command(PaneCommand::CopyLastOutput),
+            &mut History::default(),
+        ));
+        assert!(
+            pane.hidden_notice()
+                .is_some_and(|text| text.contains("integration"))
+        );
+        // Until something is typed.
+        let typed = pane::Message::Key(KeyAction::Input(b"x".to_vec()));
+        drop(pane.update(typed, &mut History::default()));
+        assert_eq!(pane.hidden_notice(), None);
+    }
+
+    #[test]
+    fn the_completion_list_closes_with_the_focus() {
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::Frame));
+        let open = |woop: &mut Woop| {
+            woop.panes.get_mut(&2).expect("pane").open_list_for_tests();
+        };
+        let is_open = |woop: &Woop| woop.panes[&2].is_completing();
+        open(&mut woop);
+        drop(woop.update(Message::Frame));
+        assert!(is_open(&woop), "the focus did not move");
+        drop(woop.update(Message::SelectTab(0)));
+        assert!(!is_open(&woop));
     }
 
     #[test]

@@ -44,12 +44,9 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Each pane keeps up to 10,000 lines of history (about 60 MB at 200 columns when full), so several panes multiply it with no overall limit; consider a window-wide budget, a smaller history for hidden tabs, or a setting.
   - Several flooding panes of the shown tab each take a full pump budget before a key is handled (about 12 ms per round with 4 panes at 100x300); give the focused pane priority or share one budget per frame.
   - The emulator formats every byte of an OSC 133 mark for a debug message it never prints, which caps mark-heavy output at about 30 MB/s; consider not feeding complete marks to it, checked against its parser.
-  - "Copy last command's output" clears the selection it makes, contradicting its comment; "Copy selection" from the palette ignores a selection in the command editor.
-  - Without shell integration, palette commands that need it give no feedback (the notice is drawn on the hidden editor panel).
   - Dead code: the palette's own entry in `run_command` and the `Char(' ')` key in `bindings.rs` can never be reached.
 - [ ] **Hardening from the completions review** (low findings):
   - Unix: also require the shell's history file to belong to the user, refuse symbolic links and directories others can write, and open it without blocking (a pipe swapped in between the check and the open blocks the reading thread).
-  - Listings stop after 10,000 entries before matching, so a match further on in a very large directory is not offered; filter while reading instead.
 - [ ] **Hardening from the command specifications review** (low findings):
   - Unix: git and SSH lookups check that a file is regular before opening it, so a pipe swapped in between blocks that pane's completion thread (later Tabs go to the shell); open without blocking and check the open file instead.
   - The nesting check before parsing a specification can be fooled by `'''` strings, quoted header keys and dotted keys; the TOML parser's own recursion limit still refuses such files (checked at 20,000 levels on a 2 MiB stack). Make the check exact, with tests for those inputs.
@@ -57,8 +54,6 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - Tab accepts the chosen entry while Shift+Tab moves up; after a shared beginning is inserted, a second Tab inserts the first entry. Consider Tab moving down and Enter accepting.
   - The specification walk does not skip `NAME=value` and wrappers (`sudo`, `env`), cargo's and rustup's `+toolchain`, or complete `--option=value`; an unknown option that takes a value stops subcommand matching.
   - Only the cursor's line is read, so on a continued line of a multi-line command the first word of that line is taken as the command.
-  - The list stays open, hidden, when the pane loses the focus; close it then.
-  - gh `auth login` uses `-h` for the host name, which hides the global `-h, --help` there.
   - History matching walks every entry when many match but few differ (360 µs at worst); parsing a history file allocates twice per command; up to 256 user specification files of 64 KiB each are accepted with no total limit.
 - [ ] **Hardening from the milestone 7 audit** (low findings):
   - The marks in result chips are shaped with fallback fonts, whose advance can differ from a cell; draw the mark in its own cell and the rest with the grid's font.
@@ -81,7 +76,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - `prompt_cells` trusts where the command started after output rewrote its row, so part of a command can look dimmed.
   - With 32 sessions and a full redraw, a frame to pixels still costs 0.9 to 2.4 ms more than before the studio interface (measured).
   - Reserved rows: at the bottom of the scrollback, the rows of the hidden prompt stay blank at the top instead of showing history.
-  - Settings: fields do not follow a change made by hand, and the font size says nothing at its limits. Without a configuration directory, changes do nothing and say nothing. Ctrl+, inside a field may type a comma.
+  - Settings: fields do not follow a change made by hand, and the font size says nothing at its limits. Ctrl+, inside a field may type a comma.
   - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
   - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
   - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
