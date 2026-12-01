@@ -156,6 +156,10 @@ pub struct Pane {
     panel_lines: usize,
     /// A message shown on the panel until the text changes.
     notice: Option<&'static str>,
+    /// Text that was pasted and that the user is to be asked about.
+    to_ask: Option<String>,
+    #[cfg(test)]
+    written: Vec<Vec<u8>>,
     /// The keyboard shortcuts in effect (ADR 0021).
     bindings: Arc<Bindings>,
     /// Output arrived while the pane was not shown: `screen` is out of date
@@ -263,6 +267,9 @@ impl Pane {
             gate: Gate::default(),
             panel_lines: 1,
             notice: None,
+            to_ask: None,
+            #[cfg(test)]
+            written: Vec::new(),
             bindings,
             stale: false,
             shell,
@@ -660,13 +667,7 @@ impl Pane {
                 }
                 self.refresh();
             }
-            Message::Pasted(Some(text)) => {
-                if self.editor_active() {
-                    self.paste_into_editor(text, history);
-                } else {
-                    self.paste_into_shell(&text);
-                }
-            }
+            Message::Pasted(Some(text)) => self.paste(text, false, history),
             // The clipboard holds no text (an image, for example): say so,
             // rather than doing nothing.
             Message::Pasted(None) => {
@@ -683,7 +684,7 @@ impl Pane {
                 } else if let text_editor::Action::Edit(text_editor::Edit::Paste(text)) = action {
                     // Text from an input method, committed just after the
                     // editor turned off: it belongs to the shell now.
-                    self.paste_into_shell(&text);
+                    self.paste_into_shell(text.to_string(), false);
                 }
             }
             Message::EditorPress(press) => return self.editor_press(press, history),
@@ -876,11 +877,53 @@ impl Pane {
         };
     }
 
-    /// Pastes text into the shell, as on the grid.
-    fn paste_into_shell(&mut self, text: &str) {
-        let bytes = input::encode_paste(text, self.session.terminal().mode());
+    /// Whether pasting `text` could run it: it has line breaks, and nothing
+    /// says that the program tells a paste from keys. Output can turn that
+    /// mode on, so at the prompt of a shell that never does it counts for
+    /// nothing.
+    fn may_run(&self, text: &str) -> bool {
+        let terminal = self.session.terminal();
+        let at_prompt = self.integration && !terminal.command_running();
+        let forged = at_prompt && self.shell == Some(Shell::PowerShell);
+        input::runs_when_pasted(text, terminal.mode())
+            || forged && input::runs_when_pasted(text, woop_term::TerminalMode::default())
+    }
+
+    /// Pastes text into the shell, as on the grid, or leaves it to be asked
+    /// about if it could run. Returns whether it was sent.
+    fn paste_into_shell(&mut self, text: String, confirmed: bool) -> bool {
+        if !confirmed && self.may_run(&text) {
+            self.to_ask = Some(text);
+            return false;
+        }
+        let bytes = input::encode_paste(&text, self.session.terminal().mode());
         self.scroll_to_bottom();
-        self.write(&bytes);
+        let sent = self.write(&bytes);
+        if !sent {
+            self.notice = Some("That could not be pasted");
+        }
+        sent
+    }
+
+    /// Text that was pasted and that the user is to be asked about.
+    pub fn take_question(&mut self) -> Option<String> {
+        self.to_ask.take()
+    }
+
+    /// The user was asked about `text` and wants it pasted.
+    pub fn paste_confirmed(&mut self, text: String, history: &mut History) -> Task<Message> {
+        let was_active = self.editor_active();
+        self.paste(text, true, history);
+        self.suggest(history);
+        self.after_change(Task::none(), was_active, false)
+    }
+
+    fn paste(&mut self, text: String, confirmed: bool, history: &mut History) {
+        if self.editor_active() {
+            self.paste_into_editor(text, confirmed, history);
+        } else {
+            self.paste_into_shell(text, confirmed);
+        }
     }
 
     /// Pastes text into the editor, within the editor's limits: laying out
@@ -888,15 +931,16 @@ impl Pane {
     /// own line as a paste when the editor is empty, and is refused
     /// otherwise. Control characters are kept here and removed when the
     /// command is sent.
-    fn paste_into_editor(&mut self, text: String, history: &mut History) {
+    fn paste_into_editor(&mut self, text: String, confirmed: bool, history: &mut History) {
         if editor::fits(&self.editor, &text) {
             self.edit(
                 text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text))),
                 history,
             );
         } else if self.editor.is_empty() {
-            self.paste_into_shell(&text);
-            self.gate.consume(Consumed::HandedOff);
+            if self.paste_into_shell(text, confirmed) {
+                self.gate.consume(Consumed::HandedOff);
+            }
         } else {
             self.notice =
                 Some("Too long to edit here: clear the editor to paste it into the shell");
@@ -1404,6 +1448,32 @@ impl Pane {
         self.completion = Some(completion::List::default());
     }
 
+    #[cfg(test)]
+    pub fn written_for_tests(&self) -> &[Vec<u8>] {
+        &self.written
+    }
+
+    #[cfg(test)]
+    pub fn advance_for_tests(&mut self, output: &[u8]) {
+        self.session.terminal_mut().advance(output);
+    }
+
+    #[cfg(test)]
+    pub fn shell_for_tests(&mut self, shell: Shell) {
+        self.integration = true;
+        self.shell = Some(shell);
+    }
+
+    #[cfg(test)]
+    pub fn turn_editor_on_for_tests(&mut self) {
+        self.gate.observe(Some(1), Some(1));
+    }
+
+    #[cfg(test)]
+    pub fn text_for_tests(&self) -> String {
+        self.editor.text()
+    }
+
     /// Copies the output of block `id`. Selected only to read it: left so,
     /// the next Ctrl+C would copy it again instead of interrupting.
     fn copy_output(&mut self, id: u64) -> Task<Message> {
@@ -1469,6 +1539,8 @@ impl Pane {
 
     /// Queues input for the shell. Returns whether it was accepted.
     fn write(&mut self, bytes: &[u8]) -> bool {
+        #[cfg(test)]
+        self.written.push(bytes.to_vec());
         if let Some(activity) = &mut self.activity {
             activity.input(Instant::now());
         }

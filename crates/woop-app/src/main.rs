@@ -18,6 +18,7 @@ mod lookup;
 mod notify;
 mod palette;
 mod pane;
+mod paste;
 mod programs;
 mod settings;
 mod shell_history;
@@ -118,6 +119,13 @@ pub enum Message {
     BlocksFailed(bool),
     /// A click outside the list of commands.
     BlocksClose,
+    /// A key was pressed while the question about a paste is open; whether it
+    /// is held down.
+    PasteKey(keyboard::Key, bool),
+    /// The text asked about is pasted.
+    PasteConfirm,
+    /// The text asked about is not pasted.
+    PasteCancel,
     /// The command palette was dismissed with a click outside it.
     PaletteClose,
     /// The sidebar's New terminal was clicked.
@@ -302,6 +310,9 @@ struct Woop {
     command_palette: Option<CommandPalette>,
     /// The list of commands, while it is open.
     block_list: Option<blocklist::BlockList>,
+    /// What was pasted and would run, while the user is asked (ADR 0049). It
+    /// then takes every key.
+    asked_paste: Option<paste::Ask>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
     /// Width of the sidebar, in logical pixels.
@@ -384,6 +395,7 @@ impl Woop {
             font_names: Vec::new(),
             command_palette: None,
             block_list: None,
+            asked_paste: None,
             palette_target: None,
             sidebar_open: true,
             sidebar_width: sidebar::WIDTH,
@@ -673,6 +685,7 @@ impl Woop {
         self.command_palette = None;
         self.palette_target = None;
         self.block_list = None;
+        self.asked_paste = None;
         self.session_menu = None;
         self.renaming = None;
         self.close_search();
@@ -1079,7 +1092,10 @@ impl Woop {
 
     /// Whether the palette or a menu is open over the window.
     fn overlay_open(&self) -> bool {
-        self.command_palette.is_some() || self.block_list.is_some() || self.session_menu.is_some()
+        self.command_palette.is_some()
+            || self.block_list.is_some()
+            || self.session_menu.is_some()
+            || self.asked_paste.is_some()
     }
 
     /// What was chosen in a session's menu.
@@ -1263,6 +1279,10 @@ impl Woop {
                     let update = pane
                         .update(message, &mut self.history)
                         .map(move |m| Message::Pane(id, m));
+                    if let Some(text) = pane.take_question() {
+                        self.opened = Some(now);
+                        self.asked_paste = Some(paste::Ask::new(id, text, now));
+                    }
                     task = Task::batch([task, update]);
                 }
                 return task;
@@ -1337,6 +1357,9 @@ impl Woop {
                 }
             }
             Message::BlocksClose => return self.close_blocks(None),
+            Message::PasteKey(key, repeat) => return self.paste_key(&key, repeat),
+            Message::PasteConfirm => return self.close_paste(true),
+            Message::PasteCancel => return self.close_paste(false),
             Message::NewTabClicked => {
                 self.settings = None;
                 return self.new_tab();
@@ -1636,6 +1659,11 @@ impl Woop {
             let panel = list.view(ui::Style::from(&self.palette));
             layers = layers.push(self.over_window(panel, Message::BlocksClose));
         }
+        if let Some(ask) = &self.asked_paste {
+            let there = self.panes.contains_key(&ask.pane);
+            let panel = ask.view(self.metrics.font, there, ui::Style::from(&self.palette));
+            layers = layers.push(self.over_window(panel, Message::PasteCancel));
+        }
         layers.into()
     }
 
@@ -1671,6 +1699,9 @@ impl Woop {
         }
         if self.block_list.is_some() {
             subscriptions.push(keyboard::listen().filter_map(blocks_key_press));
+        }
+        if self.asked_paste.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(paste_key_press));
         }
         // Only while the shown panes have symbols to shape.
         if self
@@ -1899,6 +1930,45 @@ impl Woop {
         self.settings = None;
         self.close_search();
         Task::none()
+    }
+
+    /// Closes the question about a paste; if `accepted`, what was asked
+    /// about is pasted, only into the pane it was for.
+    fn close_paste(&mut self, accepted: bool) -> Task<Message> {
+        let Some(ask) = self.asked_paste.take() else {
+            return Task::none();
+        };
+        let mut task = Task::none();
+        if accepted
+            && self.focused() == Some(ask.pane)
+            && let Some(pane) = self.panes.get_mut(&ask.pane)
+        {
+            let id = ask.pane;
+            task = pane
+                .paste_confirmed(ask.text, &mut self.history)
+                .map(move |m| Message::Pane(id, m));
+        }
+        Task::batch([task, self.focus_current()])
+    }
+
+    /// A key pressed while the question about a paste is open.
+    fn paste_key(&mut self, key: &keyboard::Key, repeat: bool) -> Task<Message> {
+        let now = std::time::Instant::now();
+        let outcome = match &self.asked_paste {
+            Some(ask) => ask.key(key, repeat, now),
+            None => return Task::none(),
+        };
+        match outcome {
+            paste::Outcome::Stay => Task::none(),
+            paste::Outcome::Cancel => {
+                self.hold(keyboard::key::Named::Escape);
+                self.close_paste(false)
+            }
+            paste::Outcome::Paste => {
+                self.hold(keyboard::key::Named::Enter);
+                self.close_paste(true)
+            }
+        }
     }
 
     /// Closes the list of commands, going to block `go` if there is one.
@@ -2760,6 +2830,14 @@ fn key_changed(
     }
 }
 
+/// Keys while the question about a paste is open.
+fn paste_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, repeat, .. } => Some(Message::PasteKey(key, repeat)),
+        _ => None,
+    }
+}
+
 /// Keys while the list of commands is open.
 fn blocks_key_press(event: keyboard::Event) -> Option<Message> {
     match event {
@@ -3024,6 +3102,141 @@ mod tests {
                 assert!(!woop.drops_key(&typed(bytes), now), "{name} {bytes:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_would_run_is_asked_about_and_sent_only_if_accepted() {
+        use keyboard::key::Named;
+        let pasted = |text: &str| Message::Pane(2, pane::Message::Pasted(Some(text.into())));
+        let key = |key| Message::PasteKey(keyboard::Key::Named(key), false);
+
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(pasted("echo one")));
+        assert!(woop.asked_paste.is_none(), "one line waits for Enter");
+        assert_eq!(woop.panes[&2].written_for_tests(), [b"echo one".to_vec()]);
+
+        for text in ["ls\n", "ls\r", "a\nb", "a\r\nb"] {
+            let mut woop = agent_beside_a_shell();
+            drop(woop.update(pasted(text)));
+            assert!(woop.asked_paste.is_some() && woop.takes_keys(), "{text:?}");
+            assert!(woop.panes[&2].written_for_tests().is_empty(), "{text:?}");
+            // At once: there was no time to read it.
+            drop(woop.update(key(Named::Enter)));
+            assert!(woop.asked_paste.is_some());
+            drop(woop.update(key(Named::Escape)));
+            assert!(woop.asked_paste.is_none());
+            assert!(woop.panes[&2].written_for_tests().is_empty(), "{text:?}");
+        }
+
+        // An input method may commit a line break too.
+        let mut woop = agent_beside_a_shell();
+        let commit = iced::widget::text_editor::Edit::Paste(Arc::new("a\nb".to_owned()));
+        let action = iced::widget::text_editor::Action::Edit(commit);
+        drop(woop.update(Message::Pane(2, pane::Message::EditorAction(action))));
+        assert!(woop.asked_paste.is_some());
+
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(pasted("a\nb")));
+        drop(woop.update(Message::PasteConfirm));
+        assert!(woop.asked_paste.is_none());
+        assert_eq!(woop.panes[&2].written_for_tests(), [b"a\rb".to_vec()]);
+        drop(woop.update(Message::PasteConfirm));
+        assert_eq!(woop.panes[&2].written_for_tests().len(), 1);
+    }
+
+    #[test]
+    fn enter_accepts_a_paste_and_reaches_nothing_after_it() {
+        use keyboard::key::Named;
+        let mut woop = agent_beside_a_shell();
+        let now = std::time::Instant::now();
+        let before = now - std::time::Duration::from_secs(1);
+        woop.asked_paste = Some(paste::Ask::new(2, "a\nb".into(), before));
+        let enter = keyboard::Key::Named(Named::Enter);
+        drop(woop.update(Message::PasteKey(enter.clone(), true)));
+        assert!(woop.asked_paste.is_some(), "held since before");
+        drop(woop.update(Message::PasteKey(enter, false)));
+        assert_eq!(woop.panes[&2].written_for_tests(), [b"a\rb".to_vec()]);
+        let held = Message::Pane(2, pane::Message::Key(KeyAction::Input(b"\r".to_vec())));
+        assert!(woop.drops_key(&held, now));
+    }
+
+    #[test]
+    fn a_paste_goes_only_to_the_pane_it_was_for() {
+        let ask = |woop: &mut Woop| {
+            let text = pane::Message::Pasted(Some("a\nb".into()));
+            drop(woop.update(Message::Pane(2, text)));
+            assert!(woop.asked_paste.is_some());
+        };
+        // Its session ended: the question stays, and takes the keys.
+        let mut woop = agent_beside_a_shell();
+        ask(&mut woop);
+        drop(woop.ended(2));
+        assert!(woop.takes_keys());
+        drop(woop.view());
+        drop(woop.update(Message::PasteConfirm));
+        for id in [0, 1] {
+            assert!(woop.panes[&id].written_for_tests().is_empty());
+        }
+        // Another one is shown.
+        let mut woop = agent_beside_a_shell();
+        ask(&mut woop);
+        woop.active = 0;
+        drop(woop.update(Message::PasteConfirm));
+        for id in 0..3 {
+            assert!(woop.panes[&id].written_for_tests().is_empty());
+        }
+        // A notification closes it.
+        let mut woop = agent_beside_a_shell();
+        ask(&mut woop);
+        drop(woop.update(Message::Notified(0)));
+        assert!(woop.asked_paste.is_none());
+    }
+
+    #[test]
+    fn the_editor_takes_several_lines_and_what_does_not_fit_is_asked_about() {
+        let mut history = History::default();
+        let paste = |text: &str| pane::Message::Pasted(Some(text.into()));
+        let mut pane = some_pane(1);
+        pane.turn_editor_on_for_tests();
+        drop(pane.update(paste("a\nb"), &mut history));
+        assert_eq!(pane.take_question(), None);
+        assert_eq!(pane.text_for_tests().trim_end(), "a\nb");
+
+        // Too long for the editor, it would go to the shell's line.
+        let long = "echo\n".repeat(20_000);
+        let mut pane = some_pane(1);
+        pane.turn_editor_on_for_tests();
+        drop(pane.update(paste(&long), &mut history));
+        assert!(pane.take_question().is_some_and(|text| text == long));
+        assert!(pane.written_for_tests().is_empty());
+
+        // The editor turned on while the user was asked.
+        let mut pane = some_pane(1);
+        drop(pane.update(paste("a\nb"), &mut history));
+        let text = pane.take_question().expect("asked");
+        pane.turn_editor_on_for_tests();
+        drop(pane.paste_confirmed(text, &mut history));
+        assert!(pane.written_for_tests().is_empty());
+        assert_eq!(pane.text_for_tests().trim_end(), "a\nb");
+    }
+
+    #[test]
+    fn programs_that_tell_a_paste_from_keys_are_not_asked_about() {
+        let paste = |pane: &mut Pane| {
+            let message = pane::Message::Pasted(Some("a\nb".into()));
+            drop(pane.update(message, &mut History::default()));
+            pane.take_question().is_some()
+        };
+        let mut pane = some_pane(1);
+        assert!(paste(&mut pane));
+        pane.advance_for_tests(b"\x1b[?2004h");
+        assert!(!paste(&mut pane));
+        assert_eq!(pane.written_for_tests().len(), 1);
+        // At the prompt of a shell that never asks for it, output did.
+        pane.shell_for_tests(shell_integration::Shell::PowerShell);
+        assert!(paste(&mut pane));
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        assert!(!paste(&mut pane));
     }
 
     #[test]
