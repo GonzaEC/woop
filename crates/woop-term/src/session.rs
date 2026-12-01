@@ -31,6 +31,10 @@ const BYTES_PER_PUMP: usize = 128 * 1024;
 /// a microsecond each.
 const TIME_PER_PUMP: Duration = Duration::from_millis(4);
 
+/// The same for a session that is not shown. Each flooding session takes
+/// this at every frame, however many there are.
+const TIME_PER_HIDDEN_PUMP: Duration = Duration::from_millis(1);
+
 /// Output is applied in pieces of at most this size, between which the time
 /// is looked at.
 const PIECE: usize = 1024;
@@ -258,12 +262,16 @@ impl Session {
     /// Replies requested by the process (such as cursor position reports)
     /// are written back automatically. The remaining events are returned.
     pub fn pump(&mut self) -> Result<Vec<TerminalEvent>> {
+        self.pump_for(TIME_PER_PUMP)
+    }
+
+    fn pump_for(&mut self, limit: Duration) -> Result<Vec<TerminalEvent>> {
         // Clear the flag before draining, so output that arrives meanwhile
         // triggers a fresh notification instead of being missed.
         self.pending.store(false, Ordering::Release);
         let terminal = &mut self.terminal;
         let start = Instant::now();
-        let late = || start.elapsed() >= TIME_PER_PUMP;
+        let late = || start.elapsed() >= limit;
         match drain(&self.output, BYTES_PER_PUMP, late, |bytes| {
             terminal.advance(bytes)
         }) {
@@ -276,6 +284,13 @@ impl Session {
             }
         }
         self.dispatch_events()
+    }
+
+    /// Applies output received so far to the terminal, like
+    /// [`Session::pump`], of a session that is not shown: in less time, so
+    /// that many of them leave some for the one that is.
+    pub fn pump_hidden(&mut self) -> Result<Vec<TerminalEvent>> {
+        self.pump_for(TIME_PER_HIDDEN_PUMP)
     }
 
     /// Processes output until `condition` holds or `timeout` elapses.

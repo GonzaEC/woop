@@ -34,7 +34,6 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
 - [ ] **Hardening from the shortcuts review** (low findings):
   - Shortcuts that are taken first by the fixed keys (Ctrl+Shift+Insert, Ctrl+Shift+Page Up) never run; report them as configuration errors. Report macOS Option+character shortcuts instead of ignoring them silently.
 - [ ] **Hardening from the working directory review** (low findings):
-  - Checking that the directory exists runs on the interface thread; a hung network mount freezes the window when a tab opens. Check it off the thread with a timeout, and fall back to the default directory if starting there fails.
   - On Windows, a shell started inside a directory could load libraries planted there (the current directory is in the library search order). Not demonstrated; consider starting the shell elsewhere and changing directory once it runs.
 - [ ] **Hardening from the configuration review** (low findings):
   - Unix: also require the configuration file and every directory above it to belong to the user (or root), refuse writable ancestors without the sticky bit, and treat a failure to check a directory as a refusal.
@@ -43,9 +42,8 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
 - [ ] **Hardening from the milestone 5 audit** (low findings):
   - The window's tab, focus, close-request and palette-target bookkeeping is tested only through small pure functions; move it into a type that can be tested without starting sessions.
   - Each pane keeps up to 10,000 lines of history (about 60 MB at 200 columns when full), so several panes multiply it with no overall limit; consider a window-wide budget, a smaller history for hidden tabs, or a setting.
-  - Several flooding panes each take a full pump budget before a key is handled (about 12 ms per round with 4 panes at 100x300); give the focused pane priority or share one budget per frame.
+  - Several flooding panes of the shown tab each take a full pump budget before a key is handled (about 12 ms per round with 4 panes at 100x300); give the focused pane priority or share one budget per frame.
   - The emulator formats every byte of an OSC 133 mark for a debug message it never prints, which caps mark-heavy output at about 30 MB/s; consider not feeding complete marks to it, checked against its parser.
-  - The configured shell is looked up in `PATH` on the interface thread for every new pane (up to 26 ms for a bare name not found); resolve it once per configuration load.
   - "Copy last command's output" clears the selection it makes, contradicting its comment; "Copy selection" from the palette ignores a selection in the command editor.
   - Without shell integration, palette commands that need it give no feedback (the notice is drawn on the hidden editor panel).
   - Dead code: the palette's own entry in `run_command` and the `Char(' ')` key in `bindings.rs` can never be reached.
@@ -69,7 +67,6 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A command that hides the cursor can make the output shift by a row when the cursor shows again.
   - The tab strip, and its `+`, appear only with two or more tabs.
 - [ ] **Hardening from the agent sessions review** (low findings):
-  - Starting a session resolves the program and checks its directory on the interface thread, so a `PATH` entry or directory on an unreachable network share freezes the window; start sessions off the thread.
 - [ ] **Hardening from the symbol shaping review** (low findings):
   - The emulator stores every combining mark of a cell, with no limit, in the screen and the scrollback; only the snapshot is bounded. Bounding the storage needs a change in the emulation library, or a filter before it that reads output exactly as its parser does.
   - Window text other than the grid, the sidebar and the completion list may be shaped with fallback fonts without a budget.
@@ -79,9 +76,8 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - If the timer's thread cannot start, an agent's badge stays at "working" until something else redraws the window.
 - [ ] **Hardening from the audit of milestones 8 to 11** (low findings):
   - Windows: a replaced `config.toml` takes the permissions of its directory, so tighter ones set on the file are lost. A dangling link is replaced rather than followed.
-  - Links in the sidebar carry positions that output can shift before the click; they should carry identifiers.
   - Restoring opens every session at once on the interface thread (10 ms each measured); the shown one should open first. Remembering writes to disk on that thread (2 ms measured).
-  - The folder picker looks at the current directory on the interface thread, which a dead drive holds up. A mapped network drive counts as local when sessions are restored.
+  - A mapped network drive counts as local when sessions are restored.
   - `prompt_cells` trusts where the command started after output rewrote its row, so part of a command can look dimmed.
   - With 32 sessions and a full redraw, a frame to pixels still costs 0.9 to 2.4 ms more than before the studio interface (measured).
   - Reserved rows: at the bottom of the scrollback, the rows of the hidden prompt stay blank at the top instead of showing history.
@@ -89,7 +85,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
   - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
   - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
-  - The time a pump takes is for each session, so many that flood at once, also hidden, add up. Repeating a character (`CSI b`) costs up to 65,535 cells for a few bytes, so one piece of output can take tens of milliseconds.
+  - The time a pump takes is for each session, so many that flood at once add up (1 ms for each hidden one). Repeating a character (`CSI b`) costs up to 65,535 cells for a few bytes, so one piece of output can take tens of milliseconds.
 
 
 ## Milestones

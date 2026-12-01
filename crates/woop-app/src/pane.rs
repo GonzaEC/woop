@@ -347,7 +347,7 @@ impl Pane {
             .terminal()
             .current_directory()
             .map(native_path)
-            .filter(|directory| directory.is_absolute() && directory.is_dir())
+            .filter(|directory| directory.is_absolute() && answers(directory))
     }
 
     /// Whether closing the pane could end a running command, so the user
@@ -457,7 +457,12 @@ impl Pane {
     /// a small update of the screen.
     pub fn process_output(&mut self, shown: bool) -> Task<Message> {
         let was_active = self.editor_active();
-        let events = match self.session.pump() {
+        let pumped = if shown {
+            self.session.pump()
+        } else {
+            self.session.pump_hidden()
+        };
+        let events = match pumped {
             Ok(events) => events,
             Err(error) => {
                 eprintln!("woop: failed to process output: {error}");
@@ -1667,6 +1672,14 @@ fn native_path(reported: &str) -> std::path::PathBuf {
         Some(path) => path.into(),
         None => reported.into(),
     }
+}
+
+/// Whether `directory` is there, as far as can be told in a short time: it
+/// may be on a drive that does not answer.
+fn answers(directory: &std::path::Path) -> bool {
+    const LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+    let directory = directory.to_owned();
+    crate::bounded::within(LIMIT, move || directory.is_dir()).unwrap_or(false)
 }
 
 /// Asks for a folder with the system's own window, starting at `directory`.

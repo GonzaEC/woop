@@ -229,16 +229,16 @@ pub fn fill(color: Color) -> impl Fn(&Theme) -> container::Style + Clone {
 pub struct Dots<M> {
     color: Color,
     lit: Color,
-    message: fn(usize, Point) -> M,
-    index: usize,
+    message: fn(u64, Point) -> M,
+    index: u64,
 }
 
 /// The three dots of row `index`, which send `message` with their place.
 pub fn dots<'a, M: 'a>(
     faint: bool,
     style: Style,
-    index: usize,
-    message: fn(usize, Point) -> M,
+    index: u64,
+    message: fn(u64, Point) -> M,
 ) -> Element<'a, M> {
     canvas::Canvas::new(Dots {
         color: if faint {
