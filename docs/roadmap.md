@@ -68,6 +68,9 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A symbol whose trial the system interrupted is remembered as slow until the font changes; a pane that always prints unknown symbols can delay the first trials of others.
 - [ ] **Hardening from the agent state review** (low findings):
   - If the timer's thread cannot start, an agent's badge stays at "working" until something else redraws the window.
+- [ ] **Hardening from the paste review** (low findings):
+  - The time no key reaches a pane after a session ends runs from when that is handled, not from when the next one is drawn: keys that waited for a stalled window may pass.
+  - bash 3.2 never asks for bracketed paste, but is believed at its prompt.
 - [ ] **Hardening from the audit of milestones 8 to 11** (low findings):
   - Windows: a replaced `config.toml` takes the permissions of its directory, so tighter ones set on the file are lost. A dangling link is replaced rather than followed.
   - Restoring opens every session at once on the interface thread (10 ms each measured); the shown one should open first. Remembering writes to disk on that thread (2 ms measured).

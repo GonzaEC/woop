@@ -537,10 +537,21 @@ impl Woop {
     /// typed into ended by itself.
     fn drops_key(&self, message: &Message, now: std::time::Instant) -> bool {
         use keyboard::key::Named;
+        let quiet = self.quiet_until.is_some_and(|until| now < until);
         let Message::Pane(_, message) = message else {
             return false;
         };
         let key = match message {
+            // A request to close, or a click on what acts, was for the one
+            // that ended.
+            pane::Message::Key(
+                KeyAction::Workspace(WorkspaceAction::ClosePane)
+                | KeyAction::Command(Command::ClosePane),
+            )
+            | pane::Message::RunClicked
+            | pane::Message::EditBlockCommand(_)
+            | pane::Message::CompletionClicked(_)
+            | pane::Message::PickFolder => return quiet,
             // Shortcuts of the window reach no session.
             pane::Message::Key(KeyAction::Workspace(_) | KeyAction::Command(_)) => return false,
             pane::Message::EditorPress(press) => match press.key {
@@ -555,7 +566,6 @@ impl Woop {
             },
             _ => None,
         };
-        let quiet = self.quiet_until.is_some_and(|until| now < until);
         quiet && message.is_keyboard_input() || key.is_some_and(|key| self.held.contains(&key))
     }
 
@@ -1241,9 +1251,10 @@ impl Woop {
                 }
                 return task;
             }
-            Message::Pane(_, pane::Message::Key(KeyAction::Workspace(action))) => {
-                // Read by a pane just before the palette opened.
-                if !self.takes_keys() {
+            Message::Pane(id, pane::Message::Key(KeyAction::Workspace(action))) => {
+                // Read by a pane just before the palette opened, or before
+                // another one got the focus.
+                if !self.takes_keys() && self.focused() == Some(id) {
                     return self.workspace(action);
                 }
             }
@@ -1281,7 +1292,7 @@ impl Woop {
                         .map(move |m| Message::Pane(id, m));
                     if let Some(text) = pane.take_question() {
                         self.opened = Some(now);
-                        self.asked_paste = Some(paste::Ask::new(id, text, now));
+                        self.asked_paste = Some(paste::Ask::new(id, text));
                     }
                     task = Task::batch([task, update]);
                 }
@@ -1358,7 +1369,16 @@ impl Woop {
             }
             Message::BlocksClose => return self.close_blocks(None),
             Message::PasteKey(key, repeat) => return self.paste_key(&key, repeat),
-            Message::PasteConfirm => return self.close_paste(true),
+            Message::PasteConfirm => {
+                // A double click may land on the button as it appears.
+                if self
+                    .asked_paste
+                    .as_ref()
+                    .is_some_and(|ask| ask.may_accept(now))
+                {
+                    return self.close_paste(true);
+                }
+            }
             Message::PasteCancel => return self.close_paste(false),
             Message::NewTabClicked => {
                 self.settings = None;
@@ -1420,6 +1440,9 @@ impl Woop {
                     self.held.retain(|&held| held != key);
                 } else {
                     self.down.push(key);
+                    if self.quiet_until.is_some_and(|until| now < until) {
+                        self.hold(key);
+                    }
                 }
             }
             Message::KeyReleased(key) => {
@@ -1431,9 +1454,16 @@ impl Woop {
                 self.session_menu = None;
                 return self.focus_current();
             }
-            Message::Frame => {}
+            Message::Frame => {
+                if let Some(ask) = &mut self.asked_paste {
+                    ask.seen(now);
+                }
+            }
             Message::WindowFocused(focused) => {
                 self.window_focused = focused;
+                if let Some(ask) = &mut self.asked_paste {
+                    ask.look_again();
+                }
                 // Released elsewhere, nothing says so.
                 self.held.clear();
                 self.down.clear();
@@ -1661,7 +1691,9 @@ impl Woop {
         }
         if let Some(ask) = &self.asked_paste {
             let there = self.panes.contains_key(&ask.pane);
-            let panel = ask.view(self.metrics.font, there, ui::Style::from(&self.palette));
+            let height = self.window_size.height;
+            let style = ui::Style::from(&self.palette);
+            let panel = ask.view(self.metrics.font, there, height, style);
             layers = layers.push(self.over_window(panel, Message::PasteCancel));
         }
         layers.into()
@@ -1683,7 +1715,8 @@ impl Woop {
         if self.settings.is_some() {
             subscriptions.push(keyboard::listen().filter_map(settings_key_press));
         }
-        if self.overlay_open() && self.entrance() < 1.0 {
+        let unseen = self.asked_paste.as_ref().is_some_and(paste::Ask::is_unseen);
+        if unseen || self.overlay_open() && self.entrance() < 1.0 {
             subscriptions.push(iced::window::frames().map(|_| Message::Frame));
         }
         if self.session_menu.is_some() {
@@ -2279,6 +2312,9 @@ impl Woop {
                         Arc::clone(&self.specs),
                     ),
                 );
+                if let (Some(pane), Some(program)) = (self.panes.get_mut(&id), tried.last()) {
+                    pane.runs(&program.to_string_lossy());
+                }
                 Some((id, self.read_history(shell)))
             }
             Err(error) => {
@@ -3137,6 +3173,8 @@ mod tests {
 
         let mut woop = agent_beside_a_shell();
         drop(woop.update(pasted("a\nb")));
+        let before = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        woop.asked_paste.as_mut().expect("asked").seen(before);
         drop(woop.update(Message::PasteConfirm));
         assert!(woop.asked_paste.is_none());
         assert_eq!(woop.panes[&2].written_for_tests(), [b"a\rb".to_vec()]);
@@ -3150,7 +3188,9 @@ mod tests {
         let mut woop = agent_beside_a_shell();
         let now = std::time::Instant::now();
         let before = now - std::time::Duration::from_secs(1);
-        woop.asked_paste = Some(paste::Ask::new(2, "a\nb".into(), before));
+        let mut ask = paste::Ask::new(2, "a\nb".into());
+        ask.seen(before);
+        woop.asked_paste = Some(ask);
         let enter = keyboard::Key::Named(Named::Enter);
         drop(woop.update(Message::PasteKey(enter.clone(), true)));
         assert!(woop.asked_paste.is_some(), "held since before");
@@ -3166,6 +3206,8 @@ mod tests {
             let text = pane::Message::Pasted(Some("a\nb".into()));
             drop(woop.update(Message::Pane(2, text)));
             assert!(woop.asked_paste.is_some());
+            let before = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            woop.asked_paste.as_mut().expect("asked").seen(before);
         };
         // Its session ended: the question stays, and takes the keys.
         let mut woop = agent_beside_a_shell();
@@ -3237,6 +3279,126 @@ mod tests {
         assert!(paste(&mut pane));
         pane.shell_for_tests(shell_integration::Shell::Bash);
         assert!(!paste(&mut pane));
+    }
+
+    #[test]
+    fn a_shell_that_never_asked_for_the_mode_is_sent_plain_text() {
+        // Printed by anything, it stays on; PowerShell would then read the
+        // lines as inserted one above the other, and run them backwards.
+        let mut history = History::default();
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::PowerShell);
+        pane.advance_for_tests(b"\x1b[?2004h");
+        drop(pane.paste_confirmed("a\nb".into(), &mut history));
+        assert_eq!(pane.written_for_tests(), [b"a\rb".to_vec()]);
+
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::PowerShell);
+        pane.advance_for_tests(b"\x1b[?2004h");
+        pane.submit_for_tests("cd build\ndel *", &mut history);
+        assert_eq!(pane.written_for_tests(), [b"cd build\rdel *\r".to_vec()]);
+
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        pane.advance_for_tests(b"\x1b[?2004h");
+        pane.submit_for_tests("a\nb", &mut history);
+        assert_eq!(
+            pane.written_for_tests(),
+            [b"\x1b[200~a\nb\x1b[201~\r".to_vec()]
+        );
+    }
+
+    #[test]
+    fn cmd_is_asked_about_whatever_the_mode_says() {
+        for (program, always) in [
+            (r"C:\Windows\System32\cmd.exe", true),
+            (r"C:\x\CMD.EXE", true),
+            ("cmd", true),
+            (r"C:\x\cmdlet.exe", false),
+            (r"C:\x\bash.exe", false),
+        ] {
+            let mut pane = some_pane(1);
+            pane.runs(program);
+            pane.advance_for_tests(b"\x1b[?2004h");
+            let message = pane::Message::Pasted(Some("a\r\nb".into()));
+            drop(pane.update(message, &mut History::default()));
+            assert_eq!(pane.take_question().is_some(), always, "{program}");
+        }
+    }
+
+    #[test]
+    fn what_could_never_be_sent_is_not_asked_about() {
+        let mut pane = some_pane(1);
+        let text = "x\n".repeat(woop_term::MAX_PENDING_INPUT / 2 + 1);
+        let message = pane::Message::Pasted(Some(text));
+        drop(pane.update(message, &mut History::default()));
+        assert_eq!(pane.take_question(), None);
+        assert!(pane.written_for_tests().is_empty());
+        assert!(pane.hidden_notice().is_some());
+    }
+
+    #[test]
+    fn the_time_to_read_a_question_starts_once_it_is_seen() {
+        use keyboard::key::Named;
+        let enter = || Message::PasteKey(keyboard::Key::Named(Named::Enter), false);
+        let second = std::time::Duration::from_secs(1);
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::Pane(2, pane::Message::Pasted(Some("a\nb".into())))));
+        // The window did not draw it, or the button was under the pointer.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(woop.update(enter()));
+        drop(woop.update(Message::PasteConfirm));
+        assert!(woop.asked_paste.is_some());
+        drop(woop.update(Message::Frame));
+        drop(woop.update(enter()));
+        drop(woop.update(Message::PasteConfirm));
+        assert!(woop.asked_paste.is_some());
+        // Coming back to the window starts it again: a key may be held.
+        let ask = woop.asked_paste.as_mut().expect("asked");
+        ask.seen(std::time::Instant::now() - second);
+        drop(woop.update(Message::WindowFocused(true)));
+        drop(woop.update(enter()));
+        assert!(woop.asked_paste.is_some());
+        let ask = woop.asked_paste.as_mut().expect("asked");
+        ask.seen(std::time::Instant::now() - second);
+        drop(woop.update(Message::PasteConfirm));
+        assert_eq!(woop.panes[&2].written_for_tests(), [b"a\rb".to_vec()]);
+    }
+
+    #[test]
+    fn clicks_and_shortcuts_meant_for_a_session_that_ended_act_on_no_other() {
+        let now = std::time::Instant::now();
+        let mut woop = agent_beside_a_shell();
+        drop(woop.ended(2));
+        for message in [
+            pane::Message::RunClicked,
+            pane::Message::EditBlockCommand(1),
+            pane::Message::CompletionClicked(0),
+            pane::Message::PickFolder,
+            pane::Message::Key(KeyAction::Workspace(WorkspaceAction::ClosePane)),
+            pane::Message::Key(KeyAction::Command(Command::ClosePane)),
+        ] {
+            let message = Message::Pane(1, message);
+            assert!(woop.drops_key(&message, now), "{message:?}");
+            assert!(!woop.drops_key(&message, now + MAX_QUIET), "{message:?}");
+        }
+        // Read by a pane that no longer has the focus.
+        let mut woop = agent_beside_a_shell();
+        let tabs = woop.tabs.len();
+        for id in [0, 1] {
+            let new = pane::Message::Key(KeyAction::Workspace(WorkspaceAction::CommandPalette));
+            drop(woop.update(Message::Pane(id, new)));
+            assert!(woop.command_palette.is_none());
+        }
+        assert_eq!(woop.tabs.len(), tabs);
+        // Pressed, but handled after the session ended: held like the rest.
+        drop(woop.ended(2));
+        let enter = keyboard::key::Named::Enter;
+        drop(woop.update(Message::KeyPressed(enter)));
+        let typed = Message::Pane(1, pane::Message::Key(KeyAction::Input(b"\r".to_vec())));
+        assert!(woop.drops_key(&typed, now + 2 * MAX_QUIET));
+        drop(woop.update(Message::KeyReleased(enter)));
+        assert!(!woop.drops_key(&typed, now + 2 * MAX_QUIET));
     }
 
     #[test]

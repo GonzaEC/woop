@@ -180,6 +180,50 @@ fn powershell_still_awaits_a_command_after_a_resize_at_the_prompt() {
 }
 
 #[cfg(windows)]
+#[cfg(windows)]
+#[test]
+fn a_paste_mode_that_was_printed_does_not_reach_the_next_command() {
+    let mut session = start(ShellCommand::new("powershell.exe").arg("-NoProfile"));
+    run_block(&mut session, r#"Write-Host "$([char]27)[?2004h""#);
+    assert!(session.terminal().mode().bracketed_paste, "left on");
+    session.write(b"Read-Host\r").expect("write");
+    let running = session
+        .wait_until(TIMEOUT, woop_term::Terminal::command_running)
+        .expect("pump");
+    assert!(running);
+    assert!(!session.terminal().mode().bracketed_paste);
+}
+
+#[cfg(windows)]
+#[test]
+fn powershell_runs_the_lines_of_a_command_in_order_if_sent_plain() {
+    // What Woop sends at its prompt whatever mode was printed (ADR 0050).
+    let mut session = start(ShellCommand::new("powershell.exe").arg("-NoProfile"));
+    run_block(&mut session, r#"Write-Host "$([char]27)[?2004h""#);
+    let mut mode = session.terminal().mode();
+    assert!(mode.bracketed_paste, "left on");
+    mode.bracketed_paste = false;
+    let before = finished(&session);
+    session
+        .write(&input::encode_command("$a='first'\n\"$a;second\"", mode))
+        .expect("write");
+    let done = session
+        .wait_until(TIMEOUT, |term| {
+            let states = term.blocks().iter().map(woop_term::Block::state);
+            states
+                .filter(|&state| state == BlockState::Finished)
+                .count()
+                >= before + 2
+        })
+        .expect("pump");
+    let screen = session.terminal().screen_text();
+    assert!(done, "{screen}");
+    assert!(
+        screen.lines().any(|line| line.trim_end() == "first;second"),
+        "{screen}"
+    );
+}
+
 #[test]
 fn powershell_marks_blocks() {
     check_shell(
