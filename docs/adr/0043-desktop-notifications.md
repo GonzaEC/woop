@@ -1,6 +1,6 @@
 # 0043. Say on the desktop when an agent needs the user
 
-- **Status:** Accepted
+- **Status:** Accepted; notifications that wait changed by [0044](0044-keys-and-arguments-that-go-astray.md)
 - **Date:** 2026-11-30
 
 ## Context
