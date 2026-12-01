@@ -65,7 +65,7 @@ pub enum Event {
     /// Copy the path of the folder with the user's specifications.
     CopySpecsPath,
     /// Remove an agent.
-    RemoveAgent(usize),
+    RemoveAgent(Agent),
     /// A key was pressed.
     Key(Key, Modifiers),
     /// Close the settings.
@@ -152,9 +152,10 @@ impl Settings {
                 self.recording = Some(action);
                 self.error = None;
             }
-            Event::RemoveAgent(index) => {
+            // Looked for, since the list may have changed since it was shown.
+            Event::RemoveAgent(gone) => {
                 let mut agents = config.agents.clone();
-                if index < agents.len() {
+                if let Some(index) = agents.iter().position(|agent| *agent == gone) {
                     agents.remove(index);
                     return Outcome::Save(Change::Agents(Some(agents)));
                 }
@@ -591,7 +592,7 @@ fn terminal(settings: &Settings, style: Style) -> Element<'_, Message> {
 
 fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Element<'a, Message> {
     let mut list = column![ui::title("Agents", style.text)].spacing(10);
-    for (index, agent) in config.agents.iter().enumerate() {
+    for agent in &config.agents {
         let command = command_line(&Shell {
             program: agent.program.clone(),
             args: agent.args.clone(),
@@ -605,7 +606,7 @@ fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Eleme
             row![
                 Icon::Agent.view(16.0, style.muted),
                 container(words).width(Length::Fill).clip(true),
-                small_button("Remove", Event::RemoveAgent(index), style),
+                small_button("Remove", Event::RemoveAgent(agent.clone()), style),
             ]
             .spacing(12)
             .align_y(alignment::Vertical::Center),
@@ -820,7 +821,14 @@ mod tests {
             ("My agent", "claude")
         );
         assert_eq!(
-            settings.update(Event::RemoveAgent(99), &config),
+            settings.update(
+                Event::RemoveAgent(Agent {
+                    name: "gone".into(),
+                    program: "gone".into(),
+                    args: Vec::new(),
+                }),
+                &config
+            ),
             Outcome::Stay
         );
     }

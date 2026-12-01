@@ -164,7 +164,13 @@ fn encode_text(text: &str, mode: TerminalMode) -> Vec<u8> {
     if text.is_empty() {
         Vec::new()
     } else {
-        encode_paste(text, mode)
+        // Typed, a tab would ask the shell to complete what comes before.
+        let text = if mode.bracketed_paste {
+            text.to_owned()
+        } else {
+            text.replace('\t', "    ")
+        };
+        encode_paste(&text, mode)
     }
 }
 
@@ -203,6 +209,24 @@ fn control_byte(ch: char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_of_a_command_never_ask_the_shell_to_complete() {
+        let plain = TerminalMode::default();
+        assert_eq!(encode_command("a\tb", plain), b"a    b\r");
+        assert_eq!(
+            encode_text_for_line("\tx", plain).as_deref(),
+            Some(&b"    x"[..])
+        );
+        let bracketed = TerminalMode {
+            bracketed_paste: true,
+            ..plain
+        };
+        assert_eq!(
+            encode_command("a\tb", bracketed),
+            b"\x1b[200~a\tb\x1b[201~\r"
+        );
+    }
 
     const NONE: Modifiers = Modifiers {
         shift: false,

@@ -62,3 +62,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0041](0041-bound-output-by-bytes-and-time.md) | Bound waiting output by bytes, and pumps also by time | Accepted |
 | [0042](0042-list-of-commands.md) | List the commands of a terminal | Accepted |
 | [0043](0043-desktop-notifications.md) | Say on the desktop when an agent needs the user | Accepted |
+| [0044](0044-keys-and-arguments-that-go-astray.md) | Keep keys and arguments from going astray | Accepted |

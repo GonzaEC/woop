@@ -124,6 +124,10 @@ pub fn completion_list<'a>(
             .color(color)
             .wrapping(text::Wrapping::None)
     };
+    // Names of files and what their specifications say (ADR 0034).
+    let drawable = |text: &str| -> std::borrow::Cow<'a, str> {
+        crate::glyphs::drawable_text(text, metrics.font).into()
+    };
     let rows = shown().map(|(index, candidate)| {
         let kind = match candidate.kind {
             Kind::Directory => "dir",
@@ -137,12 +141,12 @@ pub fn completion_list<'a>(
         let line = row![
             container(small(kind.into(), muted)).width(Length::Fixed(4.0 * metrics.cell_width)),
             container(small(
-                shown_label(&candidate.label, MAX_LABEL_CELLS),
+                drawable(&shown_label(&candidate.label, MAX_LABEL_CELLS)),
                 foreground
             ))
             .width(Length::Fixed(label_width))
             .clip(true),
-            small(candidate.description.as_str().into(), muted),
+            small(drawable(&candidate.description), muted),
         ]
         .spacing(metrics.cell_width * 2.0);
         // The chosen entry is marked by an accent edge.

@@ -26,6 +26,9 @@ const MAX_CHARS: usize = 64;
 #[derive(Debug, Default)]
 pub struct Announcer {
     asking: HashSet<u64>,
+    /// Those that asked while the window was in the background and were
+    /// not announced since.
+    waiting: HashSet<u64>,
     /// When each session was announced, while that still counts.
     announced: HashMap<u64, Instant>,
     last: Option<Instant>,
@@ -41,22 +44,32 @@ impl Announcer {
         now: Instant,
     ) -> (bool, Option<u64>) {
         let new: Vec<u64> = asking.difference(&self.asking).copied().collect();
+        let more = !new.is_empty();
+        if background {
+            self.waiting.extend(new);
+        } else {
+            self.waiting.clear();
+        }
+        self.waiting.retain(|id| asking.contains(id));
         self.asking = asking;
         let within = |since: Instant, span| now.saturating_duration_since(since) < span;
         self.announced
             .retain(|_, &mut at| within(at, SAME_INTERVAL));
-        if !background || self.last.is_some_and(|last| within(last, ANY_INTERVAL)) {
-            return (!new.is_empty(), None);
+        if self.last.is_some_and(|last| within(last, ANY_INTERVAL)) {
+            return (more, None);
         }
-        let chosen = new
+        let chosen = self
+            .waiting
             .iter()
             .copied()
-            .find(|id| !self.announced.contains_key(id));
-        (!new.is_empty(), chosen)
+            .filter(|id| !self.announced.contains_key(id))
+            .min();
+        (more, chosen)
     }
 
     /// Session `id` is announced at `now`.
     pub fn announce(&mut self, id: u64, now: Instant) {
+        self.waiting.remove(&id);
         self.announced.insert(id, now);
         self.last = Some(now);
     }
@@ -189,6 +202,35 @@ mod tests {
             assert!(announcer.announced.len() <= 13);
         }
         assert_eq!(shown, 12, "one minute, one every five seconds");
+    }
+
+    #[test]
+    fn a_session_that_waits_its_turn_is_announced_later() {
+        let start = Instant::now();
+        let mut announcer = Announcer::default();
+        // One that rings over and over hides no other.
+        announcer.update(ids([1]), true, start);
+        announcer.announce(1, start);
+        let second = Duration::from_secs(1);
+        assert_eq!(announcer.update(ids([1, 2]), true, start + second).1, None);
+        let later = start + ANY_INTERVAL;
+        announcer.update(ids([2]), true, later);
+        assert_eq!(announcer.update(ids([1, 2]), true, later).1, Some(2));
+        announcer.announce(2, later);
+        assert_eq!(
+            announcer.update(ids([1, 2]), true, later + ANY_INTERVAL).1,
+            None
+        );
+
+        // Unless the user came back, or it no longer asks.
+        for (asks, background) in [(ids([2]), false), (ids([]), true)] {
+            let mut announcer = Announcer::default();
+            announcer.announce(9, start);
+            announcer.update(ids([2]), true, start);
+            announcer.update(asks, background, start);
+            let asks = announcer.asking.clone();
+            assert_eq!(announcer.update(asks, true, later).1, None);
+        }
     }
 
     #[test]

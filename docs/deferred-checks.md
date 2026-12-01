@@ -14,10 +14,12 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending reviews and measurements
 
+- A security review of ADR 0044: arguments of batch files, the Enter that is held, and the tabs of commands.
 - Contrast of secondary text in each theme.
 
 ## Pending manual tests
 
+- Holding Enter when choosing in the palette, in the list of commands and after a name: nothing written in the editor runs, and Enter works again once released.
 - The Completions page of the settings: reading the files again after changing one, and copying the folder's path.
 - Desktop notifications, with Woop installed: the text and the icon, clicking one (also with the window minimized, and after its session ended), the option off, and that the installer registers and removes the identity.
 - The list of commands: its shortcut, every key, clicking a row and the filter, clicking outside, and that nothing typed there reaches the shell.
