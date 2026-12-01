@@ -16,6 +16,8 @@ pub(crate) enum Mark {
     /// emulator buffers OSC payloads without limit, so the terminal cancels
     /// the sequence at this point.
     SequenceTooLong,
+    /// `CSI Pn b` with many repetitions.
+    Repeat(u16),
     /// `OSC 133 ; A`: the prompt is about to be printed.
     PromptStart,
     /// `OSC 133 ; B`: the prompt ended; the user types the command next.
@@ -60,6 +62,9 @@ enum State {
     Csi,
 }
 
+/// Repetitions that are few enough to leave as they are.
+const MANY_REPEATS: u16 = 64;
+
 /// A mark found in a piece of output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Found {
@@ -80,6 +85,8 @@ pub(crate) struct MarkScanner {
     csi_first: u16,
     /// The first CSI parameter has ended (`;` or `:` was seen).
     csi_after_first: bool,
+    /// How many `;` and `:` the CSI has.
+    csi_separators: usize,
     /// The CSI has a private marker or an intermediate byte, so it is not a
     /// plain erase command.
     csi_other: bool,
@@ -124,6 +131,7 @@ impl Default for MarkScanner {
             osc_len: 0,
             csi_first: 0,
             csi_after_first: false,
+            csi_separators: 0,
             csi_other: false,
             token: None,
             takes_pastes: true,
@@ -220,6 +228,7 @@ impl MarkScanner {
                 (State::Escape | State::OscEscape | State::SkipEscape, b'[') => {
                     self.csi_first = 0;
                     self.csi_after_first = false;
+                    self.csi_separators = 0;
                     self.csi_other = false;
                     State::Csi
                 }
@@ -243,6 +252,15 @@ impl MarkScanner {
                 (State::Csi, CAN | SUB) => State::Ground,
                 (State::Csi, ESC) => State::Escape,
                 (State::Csi, 0x40..=0x7e) => {
+                    // With too many parameters the parser does nothing.
+                    let repeats = byte == b'b' && !self.csi_other;
+                    if repeats && self.csi_first > MANY_REPEATS && self.csi_separators < 30 {
+                        marks.push(Found {
+                            end: index + 1,
+                            mark: Mark::Repeat(self.csi_first),
+                            start: None,
+                        });
+                    }
                     // Only the first parameter counts, as a number: `3J`,
                     // `03J`, `3;J` and `3:1J` all erase the scrollback.
                     if byte == b'J' && !self.csi_other && self.csi_first == 3 {
@@ -265,6 +283,7 @@ impl MarkScanner {
                 }
                 (State::Csi, b';' | b':') => {
                     self.csi_after_first = true;
+                    self.csi_separators += 1;
                     State::Csi
                 }
                 // Private markers (`<`, `=`, `>`, `?`) and intermediates.

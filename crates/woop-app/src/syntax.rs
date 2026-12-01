@@ -54,6 +54,9 @@ pub struct State {
     quote: Option<char>,
     /// The line continues the command of the one before.
     inside: bool,
+    /// Its command is still to come, after variables or a program that runs
+    /// it, whose name this is.
+    first: Option<String>,
     /// That command and its subcommands so far.
     path: Vec<String>,
 }
@@ -75,7 +78,7 @@ pub fn parts(
     let mut found = Vec::new();
     let mut quote = before.quote;
     // The next word is a command.
-    let mut first = !before.inside && quote.is_none();
+    let mut first = quote.is_none() && (!before.inside || before.first.is_some());
     // The command and its subcommands, for a line that continues it.
     let mut path = if before.inside {
         before.path
@@ -88,7 +91,8 @@ pub fn parts(
     }
     // A program that runs the command written after it, and whether the
     // next word is the value of one of its options.
-    let (mut command, mut wrapped, mut value) = (String::new(), false, false);
+    let mut command = before.first.unwrap_or_default();
+    let (mut wrapped, mut value) = (!command.is_empty(), false);
     // Where a variable given to the command ended, if its value goes on.
     let mut assigned = usize::MAX;
     let mut escaped_end = false;
@@ -117,7 +121,7 @@ pub fn parts(
                 quote = Some(ch);
                 // A quoted command is still the command, unless it is the
                 // value of a variable.
-                first = first && index == assigned;
+                first = first && (index == assigned || std::mem::take(&mut value));
             }
             ';' | '|' | '&' | '(' | ')' | '{' | '}' | '<' | '>' => {
                 chars.next();
@@ -127,6 +131,7 @@ pub fn parts(
                     node = None;
                     path.clear();
                     wrapped = false;
+                    value = false;
                 }
             }
             '#' => {
@@ -134,6 +139,7 @@ pub fn parts(
                 let state = State {
                     quote: None,
                     inside: false,
+                    first: None,
                     path: Vec::new(),
                 };
                 return (found, state);
@@ -144,7 +150,7 @@ pub fn parts(
                 while chars.next_if(|&(_, ch)| name(ch)).is_some() {}
                 let end = chars.peek().map_or(line.len(), |&(index, _)| index);
                 found.push((index..end, Part::Variable));
-                first = first && index == assigned;
+                first = first && (index == assigned || std::mem::take(&mut value));
             }
             _ => {
                 escaped_end = false;
@@ -177,6 +183,8 @@ pub fn parts(
                     found.push((index..end, Part::Option));
                     value =
                         completion::wrapper(&command).is_some_and(|values| values.contains(&word));
+                } else if escaped_end && word.len() == 1 {
+                    // Only what joins it to the next line.
                 } else if first && std::mem::take(&mut value) {
                     // The value of that option.
                 } else if first && completion::is_assignment(word, shell) {
@@ -208,6 +216,7 @@ pub fn parts(
     let state = State {
         quote,
         inside,
+        first: (inside && first).then_some(command),
         path: if inside { path } else { Vec::new() },
     };
     (found, state)
@@ -456,6 +465,47 @@ mod tests {
     }
 
     #[test]
+    fn a_command_still_to_come_is_coloured_in_the_next_line() {
+        use Part::{Command, Operator, Option, Subcommand, Text};
+        let specs = specs();
+        let next = |first: &str, second: &str| {
+            let (_, state) = parts(first, Shell::Bash, &specs, State::default());
+            parts(second, Shell::Bash, &specs, state).0
+        };
+        assert_eq!(
+            next("sudo \\", "git commit"),
+            [(0..3, Command), (4..10, Subcommand)]
+        );
+        assert_eq!(
+            next("A=1 \\", "git commit"),
+            [(0..3, Command), (4..10, Subcommand)]
+        );
+        assert_eq!(
+            next("sudo -u root \\", "-n git"),
+            [(0..2, Option), (3..6, Command)]
+        );
+        assert_eq!(next("git \\", "commit"), vec![(0..6, Subcommand)]);
+        assert_eq!(
+            pieces("sudo -u 'root' git", Shell::Bash),
+            [
+                ("sudo", Command),
+                ("-u", Option),
+                ("'root'", Text),
+                ("git", Command)
+            ]
+        );
+        assert_eq!(
+            pieces("sudo -u; git", Shell::Bash),
+            [
+                ("sudo", Command),
+                ("-u", Option),
+                (";", Operator),
+                ("git", Command)
+            ]
+        );
+    }
+
+    #[test]
     fn a_quote_goes_on_in_the_next_line() {
         let specs = specs();
         let (found, state) = parts("echo 'one", Shell::Bash, &specs, State::default());
@@ -518,7 +568,7 @@ mod tests {
             shell in prop_oneof![Just(Shell::Bash), Just(Shell::PowerShell), Just(Shell::Fish)],
             quote in prop_oneof![Just(None), Just(Some('"')), Just(Some('\''))],
         ) {
-            let before = State { quote, inside: quote.is_some(), path: Vec::new() };
+            let before = State { quote, inside: quote.is_some(), first: None, path: Vec::new() };
             let (found, _) = parts(&line, shell, &Specs::default(), before);
             let mut last = 0;
             for (range, _) in found {

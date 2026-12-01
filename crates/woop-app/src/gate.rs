@@ -50,6 +50,8 @@ pub struct Gate {
     consumed: Option<(u64, Consumed)>,
     /// Enter was refused once for the armed prompt.
     confirm: bool,
+    /// Enter was released since.
+    released: bool,
 }
 
 impl Gate {
@@ -94,17 +96,27 @@ impl Gate {
 
     /// Decides what Enter does. Sending is safe while the shell's line is
     /// still empty (`awaiting` is the armed prompt); otherwise the user
-    /// confirms with a second Enter. Nothing is sent while the editor is off.
+    /// confirms with a second Enter, not with the same one held down. Nothing
+    /// is sent while the editor is off.
     pub fn submit(&mut self, awaiting: Option<u64>) -> Submit {
         if self.armed.is_none() {
             return Submit::Confirm;
         }
-        if awaiting == self.armed || self.confirm {
+        if awaiting == self.armed || (self.confirm && self.released) {
             Submit::Send
         } else {
+            if !self.confirm {
+                self.released = false;
+            }
             self.confirm = true;
             Submit::Confirm
         }
+    }
+
+    /// Enter was released, or the button that runs the command clicked: the
+    /// next one is another.
+    pub fn released(&mut self) {
+        self.released = true;
     }
 
     /// The text changed: a pending confirmation no longer applies.
@@ -180,6 +192,8 @@ mod tests {
         gate.edited();
         assert_eq!(gate.status(Some(1)), Status::Active);
         assert_eq!(gate.submit(None), Submit::Confirm);
+        assert_eq!(gate.submit(None), Submit::Confirm, "it is held");
+        gate.released();
         assert_eq!(gate.submit(None), Submit::Send);
     }
 

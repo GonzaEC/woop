@@ -5,6 +5,7 @@
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::cursor_icon::CursorIcon;
 use alacritty_terminal::vte::ansi::{
@@ -18,7 +19,10 @@ use crate::terminal::sanitize_title;
 
 /// Times a character may follow itself once the output asked for more
 /// characters than it can show.
-const MAX_RUN: usize = 64;
+pub(crate) const MAX_RUN: usize = 64;
+
+/// What repeating a mark costs, in cells.
+const MARK_COST: usize = 8;
 
 /// Whether `c` may take no cell of its own. The letters of most text surely
 /// do, so the cell is not looked at for them.
@@ -27,24 +31,38 @@ fn may_be_mark(c: char) -> bool {
     !matches!(c, '\0'..='\u{ac}' | '\u{ae}'..='\u{2ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Cells written or moved, about, and times asked to: for tests.
+    pub(crate) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The longest title given to the emulator.
+    pub(crate) static TITLE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Passes one piece of output to the emulator.
 pub(crate) struct Guard<'a, T> {
     term: &'a mut Term<T>,
-    /// Characters this piece may still repeat: as many as it has bytes, and
-    /// the screen eight times over.
-    room: usize,
+    /// What output may still cost by repeating characters, in cells: more
+    /// only comes with the bytes that are received.
+    /// Characters that may be the text of this piece, one for each byte:
+    /// text is never dropped, however much there is of it.
+    text: usize,
+    room: &'a mut usize,
     last: char,
+    /// The whole screen was cleared.
+    pub(crate) cleared: bool,
     run: usize,
 }
 
 impl<'a, T: EventListener> Guard<'a, T> {
     /// For a piece of `length` bytes.
-    pub(crate) fn new(term: &'a mut Term<T>, length: usize) -> Self {
-        let cells = term.columns() * term.screen_lines();
+    pub(crate) fn new(term: &'a mut Term<T>, length: usize, room: &'a mut usize) -> Self {
         Self {
             term,
-            room: length + 8 * cells,
+            text: length,
+            room,
             last: '\0',
+            cleared: false,
             run: 0,
         }
     }
@@ -61,9 +79,24 @@ impl<'a, T: EventListener> Guard<'a, T> {
     #[inline(never)]
     fn repeats(&mut self) -> bool {
         self.run += 1;
-        let allowed = self.room > 0 || self.run <= MAX_RUN;
-        self.room = self.room.saturating_sub(1);
-        allowed
+        if self.text > 0 {
+            self.text -= 1;
+            return true;
+        }
+        if *self.room == 0 && self.run > MAX_RUN {
+            return false;
+        }
+        // Inserting moves the rest of the row.
+        let cost = if self.term.mode().contains(TermMode::INSERT) {
+            let column = self.term.grid().cursor.point.column.0;
+            self.term.columns().saturating_sub(column).max(1)
+        } else if may_be_mark(self.last) {
+            MARK_COST
+        } else {
+            1
+        };
+        *self.room = self.room.saturating_sub(cost);
+        true
     }
 
     /// A character that may be a mark over another: the cell it would go to
@@ -102,11 +135,22 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     fn input(&mut self, c: char) {
         if c == self.last {
             if !self.repeats() {
+                // The parser went over it all the same.
+                #[cfg(test)]
+                WORK.with(|work| work.set(work.get() + 1));
                 return;
             }
         } else {
             self.last = c;
             self.run = 1;
+        }
+        #[cfg(test)]
+        {
+            let inserts = self.term.mode().contains(TermMode::INSERT);
+            let column = self.term.grid().cursor.point.column.0;
+            let moved = self.term.columns().saturating_sub(column);
+            let cells = if inserts { moved } else { 1 };
+            WORK.with(|work| work.set(work.get() + cells));
         }
         if may_be_mark(c) {
             self.input_mark(c);
@@ -118,6 +162,10 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     fn set_title(&mut self, a0: Option<String>) {
         // Titles can be put aside thousands of times, each whole.
         let title = a0.map(|title| sanitize_title(&title));
+        #[cfg(test)]
+        if let Some(title) = &title {
+            TITLE.with(|longest| longest.set(longest.get().max(title.chars().count())));
+        }
         Handler::set_title(self.term, title);
     }
 
@@ -255,6 +303,14 @@ impl<T: EventListener> Handler for Guard<'_, T> {
     }
 
     fn clear_screen(&mut self, a0: ClearMode) {
+        // From the first cell down is all of it.
+        let first = self.term.grid().cursor.point;
+        let whole = match a0 {
+            ClearMode::All => true,
+            ClearMode::Below => first.line.0 == 0 && first.column.0 == 0,
+            _ => false,
+        };
+        self.cleared |= whole;
         Handler::clear_screen(self.term, a0);
     }
 
@@ -451,7 +507,8 @@ mod tests {
 
         let titles = Titles::default();
         let mut term = Term::new(Config::default(), &Size, titles.clone());
-        let mut guard = Guard::new(&mut term, 1);
+        let mut room = 0;
+        let mut guard = Guard::new(&mut term, 1, &mut room);
         guard.set_title(Some("t".repeat(60_000)));
         guard.push_title();
         guard.set_title(Some("short".into()));

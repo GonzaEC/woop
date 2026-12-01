@@ -89,6 +89,31 @@ pub fn mix(a: Color, b: Color, amount: f32) -> Color {
     }
 }
 
+/// How firmly faint text stands back: the share of the background mixed into
+/// it. Dark text on a light background fades sooner than the reverse.
+#[derive(Debug, Clone, Copy)]
+pub enum Faint {
+    /// Details, read as any text.
+    Detail,
+    /// A prompt above the command it was for.
+    Prompt,
+    /// What is suggested to follow the line.
+    Suggestion,
+}
+
+/// `text` as it stands back from `background`.
+pub fn faint(text: Color, background: Color, what: Faint) -> Color {
+    let share = match (what, is_dark(background)) {
+        (Faint::Detail, true) => 0.37,
+        (Faint::Detail, false) => 0.23,
+        (Faint::Prompt, true) => 0.55,
+        (Faint::Prompt, false) => 0.46,
+        (Faint::Suggestion, true) => 0.58,
+        (Faint::Suggestion, false) => 0.49,
+    };
+    mix(text, background, share)
+}
+
 /// Whether `color` is dark, as a background.
 pub fn is_dark(color: Color) -> bool {
     0.299 * color.r + 0.587 * color.g + 0.114 * color.b < 0.5
@@ -134,6 +159,67 @@ pub fn dim(color: Color, background: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How much lighter the lighter of two colours is (WCAG 2): 1 to 21.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let light = |color: Color| {
+            let part = |value: f32| {
+                if value <= 0.040_45 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn every_text_of_every_theme_can_be_read() {
+        let mut low = Vec::new();
+        for (name, colors) in Colors::all() {
+            let palette = Palette::from(&colors);
+            let style = crate::ui::Style::from(&palette);
+            let mut check = |what: &str, text: Color, on: Color, least: f32| {
+                let contrast = contrast(text, on);
+                if contrast < least {
+                    low.push(format!("{name}: {what} {contrast:.2}, not {least}"));
+                }
+            };
+            for (place, on) in [
+                ("chrome", style.chrome),
+                ("hover", style.hover),
+                ("chosen", style.chosen),
+                ("panel", style.panel),
+                ("card", style.card),
+            ] {
+                check(&format!("text on {place}"), style.text, on, 7.0);
+                check(&format!("details on {place}"), style.muted, on, 4.5);
+                check(&format!("failure on {place}"), style.failure, on, 4.4);
+                check(&format!("warning on {place}"), style.warning, on, 4.2);
+                check(&format!("accent on {place}"), style.accent, on, 3.9);
+            }
+            let wash = tint(style.warning, style.panel);
+            check("a notice", style.warning, wash, 4.4);
+            let failed = mix(style.panel, style.failure, 0.1);
+            check("a failed command", style.text, failed, 7.0);
+            let faint = |on, what| faint(style.text, on, what);
+            check(
+                "a prompt",
+                faint(style.panel, Faint::Prompt),
+                style.panel,
+                3.0,
+            );
+            let suggestion = faint(style.card, Faint::Suggestion);
+            check("a suggestion", suggestion, style.card, 2.9);
+            for color in &palette.ansi[1..7] {
+                check("a colour on the panel", *color, style.panel, 4.5);
+            }
+        }
+        assert!(low.is_empty(), "{low:#?}");
+    }
 
     #[test]
     fn resolves_default_colors() {

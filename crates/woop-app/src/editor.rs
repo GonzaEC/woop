@@ -216,17 +216,23 @@ const MAX_LINE_BYTES: usize = 4 * 1024;
 /// The room the panel has for text.
 #[derive(Debug, Clone, Copy)]
 pub struct Room {
-    columns: usize,
+    /// In pixels.
+    width: f32,
     metrics: Metrics,
 }
 
 impl Room {
-    /// In the panel of a grid that has `columns`.
-    pub fn new(columns: u16, metrics: Metrics) -> Self {
+    /// In the panel of a pane `width` pixels wide. Before it was laid out,
+    /// as wide as a grid of `columns` is.
+    pub fn new(width: f32, columns: u16, metrics: Metrics) -> Self {
+        let width = if width > 0.0 {
+            width
+        } else {
+            f32::from(columns) * metrics.cell_width + 2.0 * crate::view::PADDING
+        };
         let around = 2.0 * (MARGIN + 6.0 + PADDING);
-        let less = (around / metrics.cell_width.max(1.0)).ceil() as usize;
         Self {
-            columns: usize::from(columns).saturating_sub(less).max(1),
+            width: (width - around).max(metrics.cell_width),
             metrics,
         }
     }
@@ -237,7 +243,9 @@ impl Room {
     fn row_starts(self, line: &str) -> Vec<usize> {
         use iced::advanced::graphics::text::{self as graphics, cosmic_text};
         let cells: usize = line.chars().map(completion::cells).sum();
-        if cells <= self.columns && line.is_ascii() {
+        // A tab takes several cells.
+        let plain = line.bytes().all(|byte| matches!(byte, b' '..=b'~'));
+        if plain && cells as f32 * self.metrics.cell_width < self.width {
             return vec![0];
         }
         let Ok(mut fonts) = graphics::font_system().write() else {
@@ -247,16 +255,13 @@ impl Room {
         let Metrics {
             font,
             font_size,
-            cell_width,
             cell_height,
             ..
         } = self.metrics;
         let metrics = cosmic_text::Metrics::new(font_size, cell_height);
         let mut buffer = cosmic_text::Buffer::new(fonts, metrics);
-        // Half a cell more, for what is lost to rounding.
-        let width = (self.columns as f32 + 0.5) * cell_width;
         buffer.set_wrap(fonts, cosmic_text::Wrap::WordOrGlyph);
-        buffer.set_size(fonts, Some(width), None);
+        buffer.set_size(fonts, Some(self.width), None);
         let attributes = graphics::to_attributes(font);
         buffer.set_text(
             fonts,
@@ -408,7 +413,11 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
             .font(metrics.font)
             .size(metrics.font_size)
             .line_height(text::LineHeight::Absolute(metrics.cell_height.into()))
-            .color(crate::theme::mix(style.card, style.text, 0.35))
+            .color(theme::faint(
+                style.text,
+                style.card,
+                theme::Faint::Suggestion,
+            ))
             .wrapping(text::Wrapping::None);
         editor = editor.push(container(ghost).padding(Padding {
             top: PADDING,
@@ -535,13 +544,11 @@ fn binding(press: KeyPress, context: EditorContext) -> Option<Binding<Message>> 
 mod tests {
     use super::*;
 
-    /// The rows the text engine gives `line`, as the widget asks for them.
+    /// The rows the text engine gives `line` in a widget this wide.
     #[cfg(windows)]
-    fn real_rows(line: &str, columns: usize, metrics: Metrics) -> usize {
+    fn real_rows(line: &str, width: f32, metrics: Metrics) -> usize {
         use iced::advanced::text::{self, Paragraph, Text};
         type Real = <iced::Renderer as text::Renderer>::Paragraph;
-        // Half a cell more, as the rest of the panel's width may give.
-        let width = (columns as f32 + 0.5) * metrics.cell_width;
         let paragraph = Real::with_text(Text {
             content: line,
             bounds: iced::Size::new(width, f32::INFINITY),
@@ -560,44 +567,58 @@ mod tests {
     #[test]
     fn rows_are_those_of_the_text_engine() {
         let metrics = Metrics::measure(crate::view::default_font(), 14.0);
-        let mut different = Vec::new();
         let words = [
             "git",
             "commit",
             "--message=x",
-            "a",
+            "a\tb",
             "path/to/file.rs",
             "'two words'",
         ];
-        for seed in 0..400_usize {
-            let line: Vec<&str> = (0..1 + seed % 9)
-                .map(|index| words[(seed * 7 + index * 5 + seed / 3) % words.len()])
-                .collect();
-            let line = line.join(if seed % 5 == 0 { "  " } else { " " });
-            for columns in [7, 12, 20, 33] {
-                let (ours, real) = (
-                    Room { columns, metrics }.row_starts(&line).len(),
-                    real_rows(&line, columns, metrics),
+        for width in [120.0, 260.0, 480.0, 480.5, 1000.0, 1005.0_f32] {
+            let columns = metrics.grid_size(iced::Size::new(width, 100.0)).cols;
+            let room = Room::new(width, columns, metrics);
+            // The panel's margin, its card's padding and the editor's own.
+            let real = |line: &str| real_rows(line, width - 40.0, metrics);
+            for seed in 0..200_usize {
+                let line: Vec<&str> = (0..1 + seed % 14)
+                    .map(|index| words[(seed * 7 + index * 5 + seed / 3) % words.len()])
+                    .collect();
+                let line = line.join(if seed % 5 == 0 { "  " } else { " " });
+                assert_eq!(
+                    room.row_starts(&line).len(),
+                    real(&line),
+                    "{width} {line:?}"
                 );
-                if ours != real {
-                    different.push((line.clone(), columns, ours, real));
-                }
             }
+            for length in 1..260 {
+                let line = "x".repeat(length);
+                assert_eq!(
+                    room.row_starts(&line).len(),
+                    real(&line),
+                    "{width} {length}"
+                );
+            }
+            let tabs = "\t".repeat(30);
+            assert_eq!(room.row_starts(&tabs).len(), real(&tabs), "{width} tabs");
         }
-        // The fast way out may differ only where it rounds.
-        assert!(
-            different.is_empty(),
-            "{} of 1600, such as {:?}",
-            different.len(),
-            &different[..different.len().min(6)]
-        );
+    }
+
+    #[test]
+    fn a_pane_that_was_not_laid_out_is_as_wide_as_its_grid() {
+        let metrics = Metrics::measure(crate::view::default_font(), 14.0);
+        let width = 80.0 * metrics.cell_width + 2.0 * crate::view::PADDING;
+        let room = Room::new(0.0, 80, metrics);
+        assert_eq!(room.width, Room::new(width, 80, metrics).width);
+        assert!(Room::new(5.0, 1, metrics).width > 0.0);
     }
 
     #[test]
     fn up_and_down_move_inside_a_wrapped_line_first() {
+        let metrics = Metrics::measure(crate::view::default_font(), 14.0);
         let room = Room {
-            columns: 5,
-            metrics: Metrics::measure(crate::view::default_font(), 14.0),
+            width: 5.5 * metrics.cell_width,
+            metrics,
         };
         assert_eq!(room.row_starts("abcde"), [0]);
         assert_eq!(room.row_starts("abcdefghijkl"), [0, 5, 10]);

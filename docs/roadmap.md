@@ -38,10 +38,11 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 5. Release
 
-- [ ] A security review of the fixes of [ADR 0050](adr/0050-believe-the-paste-mode-only-from-who-set-it.md), and of everything above.
+- [x] A security review of everything since ADR 0050, and its findings ([ADR 0056](adr/0056-after-the-final-review.md)).
+- [ ] A last look at the fixes of ADR 0056.
 - [ ] The audit (`scripts/audit.sh`), with long runs in debug and release, and what [deferred checks](deferred-checks.md) lists.
 - [ ] The manual tests of [deferred checks](deferred-checks.md) on Windows; macOS and Linux tried by a person at least once.
-- [ ] Contrast of secondary text in each theme.
+- [x] Contrast of every text in each theme, checked by a test.
 - [ ] Packages for each platform built and published from CI, with checksums; signed installers (*decide*: signing costs money).
 
 ### Known limits
@@ -55,6 +56,8 @@ Accepted as they are, with the reason:
 - A symbol whose trial the system interrupted is remembered as slow until the font changes, and a pane that always prints unknown symbols can delay those of others: the budget keeps the window responsive.
 - The nesting check before parsing a specification can be fooled; the TOML parser's own limit still refuses such files (tested).
 - The thread that watches the configuration lives as long as the program.
+- With bash's `promptvars` off, a command that exports the prompt gets the token.
+- Clearing the screen again and again takes the emulator 9 to 28 ms for each KiB of output, cell by cell.
 - The editor's caret redraws the window twice per second, only while it has the focus.
 - A frame with 32 sessions costs 0.9 to 2.4 ms more than before the studio interface: building only those that changed needs a dependency.
 - Matching the history takes 360 µs at its worst, and a snapshot with 2,000 collapsed blocks half again as much as without them.

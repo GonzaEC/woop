@@ -268,7 +268,7 @@ impl BlockList {
         };
         match mark {
             // Handled by the terminal, which owns the history.
-            Mark::HistoryCleared | Mark::SequenceTooLong => {}
+            Mark::HistoryCleared | Mark::SequenceTooLong | Mark::Repeat(_) => {}
             Mark::PromptStart => {
                 // A prompt that never ran a command (for example after
                 // Ctrl+C at the prompt) is replaced.

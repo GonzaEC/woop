@@ -24,9 +24,11 @@ impl Keeper {
     }
 
     fn keep_with(&mut self, state: State, write: impl Fn(&State) + Send + 'static) {
+        let write = std::sync::Arc::new(std::sync::Mutex::new(write));
         if self.running.is_none() {
             let (sender, receiver) = mpsc::channel::<State>();
             let (ended, end) = mpsc::channel::<()>();
+            let writes = std::sync::Arc::clone(&write);
             let started = std::thread::Builder::new()
                 .name("woop-keeper".to_owned())
                 .spawn(move || {
@@ -36,10 +38,15 @@ impl Keeper {
                         while let Ok(newer) = receiver.try_recv() {
                             state = newer;
                         }
-                        write(&state);
+                        if let Ok(write) = writes.lock() {
+                            write(&state);
+                        }
                     }
                 });
             if started.is_err() {
+                if let Ok(write) = write.lock() {
+                    write(&state);
+                }
                 return;
             };
             self.running = Some((sender, end));
