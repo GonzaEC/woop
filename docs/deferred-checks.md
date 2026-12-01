@@ -14,10 +14,12 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending reviews and measurements
 
+- The list of commands (ADR 0042): a security review of the directory kept from each mark, and what it costs to open and filter 10,000 commands.
 - Contrast of secondary text in each theme.
 
 ## Pending manual tests
 
+- The list of commands: its shortcut, every key, clicking a row and the filter, clicking outside, and that nothing typed there reaches the shell.
 - Ctrl+C while a program floods the window on Windows: how long what was already printed goes on being drawn.
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
 - Renaming from the menu, by shortcut and from the palette; typing must not reach the shell.

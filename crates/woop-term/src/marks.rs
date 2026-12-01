@@ -80,6 +80,9 @@ pub(crate) struct MarkScanner {
     /// until taken (ADR 0022): `Some(None)` when that mark had no usable
     /// one.
     directory: Option<Option<String>>,
+    /// The last part of the directory of each prompt mark accepted in the
+    /// last scan, in order.
+    places: Vec<Option<String>>,
     /// The last desktop notice, until taken: only the last one is kept, so
     /// a flood of them costs no memory (ADR 0033).
     notice: Option<String>,
@@ -107,6 +110,7 @@ impl Default for MarkScanner {
             csi_other: false,
             token: None,
             directory: None,
+            places: Vec::new(),
             notice: None,
         }
     }
@@ -132,6 +136,12 @@ impl MarkScanner {
         self.directory.take()
     }
 
+    /// The last part of the directory of each prompt mark found in the last
+    /// scan, in order.
+    pub(crate) fn take_places(&mut self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.places)
+    }
+
     /// The last desktop notice printed since the last call, if any (ADR
     /// 0033). Its text is untrusted and not yet cleaned for display.
     pub(crate) fn take_notice(&mut self) -> Option<String> {
@@ -143,7 +153,9 @@ impl MarkScanner {
     fn end_osc(&mut self) -> Option<Mark> {
         let mark = parse(&self.payload, self.token.as_deref());
         if mark == Some(Mark::PromptStart) {
-            self.directory = Some(directory(&self.payload));
+            let directory = directory(&self.payload);
+            self.places.push(directory.as_deref().and_then(last_part));
+            self.directory = Some(directory);
         }
         if let Some(notice) = notice(&self.payload) {
             self.notice = Some(notice);
@@ -156,6 +168,7 @@ impl MarkScanner {
     /// handling the mark keeps marks in step with the text around them.
     pub(crate) fn scan(&mut self, bytes: &[u8]) -> Vec<(usize, Mark)> {
         let mut marks = Vec::new();
+        self.places.clear();
         for (index, &byte) in bytes.iter().enumerate() {
             self.state = match (self.state, byte) {
                 (State::Ground, ESC) => State::Escape,
@@ -337,6 +350,19 @@ fn parse(payload: &[u8], token: Option<&[u8]>) -> Option<Mark> {
         _ => return None,
     };
     Some(mark)
+}
+
+/// Longest directory name kept with a block, in characters.
+pub(crate) const MAX_PLACE_CHARS: usize = 64;
+
+/// The last part of a directory, for naming it.
+fn last_part(directory: &str) -> Option<String> {
+    let name = directory
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?;
+    let name: String = name.chars().take(MAX_PLACE_CHARS).collect();
+    (!name.is_empty()).then_some(name)
 }
 
 /// The working directory in an accepted prompt mark's `cwd=` option

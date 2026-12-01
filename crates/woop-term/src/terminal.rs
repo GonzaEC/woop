@@ -280,8 +280,15 @@ impl Terminal {
         self.utf8_carry.extend_from_slice(rest);
         let now = Instant::now();
         let mut start = 0;
-        for (end, mark) in self.marks.scan(bytes) {
+        let marks = self.marks.scan(bytes);
+        let mut places = self.marks.take_places().into_iter();
+        for (end, mark) in marks {
             self.feed(&bytes[start..end]);
+            // Taken also where no block is kept, so they stay in step.
+            let place = match mark {
+                Mark::PromptStart => places.next().flatten(),
+                _ => None,
+            };
             match mark {
                 Mark::OutputStart => self.command_running = true,
                 Mark::CommandFinished(_) | Mark::PromptStart => self.command_running = false,
@@ -298,6 +305,9 @@ impl Terminal {
                 // Full-screen applications do not emit marks, and the
                 // alternate screen has no history for blocks to live in.
                 self.blocks.apply(mark, &self.term, now);
+                if mark == Mark::PromptStart {
+                    self.blocks.set_place(place);
+                }
             }
             start = end;
         }
@@ -588,10 +598,35 @@ impl Terminal {
         let Some(&row) = target else {
             return false;
         };
-        let new_offset = history.saturating_sub(row);
-        let delta = i32::try_from(new_offset as i64 - offset as i64).unwrap_or(0);
-        self.term.scroll_display(Scroll::Delta(delta));
+        self.scroll_to_row(row);
         true
+    }
+
+    /// Scrolls so that the prompt of block `id` ([`Block::id`]) is at the
+    /// top, expanding the block. Returns whether it exists and is shown.
+    pub fn go_to_block(&mut self, id: u64) -> bool {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        self.blocks.expand(id);
+        let rows = self
+            .blocks
+            .prompt_rows(&self.term, |block| block.id() == id);
+        let Some(&row) = rows.first() else {
+            return false;
+        };
+        self.scroll_to_row(row);
+        true
+    }
+
+    /// Puts `row`, counted from the top of the scrollback, at the top of the
+    /// view, as far as there is text below it.
+    fn scroll_to_row(&mut self, row: usize) {
+        let grid = self.term.grid();
+        let new_offset = grid.history_size().saturating_sub(row);
+        let delta = new_offset as i64 - grid.display_offset() as i64;
+        let delta = i32::try_from(delta).unwrap_or(0);
+        self.term.scroll_display(Scroll::Delta(delta));
     }
 
     /// The command line of block `id` ([`Block::id`]) as it is displayed

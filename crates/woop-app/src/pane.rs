@@ -187,7 +187,7 @@ pub struct Pane {
     suggestion: Option<String>,
     suggested_for: Option<String>,
     /// The block whose prompt is above the view, and its command.
-    strip: Option<(u64, String)>,
+    strip: Option<(u64, String, Option<String>)>,
     /// That block is in view now.
     strip_shown: bool,
     /// The git branch of the directory, at the last prompt.
@@ -747,8 +747,13 @@ impl Pane {
         let strip = self
             .strip
             .as_ref()
-            .filter(|(_, command)| self.strip_shown && !command.is_empty() && self.search.is_none())
-            .map(|(_, command)| crate::view::strip(command, palette, self.metrics));
+            .filter(|(_, command, _)| {
+                self.strip_shown && !command.is_empty() && self.search.is_none()
+            })
+            .zip(self.screen.blocks.first())
+            .map(|((_, command, place), block)| {
+                crate::view::strip(command, place.as_deref(), block, palette, self.metrics)
+            });
         // Only while nothing was run or printed, and nothing is written.
         let blank =
             crate::view::hidden_prompt(&self.screen, keys.editor_active && self.search.is_none())
@@ -1573,6 +1578,19 @@ impl Pane {
         }
     }
 
+    /// The list of the commands run here (ADR 0042).
+    pub fn block_list(&self, id: PaneId) -> crate::blocklist::BlockList {
+        let blocks = self.session.terminal().blocks();
+        crate::blocklist::BlockList::new(id, blocks, self.metrics.font)
+    }
+
+    /// Goes to the command of block `id`.
+    pub fn go_to_block(&mut self, id: u64) {
+        if self.session.terminal_mut().go_to_block(id) {
+            self.refresh();
+        }
+    }
+
     /// The command of the first block in view, if its prompt is above. Its
     /// text is read once for each block.
     fn read_strip(&mut self) {
@@ -1588,18 +1606,19 @@ impl Pane {
         let Some(id) = above else {
             return;
         };
-        if self.strip.as_ref().is_some_and(|(known, _)| *known == id) {
+        if self.strip.as_ref().is_some_and(|(known, ..)| *known == id) {
             return;
         }
         // Of the block, not of the screen, which programs write over; drawn
         // within the budget for symbols (ADR 0034).
         let blocks = self.session.terminal().blocks();
-        let title = match blocks.binary_search_by_key(&id, woop_term::Block::id) {
-            Ok(index) => blocks[index].title(),
-            Err(_) => "",
+        let (title, place) = match blocks.binary_search_by_key(&id, woop_term::Block::id) {
+            Ok(index) => (blocks[index].title(), blocks[index].place()),
+            Err(_) => ("", None),
         };
         let text = crate::glyphs::drawable_text(title, self.metrics.font);
-        self.strip = Some((id, text));
+        let place = place.map(|place| crate::glyphs::drawable_name(place, crate::ui::font()));
+        self.strip = Some((id, text, place));
     }
 
     fn refresh(&mut self) {

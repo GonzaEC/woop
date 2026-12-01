@@ -60,3 +60,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0039](0039-remember-sessions.md) | Remember the sessions | Accepted |
 | [0040](0040-prompts-stand-back.md) | Let prompts stand back | Accepted |
 | [0041](0041-bound-output-by-bytes-and-time.md) | Bound waiting output by bytes, and pumps also by time | Accepted |
+| [0042](0042-list-of-commands.md) | List the commands of a terminal | Accepted |

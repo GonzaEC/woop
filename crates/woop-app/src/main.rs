@@ -6,6 +6,7 @@
 
 mod activity;
 mod bindings;
+mod blocklist;
 mod completion;
 mod editor;
 mod gate;
@@ -102,6 +103,14 @@ pub enum Message {
     PaletteKey(keyboard::Key, keyboard::Modifiers, Option<String>),
     /// A command was clicked in the command palette.
     PaletteRun(Command),
+    /// A key was pressed while the list of commands is open.
+    BlocksKey(keyboard::Key, keyboard::Modifiers, Option<String>),
+    /// A command of the list was clicked.
+    BlocksGo(u64),
+    /// Whether to list only the commands that failed.
+    BlocksFailed(bool),
+    /// A click outside the list of commands.
+    BlocksClose,
     /// The command palette was dismissed with a click outside it.
     PaletteClose,
     /// The sidebar's New terminal was clicked.
@@ -268,6 +277,8 @@ struct Woop {
     font_names: Vec<&'static str>,
     /// The command palette, while it is open. It then takes every key.
     command_palette: Option<CommandPalette>,
+    /// The list of commands, while it is open.
+    block_list: Option<blocklist::BlockList>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
     /// Width of the sidebar, in logical pixels.
@@ -334,6 +345,7 @@ impl Woop {
             spec_loads: 0,
             font_names: Vec::new(),
             command_palette: None,
+            block_list: None,
             palette_target: None,
             sidebar_open: true,
             sidebar_width: sidebar::WIDTH,
@@ -437,6 +449,10 @@ impl Woop {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let gone = |list: &blocklist::BlockList| !self.panes.contains_key(&list.pane);
+        if self.block_list.as_ref().is_some_and(gone) {
+            self.block_list = None;
+        }
         self.look();
         let task = self.handle(message);
         // Whatever changed the shown tab, its panes are drawn next, from an
@@ -901,7 +917,7 @@ impl Woop {
 
     /// Whether the palette or a menu is open over the window.
     fn overlay_open(&self) -> bool {
-        self.command_palette.is_some() || self.session_menu.is_some()
+        self.command_palette.is_some() || self.block_list.is_some() || self.session_menu.is_some()
     }
 
     /// What was chosen in a session's menu.
@@ -1127,6 +1143,16 @@ impl Woop {
                 }
             }
             Message::PaletteClose => return self.close_palette(),
+            Message::BlocksKey(key, modifiers, text) => {
+                return self.blocks_key(&key, modifiers, text.as_deref());
+            }
+            Message::BlocksGo(id) => return self.close_blocks(Some(id)),
+            Message::BlocksFailed(only) => {
+                if let Some(list) = &mut self.block_list {
+                    list.show_failed(only);
+                }
+            }
+            Message::BlocksClose => return self.close_blocks(None),
             Message::NewTabClicked => {
                 self.settings = None;
                 return self.new_tab();
@@ -1391,6 +1417,10 @@ impl Woop {
         if let Some(command_palette) = &self.command_palette {
             layers = layers.push(self.palette_view(command_palette));
         }
+        if let Some(list) = &self.block_list {
+            let panel = list.view(ui::Style::from(&self.palette));
+            layers = layers.push(self.over_window(panel, Message::BlocksClose));
+        }
         layers.into()
     }
 
@@ -1420,6 +1450,9 @@ impl Woop {
         // take none meanwhile, so none is captured before it.
         if self.command_palette.is_some() {
             subscriptions.push(keyboard::listen().filter_map(palette_key));
+        }
+        if self.block_list.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(blocks_key_press));
         }
         // Only while the shown panes have symbols to shape.
         if self
@@ -1525,6 +1558,7 @@ impl Woop {
             Command::NextAttention => self.next_attention(),
             Command::Settings => self.toggle_settings(),
             Command::Search => self.open_search(),
+            Command::Commands => self.open_blocks(),
             Command::PreviousFailed | Command::NextFailed => {
                 let direction = if command == Command::NextFailed {
                     1
@@ -1565,7 +1599,6 @@ impl Woop {
     /// The command palette, drawn over the panes. A click outside it closes
     /// it.
     fn palette_view<'a>(&'a self, command_palette: &'a CommandPalette) -> Element<'a, Message> {
-        let entrance = self.entrance();
         /// Commands shown at once; the list follows the chosen one.
         const VISIBLE: usize = 12;
         let style = ui::Style::from(&self.palette);
@@ -1629,15 +1662,79 @@ impl Woop {
             .width(Length::Fixed(560.0))
             .clip(true)
             .style(ui::surface(style.card, style.line, ui::PANEL_RADIUS));
+        self.over_window(panel, Message::PaletteClose)
+    }
+
+    /// Opens the list of the focused pane's commands (ADR 0042).
+    fn open_blocks(&mut self) -> Task<Message> {
+        let Some((id, pane)) = self
+            .focused()
+            .and_then(|id| Some((id, self.panes.get(&id)?)))
+        else {
+            return Task::none();
+        };
+        self.block_list = Some(pane.block_list(id));
+        self.opened = Some(std::time::Instant::now());
+        self.command_palette = None;
+        self.session_menu = None;
+        self.renaming = None;
+        self.settings = None;
+        self.close_search();
+        Task::none()
+    }
+
+    /// Closes the list of commands, going to block `go` if there is one.
+    fn close_blocks(&mut self, go: Option<u64>) -> Task<Message> {
+        if let Some(list) = self.block_list.take()
+            && let Some(block) = go
+            && let Some(pane) = self.panes.get_mut(&list.pane)
+        {
+            pane.go_to_block(block);
+        }
+        self.focus_current()
+    }
+
+    /// A key pressed while the list of commands is open.
+    fn blocks_key(
+        &mut self,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+        text: Option<&str>,
+    ) -> Task<Message> {
+        // Its own shortcut closes it again.
+        let toggle = keys::key_press(key, modifiers, None, &self.idle_key_context())
+            == Some(KeyAction::Command(Command::Commands));
+        let Some(list) = &mut self.block_list else {
+            return Task::none();
+        };
+        if toggle {
+            return self.close_blocks(None);
+        }
+        match list.key(key, modifiers, text) {
+            blocklist::Outcome::Stay => Task::none(),
+            blocklist::Outcome::Close => self.close_blocks(None),
+            blocklist::Outcome::Go(id) => self.close_blocks(Some(id)),
+        }
+    }
+
+    /// A panel over the panes, which it dims. A click outside sends `close`.
+    fn over_window<'a>(
+        &self,
+        panel: impl Into<Element<'a, Message>>,
+        close: Message,
+    ) -> Element<'a, Message> {
+        let entrance = self.entrance();
         let overlay = container(iced::widget::opaque(panel))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Center)
             .padding(iced::Padding {
                 top: 48.0 - 10.0 * (1.0 - entrance),
+                left: 16.0,
+                right: 16.0,
                 ..iced::Padding::ZERO
             })
-            // The window behind it is dimmed, so the palette stands out.
+            // The window behind it is dimmed, so the panel stands out.
             .style(move |_theme| container::Style {
                 background: Some(Background::Color(iced::Color {
                     a: 0.45 * entrance,
@@ -1645,7 +1742,7 @@ impl Woop {
                 })),
                 ..container::Style::default()
             });
-        iced::widget::opaque(mouse_area(overlay).on_press(Message::PaletteClose))
+        iced::widget::opaque(mouse_area(overlay).on_press(close))
     }
 
     /// The sessions shown in the sidebar: each tab, named and described by
@@ -2302,6 +2399,7 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::NextBlock
         | Command::PreviousFailed
         | Command::NextFailed
+        | Command::Commands
         | Command::CopySelection
         | Command::Paste => true,
     }
@@ -2370,6 +2468,23 @@ fn palette_key(event: keyboard::Event) -> Option<Message> {
             text,
             ..
         } => Some(Message::PaletteKey(
+            key,
+            modifiers,
+            text.map(|text| text.to_string()),
+        )),
+        _ => None,
+    }
+}
+
+/// Keys while the list of commands is open.
+fn blocks_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            text,
+            ..
+        } => Some(Message::BlocksKey(
             key,
             modifiers,
             text.map(|text| text.to_string()),

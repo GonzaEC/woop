@@ -60,13 +60,15 @@ pub enum Action {
     Search,
     /// Move the view to the previous command that failed.
     PreviousFailed,
+    /// List the commands run in the focused pane.
+    Commands,
     /// Move the view to the next command that failed.
     NextFailed,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -95,6 +97,7 @@ impl Action {
         Self::Search,
         Self::PreviousFailed,
         Self::NextFailed,
+        Self::Commands,
     ];
 
     /// The name used in the configuration file.
@@ -128,6 +131,7 @@ impl Action {
             Self::Search => "search",
             Self::PreviousFailed => "previous-failed",
             Self::NextFailed => "next-failed",
+            Self::Commands => "commands",
         }
     }
 

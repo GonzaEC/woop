@@ -898,9 +898,23 @@ impl canvas::Program<Message> for BlockTools<'_> {
 }
 
 /// The command of the block whose prompt is above the view, kept over its
-/// first rows (ADR 0037). Clicking it goes to the prompt.
-pub fn strip<'a>(command: &str, palette: &Palette, metrics: Metrics) -> iced::Element<'a, Message> {
-    let style = crate::ui::Style::from(palette);
+/// first rows, with where it ran and how it ended (ADR 0037, 0042). Clicking
+/// it goes to the prompt.
+pub fn strip<'a>(
+    command: &str,
+    place: Option<&str>,
+    block: &ScreenBlock,
+    palette: &Palette,
+    metrics: Metrics,
+) -> iced::Element<'a, Message> {
+    use crate::ui;
+    let style = ui::Style::from(palette);
+    let failed = block.exit_code.is_some_and(|code| code != 0);
+    let color = match block.state {
+        BlockState::Running => style.accent,
+        _ if failed => style.failure,
+        _ => style.muted,
+    };
     // Already checked against the budget for symbols.
     let command = iced::widget::text(command.to_owned())
         .font(Font {
@@ -910,15 +924,33 @@ pub fn strip<'a>(command: &str, palette: &Palette, metrics: Metrics) -> iced::El
         .size(metrics.font_size)
         .color(style.text)
         .wrapping(text::Wrapping::None);
-    let jump = Message::StripClicked;
-    let line = iced::widget::container(command)
+    let command = iced::widget::container(command)
+        .width(iced::Length::Fill)
+        .clip(true);
+    let mut line = iced::widget::row![command]
+        .spacing(14)
+        .align_y(iced::alignment::Vertical::Center);
+    if let Some(place) = place {
+        let place = iced::widget::row![
+            ui::Icon::Folder.view(13.0, style.muted),
+            ui::label(ui::cut(place, 140.0), ui::SMALL, style.muted),
+        ]
+        .spacing(5)
+        .align_y(iced::alignment::Vertical::Center);
+        line = line.push(place);
+    }
+    let result = block_label(block);
+    if !result.is_empty() {
+        line = line.push(ui::label(result, ui::SMALL, color));
+    }
+    let line = iced::widget::container(line)
         .width(iced::Length::Fill)
         .padding([7.0, PADDING])
         .clip(true)
-        .style(crate::ui::surface(style.card, style.line, 8.0));
+        .style(ui::surface(style.card, style.line, 8.0));
     iced::widget::mouse_area(line)
         .interaction(mouse::Interaction::Pointer)
-        .on_press(jump)
+        .on_press(Message::StripClicked)
         .into()
 }
 
@@ -1020,8 +1052,16 @@ fn block_rects(ch: char) -> Option<(BlockRects, f32)> {
 /// Text shown at the end of a block's prompt row: the exit code when the
 /// command failed, and how long it ran.
 fn block_label(block: &ScreenBlock) -> String {
-    let duration = block.duration.map(format_duration);
-    match (block.state, block.exit_code, duration) {
+    result_label(block.state, block.exit_code, block.duration)
+}
+
+/// How a command ended, in words.
+pub fn result_label(
+    state: BlockState,
+    exit_code: Option<i32>,
+    duration: Option<Duration>,
+) -> String {
+    match (state, exit_code, duration.map(format_duration)) {
         (BlockState::Running, ..) => "Running".to_owned(),
         (_, Some(code), Some(time)) if code != 0 => format!("Exit code {code} · {time}"),
         (_, Some(code), None) if code != 0 => format!("Exit code {code}"),

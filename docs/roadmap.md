@@ -139,9 +139,9 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
 - [ ] **9. Settings.**
   - [x] A settings view inside the window: themes with previews, fonts, shell, agent presets and a shortcut editor that records keys. It writes the configuration file while keeping the user's comments and layout, atomically and privately ([ADR 0036](adr/0036-settings-write-the-configuration.md)).
   - [ ] The completion specifications, with their errors.
-- [ ] **10. Rich blocks.**
+- [x] **10. Rich blocks.**
   - [x] Actions on hover (copy command, copy output, edit and run again, collapse), the command kept in view, search in the output with highlighted matches, and going to the previous and next failed command ([ADR 0037](adr/0037-search-and-sticky-commands.md), [ADR 0040](adr/0040-prompts-stand-back.md)).
-  - [ ] The directory, status and duration next to the command that stays in view, a filter for failed blocks and a list to jump between them.
+  - [x] The directory, status and duration next to the command that stays in view, and a list of the commands with a filter for those that failed ([ADR 0042](adr/0042-list-of-commands.md)).
 - [x] **11. Advanced input editor.** The command is coloured as it is read (command, subcommand, option, path, string), with ghost suggestions from the history and specifications while typing ([ADR 0038](adr/0038-colours-and-suggestions-in-the-editor.md)).
 - **12. AI providers and assistant.** Set aside: Woop works with the command-line agents people already use and brings no model of its own for now. The `woop-ai` crate stays empty.
 - [ ] **13. Distribution.** Signed installers and packages for each platform, published from CI.
