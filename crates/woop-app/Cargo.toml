@@ -21,5 +21,11 @@ iced.workspace = true
 woop-term.workspace = true
 woop-config.workspace = true
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true

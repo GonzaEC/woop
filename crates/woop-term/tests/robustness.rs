@@ -23,6 +23,11 @@ fn token() -> impl Strategy<Value = Vec<u8>> {
         b"\x1b]133;D;0\x07",
         b"\x1b]133;D;1\x1b\\",
         b"\x1b]0;title\x07",
+        b"\x1b]9;notice\x07",
+        b"\x1b]9;a\x01\x7fb\x07",
+        b"\x1b]777;notify;title;body\x1b\\",
+        b"\x1b]9;4;3;0\x07",
+        b"\x1b]9;",
         b"\x1b]",
         b"\x1b[",
         b"\x1b",
@@ -232,12 +237,61 @@ proptest! {
                     }
                 }
                 Op::Select(kind, r1, c1, r2, c2) => {
-                    term.start_selection(kind, SelectionPoint::new(r1, c1));
-                    term.extend_selection(SelectionPoint::new(r2, c2));
+                    term.start_selection(kind, half(r1, c1));
+                    term.extend_selection(half(r2, c2));
                 }
             }
             check_invariants(&term);
             let _ = term.take_events();
+        }
+    }
+
+    /// Searching any output finds only what is there, selects it in view
+    /// and never panics.
+    #[test]
+    fn searching_any_output_selects_what_it_found(
+        rows in 1u16..20,
+        cols in 1u16..60,
+        ops in prop::collection::vec(op(), 1..8),
+        query in "[a-e ñ漢;]{1,4}",
+        directions in prop::collection::vec(prop::sample::select(vec![-1, 1]), 1..6),
+    ) {
+        let mut term = Terminal::new(TerminalSize::new(rows, cols));
+        for op in ops {
+            match op {
+                Op::Output(bytes) => term.advance(&bytes),
+                Op::Resize(rows, cols) => term.resize(TerminalSize::new(rows, cols)),
+                Op::Scroll(lines) => term.scroll(lines),
+                Op::Collapse(index) => {
+                    if let Some(id) = term.blocks().get(index).map(|block| block.id()) {
+                        let _ = term.toggle_collapsed(id);
+                    }
+                }
+                Op::Select(kind, r1, c1, r2, c2) => {
+                    term.start_selection(kind, half(r1, c1));
+                    term.extend_selection(half(r2, c2));
+                }
+            }
+        }
+        let query = woop_term::Query::new(&query).expect("a query");
+        let mut total = None;
+        for direction in directions {
+            let found = term.find(&query, direction);
+            prop_assert_eq!(*total.get_or_insert(found.total), found.total);
+            prop_assert!(found.index <= found.total);
+            prop_assert_eq!(found.index == 0, found.total == 0);
+            check_invariants(&term);
+            if found.total > 0 {
+                // The match is in view, marked and selected.
+                let screen = term.screen();
+                let shown = (0..screen.rows).any(|row| {
+                    query
+                        .columns(screen.row(row))
+                        .iter()
+                        .any(|columns| screen.cell(row, columns.start).selected)
+                });
+                prop_assert!(shown, "{found:?}");
+            }
         }
     }
 
@@ -277,6 +331,29 @@ proptest! {
         term.advance(b"recovered");
 
         prop_assert!(term.screen_text().contains("recovered"), "{:?}", term.screen_text());
+    }
+
+    /// Anyone can print a notice: whatever the output, its text has no
+    /// control characters, is bounded, is taken once, and does not depend
+    /// on how the output was split into reads.
+    #[test]
+    fn notices_are_clean_bounded_and_independent_of_reads(
+        bytes in output(120),
+        cut in any::<prop::sample::Index>(),
+    ) {
+        let mut whole = Terminal::new(TerminalSize::new(10, 40));
+        whole.advance(&bytes);
+        let notice = whole.take_notice();
+        prop_assert_eq!(whole.take_notice(), None);
+        if let Some(notice) = &notice {
+            prop_assert!(!notice.chars().any(char::is_control));
+            prop_assert!(notice.chars().count() <= 256);
+        }
+        let (first, second) = bytes.split_at(cut.index(bytes.len() + 1));
+        let mut split = Terminal::new(TerminalSize::new(10, 40));
+        split.advance(first);
+        split.advance(second);
+        prop_assert_eq!(split.take_notice(), notice);
     }
 
     /// With a session token required, output that does not know it can
@@ -365,7 +442,10 @@ proptest! {
         prop_assert_eq!(command.last(), Some(&b'\r'));
         let body = &command[..command.len() - 1];
         if !body.is_empty() {
+            // Outside a paste, a tab would ask the shell to complete.
+            let text = if mode.bracketed_paste { text.clone() } else { text.replace('\t', "    ") };
             prop_assert_eq!(body, &input::encode_paste(&text, mode)[..]);
+            prop_assert!(mode.bracketed_paste || !body.contains(&b'\t'));
         }
         if let Some(line) = input::encode_text_for_line(&text, mode) {
             prop_assert!(!line.contains(&b'\r') && !line.contains(&b'\n'));
@@ -395,5 +475,14 @@ proptest! {
         if let Some(bytes) = input::encode_key(key, modifiers, mode) {
             prop_assert!(!bytes.is_empty());
         }
+    }
+}
+
+/// A point on either half of a cell.
+fn half(row: usize, col: usize) -> SelectionPoint {
+    SelectionPoint {
+        row,
+        col,
+        right_half: (row + col) % 2 == 1,
     }
 }

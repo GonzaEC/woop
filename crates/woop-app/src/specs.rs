@@ -16,16 +16,15 @@ pub struct Specs {
     /// parse these again. Empty until the first specifications are loaded
     /// off the interface thread.
     bundled: Arc<[Command]>,
+    /// What went wrong when reading the user's files.
+    errors: Vec<String>,
 }
 
 impl Specs {
     /// The user's specifications followed by the bundled ones. Parses the
     /// bundled ones the first time: call it off the interface thread.
     pub fn new(user: Vec<Command>) -> Arc<Self> {
-        Arc::new(Self {
-            user,
-            bundled: woop_config::spec::bundled(),
-        })
+        Self::with_errors(user, &[])
     }
 
     /// The specification for the command named by `word` (a path or a
@@ -44,6 +43,100 @@ impl Specs {
                     }
                 })
         })
+    }
+}
+
+/// Where a specification comes from, and whether it is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// It comes with Woop.
+    Included,
+    /// It is the user's.
+    Yours,
+    /// It is the user's, in the place of one that comes with Woop.
+    Replaces,
+    /// It is not used: an earlier one has its name.
+    Unused,
+}
+
+impl Source {
+    /// How it is shown.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Included => "Included",
+            Self::Yours => "Yours",
+            Self::Replaces => "Yours, in place of the included one",
+            Self::Unused => "Not used: another has its name",
+        }
+    }
+}
+
+/// Most errors kept, and most characters of each: they may quote a file.
+const MAX_ERRORS: usize = 20;
+const MAX_ERROR_CHARS: usize = 300;
+
+/// An error about a file, as one line without characters that make it read
+/// differently.
+fn error_line(error: &str) -> String {
+    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars()
+        .filter(|&ch| !woop_config::spec::is_deceptive(ch))
+        .take(MAX_ERROR_CHARS)
+        .collect()
+}
+
+impl Specs {
+    /// The same, with what went wrong when reading the user's files.
+    pub fn with_errors(user: Vec<Command>, errors: &[String]) -> Arc<Self> {
+        let shown = errors.iter().take(MAX_ERRORS);
+        let mut lines: Vec<String> = shown.map(|error| error_line(error)).collect();
+        if errors.len() > MAX_ERRORS {
+            lines.push(format!("And {} more", errors.len() - MAX_ERRORS));
+        }
+        Arc::new(Self {
+            user,
+            bundled: woop_config::spec::bundled(),
+            errors: lines,
+        })
+    }
+
+    /// What went wrong when reading the user's files, a line for each.
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+
+    /// Every specification and where it comes from, in the order they are
+    /// looked for. One is used by the names no earlier one has.
+    pub fn list(&self) -> Vec<(&Command, Source)> {
+        let names = |command: &'_ Command| -> Vec<String> {
+            std::iter::once(&command.name)
+                .chain(&command.aliases)
+                .cloned()
+                .collect()
+        };
+        let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let included: std::collections::HashSet<&str> = self
+            .bundled
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
+        let user = self.user.iter().map(|command| (command, true));
+        let bundled = self.bundled.iter().map(|command| (command, false));
+        user.chain(bundled)
+            .map(|(command, yours)| {
+                let mut used = false;
+                for name in names(command) {
+                    used |= known.insert(name);
+                }
+                let source = match (used, yours) {
+                    (false, _) => Source::Unused,
+                    (true, false) => Source::Included,
+                    (true, true) if included.contains(command.name.as_str()) => Source::Replaces,
+                    (true, true) => Source::Yours,
+                };
+                (command, source)
+            })
+            .collect()
     }
 }
 
@@ -209,6 +302,60 @@ mod tests {
     use super::*;
     use crate::completion::words_before;
     use woop_term::shell_integration::Shell;
+
+    #[test]
+    fn every_specification_says_where_it_comes_from() {
+        let named = |name: &str, aliases: &[&str]| Command {
+            name: name.to_owned(),
+            aliases: aliases.iter().map(|&alias| alias.to_owned()).collect(),
+            ..Command::default()
+        };
+        let user = vec![
+            named("deploy", &["d"]),
+            named("git", &[]),
+            named("deploy", &[]),
+            named("d", &["dd"]),
+        ];
+        let specs = Specs::with_errors(user, &[]);
+        let list = specs.list();
+        let sources: Vec<_> = list[..4].iter().map(|&(_, source)| source).collect();
+        assert_eq!(
+            sources,
+            [
+                Source::Yours,
+                Source::Replaces,
+                Source::Unused,
+                // Still found by its other name.
+                Source::Yours
+            ]
+        );
+        let git = list[4..].iter().find(|(command, _)| command.name == "git");
+        assert_eq!(git.expect("included").1, Source::Unused);
+        let cargo = list.iter().find(|(command, _)| command.name == "cargo");
+        assert_eq!(cargo.expect("included").1, Source::Included);
+        // As the completion does.
+        for (command, source) in list {
+            let found = specs.find(&command.name, false).expect("found");
+            if matches!(source, Source::Included | Source::Replaces) {
+                assert!(std::ptr::eq(found, command), "{}", command.name);
+            }
+        }
+    }
+
+    #[test]
+    fn errors_are_one_line_each_bounded_and_clean() {
+        let errors: Vec<String> = (0..50)
+            .map(|i| format!("file{i}.toml:\n  | bad\u{202e} {}", "x".repeat(2_000)))
+            .collect();
+        let specs = Specs::with_errors(Vec::new(), &errors);
+        assert_eq!(specs.errors().len(), MAX_ERRORS + 1);
+        assert_eq!(specs.errors()[MAX_ERRORS], "And 30 more");
+        for line in specs.errors() {
+            assert!(line.chars().count() <= MAX_ERROR_CHARS);
+            assert!(!line.contains(['\n', '\u{202e}']));
+        }
+        assert!(specs.errors()[0].starts_with("file0.toml: | bad xx"));
+    }
 
     fn spec() -> Command {
         woop_config::spec::parse(

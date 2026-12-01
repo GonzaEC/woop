@@ -15,16 +15,11 @@ use woop_term::{
 use crate::keys;
 use crate::pane::Message;
 use crate::theme::{self, Palette};
+use crate::ui::Icon;
 
 /// Space between the window edge and the grid, in logical pixels.
-const PADDING: f32 = 6.0;
+const PADDING: f32 = 14.0;
 
-/// Distance of the block bars from the left edge, in logical pixels; the
-/// command editor's panel draws its bar at the same place.
-pub const BAR_LEFT: f32 = 1.0;
-
-/// Width of the block bars.
-pub const BAR_WIDTH: f32 = 3.0;
 /// Lines scrolled per mouse wheel notch.
 const LINES_PER_NOTCH: f32 = 3.0;
 /// Maximum time between clicks for them to count as a double or triple click.
@@ -53,7 +48,7 @@ impl Metrics {
             content: SAMPLE,
             bounds: Size::INFINITE,
             size: Pixels(font_size),
-            line_height: text::LineHeight::Relative(1.25),
+            line_height: text::LineHeight::Relative(1.35),
             font,
             align_x: text::Alignment::Left,
             align_y: Vertical::Top,
@@ -113,6 +108,10 @@ pub struct TerminalView<'a> {
     /// just above the command editor (ADR 0026). Clicks are read back
     /// through the same shift.
     pub shift: usize,
+    /// The symbols that may be shaped with fallback fonts (ADR 0034).
+    pub glyphs: &'a crate::glyphs::Glyphs,
+    /// What is searched, to mark it.
+    pub search: Option<&'a woop_term::Query>,
 }
 
 /// Rows the screen is drawn lower by (ADR 0026, 0029): its unused rows at
@@ -133,16 +132,9 @@ pub fn used_rows(screen: &Screen) -> usize {
     // A selection does not make a row used: selecting the rows below the
     // output would otherwise move the output while it is being selected.
     // Inverse and decorated blanks are drawn, so they are used.
-    let blank = |cell: &Cell| {
-        cell.ch == ' '
-            && cell.bg == woop_term::Color::Background
-            && !cell.style.inverse
-            && !cell.style.underline
-            && !cell.style.strikethrough
-    };
     let text = (0..screen.rows)
         .rev()
-        .find(|&row| !screen.row(row).iter().all(blank))
+        .find(|&row| !screen.row(row).iter().all(is_blank))
         .map_or(0, |row| row + 1);
     cursor.max(text)
 }
@@ -296,10 +288,16 @@ impl canvas::Program<Message> for TerminalView<'_> {
     ) -> Vec<Geometry> {
         let geometry = self.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, frame.size(), self.palette.background);
-            for row in 0..self.screen.rows {
+            self.draw_failures(frame);
+            let hidden = hidden_prompt(
+                self.screen,
+                self.keys.editor_active && self.search.is_none(),
+            );
+            for row in 0..hidden.unwrap_or(self.screen.rows) {
                 self.draw_row(frame, row);
             }
             self.draw_blocks(frame);
+            self.draw_matches(frame);
             self.draw_cursor(frame);
         });
         vec![geometry]
@@ -361,14 +359,32 @@ impl TerminalView<'_> {
         if style.hidden {
             fg = bg;
         }
-        let mut font = self.metrics.font;
-        if style.bold {
-            font.weight = iced::font::Weight::Bold;
-        }
-        if style.italic {
-            font.style = iced::font::Style::Italic;
-        }
+        let font = crate::glyphs::variant(self.metrics.font, cell);
         Look { fg, bg, font }
+    }
+
+    /// How many cells of `row` belong to a prompt, which stands back so that
+    /// the command after it stands out (ADR 0040).
+    fn prompt_cells(&self, row: usize) -> usize {
+        let prompt = self.screen.blocks.iter().find_map(|block| {
+            let (start, input) = (block.prompt_row?, block.input?);
+            (block.state != BlockState::Prompt && start <= row && row <= input.0).then_some(input)
+        });
+        match prompt {
+            Some((last, col)) if row == last => col,
+            Some(_) => self.screen.cols,
+            None => 0,
+        }
+    }
+
+    /// The look of the cell at `col`, of a row whose first `prompt` cells
+    /// are a prompt.
+    fn look_at(&self, cell: &Cell, col: usize, prompt: usize) -> Look {
+        let mut look = self.look(cell);
+        if col < prompt {
+            look.fg = theme::mix(look.fg, look.bg, 0.55);
+        }
+        look
     }
 
     fn draw_row(&self, frame: &mut Frame, row: usize) {
@@ -404,11 +420,12 @@ impl TerminalView<'_> {
         let mut run = String::new();
         let mut run_start = 0;
         let mut run_look: Option<Look> = None;
+        let prompt = self.prompt_cells(row);
         for (col, cell) in cells.iter().enumerate() {
             if cell.spacer {
                 continue;
             }
-            let look = self.look(cell);
+            let look = self.look_at(cell, col, prompt);
             if !cell.ch.is_ascii() {
                 self.flush_text(frame, row, run_start, &mut run, run_look);
                 self.draw_glyph(frame, row, col, cell, look);
@@ -435,6 +452,16 @@ impl TerminalView<'_> {
         self.flush_text(frame, row, run_start, &mut run, run_look);
     }
 
+    /// How a symbol is shaped: with fallback fonts if it may be, and
+    /// cheaply until its turn (ADR 0034).
+    fn shaping(&self, cell: &Cell) -> text::Shaping {
+        if self.glyphs.allows(cell) {
+            text::Shaping::Advanced
+        } else {
+            text::Shaping::Basic
+        }
+    }
+
     /// Draws one non-ASCII cell: a block element as rectangles filling the
     /// cell, anything else shaped with fallback fonts at the cell's place.
     fn draw_glyph(&self, frame: &mut Frame, row: usize, col: usize, cell: &Cell, look: Look) {
@@ -446,7 +473,7 @@ impl TerminalView<'_> {
                 a: look.fg.a * alpha,
                 ..look.fg
             };
-            for [x0, y0, x1, y1] in rects {
+            for [x0, y0, x1, y1] in rects.into_iter().flatten() {
                 frame.fill_rectangle(
                     Point::new(origin.x + x0 * width, origin.y + y0 * height),
                     Size::new((x1 - x0) * width, (y1 - y0) * height),
@@ -455,7 +482,11 @@ impl TerminalView<'_> {
             }
             return;
         }
-        if cell.ch == ' ' || look.fg == look.bg {
+        // Symbols in the background's colour are drawn all the same: those
+        // allowed must stay in the text cache, or output could hide and
+        // reveal them to have them all shaped again at once (ADR 0034).
+        let shaping = self.shaping(cell);
+        if cell.ch == ' ' || (look.fg == look.bg && shaping == text::Shaping::Basic) {
             return;
         }
         let mut content = String::with_capacity(4);
@@ -469,7 +500,7 @@ impl TerminalView<'_> {
             line_height: text::LineHeight::Absolute(Pixels(height)),
             font: look.font,
             align_y: Vertical::Top,
-            shaping: text::Shaping::Advanced,
+            shaping,
             ..canvas::Text::default()
         });
     }
@@ -522,83 +553,131 @@ impl TerminalView<'_> {
             .find(|block| block.rows.contains(&row))
     }
 
-    /// Draws each block's bar in the left margin, a separator above its
-    /// prompt and, when the prompt row has room, its result and duration.
+    /// Draws a hairline above each block's prompt, washes the prompt of a
+    /// failed one, and writes its result and duration at the end of the
+    /// prompt's row when it has room (ADR 0035).
     fn draw_blocks(&self, frame: &mut Frame) {
+        let hidden = hidden_prompt(
+            self.screen,
+            self.keys.editor_active && self.search.is_none(),
+        );
         let metrics = self.metrics;
-        let width = self.screen.cols as f32 * metrics.cell_width;
-        for block in &self.screen.blocks {
-            // The prompt the editor types into has the editor's colour, and
-            // its bar runs down to the editor's panel below the grid (ADR
-            // 0026).
-            let waiting = block.state == BlockState::Prompt;
-            let color = match (block.state, block.exit_code) {
-                (BlockState::Prompt, _) if !self.keys.editor_active => continue,
-                (BlockState::Prompt, _) if self.takes_keys => self.palette.cursor,
-                (BlockState::Prompt, _) => {
-                    theme::dim(self.palette.foreground, self.palette.background)
-                }
-                (BlockState::Running, _) => self.palette.cursor,
-                (BlockState::Finished, Some(0)) => self.palette.success,
-                (BlockState::Finished, Some(_)) => self.palette.failure,
-                (BlockState::Finished, None) => self.palette.separator,
-            };
-            let top = self.origin(block.rows.start, 0).y;
-            let height = if waiting {
-                frame.height() - top
-            } else {
-                block.rows.len() as f32 * metrics.cell_height
-            };
-            frame.fill_rectangle(
-                Point::new(BAR_LEFT, top),
-                Size::new(BAR_WIDTH, height),
-                color,
-            );
-
+        let style = crate::ui::Style::from(self.palette);
+        let mut blocks = self.screen.blocks.iter().peekable();
+        while let Some(block) = blocks.next() {
             let Some(row) = block.prompt_row else {
                 continue;
             };
+            // Of several blocks on a row, the last one.
+            if blocks
+                .peek()
+                .is_some_and(|next| next.prompt_row == Some(row))
+            {
+                continue;
+            }
+            if hidden == Some(row) {
+                continue;
+            }
+            let top = self.origin(block.rows.start, 0).y;
             if row > 0 {
+                let above = self.screen.row(row - 1);
+                let blank = above.iter().all(|cell| cell.ch == ' ');
+                let gap = if blank {
+                    metrics.cell_height / 2.0
+                } else {
+                    0.0
+                };
                 frame.fill_rectangle(
-                    Point::new(PADDING, top),
-                    Size::new(width, 1.0),
-                    self.palette.separator,
+                    Point::new(PADDING, (top - gap).round()),
+                    Size::new(frame.width() - 2.0 * PADDING, 1.0),
+                    style.line,
                 );
             }
+            let failed = block.exit_code.is_some_and(|code| code != 0);
+            let color = match block.state {
+                _ if failed => style.failure,
+                BlockState::Running => style.accent,
+                _ => style.muted,
+            };
             let label = block_label(block);
             if label.is_empty() {
                 continue;
             }
-            let cols = label.chars().count();
-            let cells = self.screen.row(row);
             // Only where the prompt row is blank, so text is never hidden.
-            if cols + 1 < cells.len()
-                && cells[cells.len() - cols - 1..]
+            let cols = label.chars().count() + 2;
+            let cells = self.screen.row(row);
+            if cols < cells.len()
+                && cells[cells.len() - cols..]
                     .iter()
                     .all(|cell| cell.ch == ' ')
             {
-                // A chip tinted with the block's colour (ADR 0027).
-                let start = cells.len() - cols;
-                let tint = theme::tint(color, self.palette.background);
-                frame.fill_rectangle(
-                    self.origin(row, start),
-                    Size::new(cols as f32 * metrics.cell_width, metrics.cell_height),
-                    tint,
-                );
-                // Shaped with fallback fonts: the grid's font may lack ✓ ✗ ●,
-                // which basic shaping would draw as boxes. A few characters
-                // per block, so the cost does not matter.
+                let place = Point::new(frame.width() - PADDING, self.origin(row, 0).y);
                 frame.fill_text(canvas::Text {
                     content: label,
-                    position: self.origin(row, start),
+                    position: Point::new(place.x, place.y + metrics.cell_height / 2.0),
                     color,
-                    size: Pixels(metrics.font_size),
-                    line_height: text::LineHeight::Absolute(Pixels(metrics.cell_height)),
-                    font: metrics.font,
-                    align_y: Vertical::Top,
-                    shaping: text::Shaping::Advanced,
+                    size: Pixels(crate::ui::SMALL),
+                    font: crate::ui::font(),
+                    align_x: text::Alignment::Right,
+                    align_y: Vertical::Center,
+                    shaping: text::Shaping::Basic,
                     ..canvas::Text::default()
                 });
+            }
+        }
+    }
+
+    /// Washes what the search finds on the screen, over the text.
+    fn draw_matches(&self, frame: &mut Frame) {
+        let Some(query) = self.search else {
+            return;
+        };
+        for row in 0..self.screen.rows {
+            let mut spans: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+            for columns in query.columns(self.screen.row(row)) {
+                // The current match is the selected one.
+                let current = self.screen.cell(row, columns.start).selected;
+                match spans.last_mut() {
+                    Some((last, same)) if last.end == columns.start && *same == current => {
+                        last.end = columns.end;
+                    }
+                    _ => spans.push((columns, current)),
+                }
+            }
+            for (columns, current) in spans {
+                let wash = Color {
+                    a: if current { 0.45 } else { 0.18 },
+                    ..self.palette.warning
+                };
+                frame.fill_rectangle(
+                    self.origin(row, columns.start),
+                    Size::new(
+                        columns.len() as f32 * self.metrics.cell_width,
+                        self.metrics.cell_height,
+                    ),
+                    wash,
+                );
+            }
+        }
+    }
+
+    /// Washes the prompt row of failed blocks, under the text.
+    fn draw_failures(&self, frame: &mut Frame) {
+        let tint = theme::mix(self.palette.background, self.palette.failure, 0.1);
+        let mut washed = None;
+        for block in &self.screen.blocks {
+            if let Some(row) = block.prompt_row
+                && washed != Some(row)
+                && block.exit_code.is_some_and(|code| code != 0)
+            {
+                washed = Some(row);
+                let place = Point::new(PADDING - 8.0, self.origin(row, 0).y - 2.0);
+                let size = Size::new(
+                    frame.width() - 2.0 * (PADDING - 8.0),
+                    self.metrics.cell_height + 4.0,
+                );
+                let wash = canvas::Path::rounded_rectangle(place, size, 6.0.into());
+                frame.fill(&wash, tint);
             }
         }
     }
@@ -657,11 +736,269 @@ impl TerminalView<'_> {
     }
 }
 
+/// The actions of a block, shown on its prompt's row under the pointer, from
+/// left to right.
+const TOOLS: [Icon; 4] = [Icon::Copy, Icon::Output, Icon::Rerun, Icon::Fold];
+
+/// Width of one action.
+const TOOL_WIDTH: f32 = 28.0;
+
+/// The message an action of a block sends.
+fn tool_message(tool: Icon, block: u64) -> Message {
+    match tool {
+        Icon::Output => Message::CopyBlockOutput(block),
+        Icon::Rerun => Message::EditBlockCommand(block),
+        Icon::Fold => Message::ToggleCollapse(block),
+        _ => Message::CopyBlockCommand(block),
+    }
+}
+
+impl TerminalView<'_> {
+    /// The finished block under `position` whose prompt is in view, and the
+    /// place of its actions.
+    fn tools(&self, position: Point, width: f32) -> Option<(u64, Rectangle)> {
+        let row = (position.y - PADDING) / self.metrics.cell_height - self.shift as f32;
+        if row < 0.0 {
+            return None;
+        }
+        let block = self.block_at_row(row as usize)?;
+        let prompt = block.prompt_row?;
+        if block.state != BlockState::Finished {
+            return None;
+        }
+        let size = Size::new(
+            TOOLS.len() as f32 * TOOL_WIDTH,
+            self.metrics.cell_height + 4.0,
+        );
+        let place = Point::new(width - PADDING - size.width, self.origin(prompt, 0).y - 2.0);
+        Some((block.id, Rectangle::new(place, size)))
+    }
+
+    /// The action under `position`, and its block.
+    fn tool_at(&self, position: Point, width: f32) -> Option<(u64, Icon)> {
+        let (block, place) = self.tools(position, width)?;
+        if !place.contains(position) {
+            return None;
+        }
+        let index = ((position.x - place.x) / TOOL_WIDTH) as usize;
+        TOOLS.get(index).map(|&tool| (block, tool))
+    }
+
+    fn draw_tools(&self, frame: &mut Frame, position: Point) {
+        let style = crate::ui::Style::from(self.palette);
+        let Some((_, place)) = self.tools(position, frame.width()) else {
+            return;
+        };
+        let under = self.tool_at(position, frame.width());
+        if let Some((_, tool)) = under {
+            let name = match tool {
+                Icon::Output => "Copy output",
+                Icon::Rerun => "Edit and run again",
+                Icon::Fold => "Collapse or expand",
+                _ => "Copy command",
+            };
+            let width = name.len() as f32 * crate::ui::SMALL * 0.56 + 16.0;
+            let left = Point::new(place.x - width - 4.0, place.y);
+            let back = Size::new(width, place.height);
+            let back = canvas::Path::rounded_rectangle(left, back, 5.0.into());
+            frame.fill(&back, theme::mix(style.panel, style.text, 0.06));
+            frame.fill_text(canvas::Text {
+                content: name.to_owned(),
+                position: Point::new(left.x + width / 2.0, place.center_y()),
+                color: style.text,
+                size: Pixels(crate::ui::SMALL),
+                font: crate::ui::font(),
+                align_x: text::Alignment::Center,
+                align_y: Vertical::Center,
+                shaping: text::Shaping::Basic,
+                ..canvas::Text::default()
+            });
+        }
+        let card = canvas::Path::rounded_rectangle(place.position(), place.size(), 5.0.into());
+        frame.fill(&card, theme::mix(style.panel, style.text, 0.06));
+        for (index, icon) in TOOLS.into_iter().enumerate() {
+            let left = place.x + index as f32 * TOOL_WIDTH;
+            let color = match under {
+                Some((_, tool)) if tool == icon => style.text,
+                _ => style.muted,
+            };
+            let corner = Point::new(
+                left + (TOOL_WIDTH - 14.0) / 2.0,
+                place.y + (place.height - 14.0) / 2.0,
+            );
+            icon.draw(frame, corner, 14.0, color);
+        }
+    }
+}
+
+/// The actions of the block under the pointer, over the grid on a layer of
+/// their own: within one layer, text is drawn over every shape.
+pub struct BlockTools<'a>(pub TerminalView<'a>);
+
+impl canvas::Program<Message> for BlockTools<'_> {
+    /// The block under the pointer, and the action of it.
+    type State = Option<(u64, Option<Icon>)>;
+
+    fn update(
+        &self,
+        hovered: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        let position = cursor.position_in(bounds);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let (block, tool) = self.0.tool_at(position?, bounds.width)?;
+                Some(Action::publish(tool_message(tool, block)).and_capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let place = position.and_then(|at| self.0.tools(at, bounds.width));
+                let tool = position.and_then(|at| self.0.tool_at(at, bounds.width));
+                let now = place.map(|(block, _)| (block, tool.map(|(_, tool)| tool)));
+                (*hovered != now).then(|| {
+                    *hovered = now;
+                    Action::request_redraw()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _hovered: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        let tool = cursor
+            .position_in(bounds)
+            .and_then(|at| self.0.tool_at(at, bounds.width));
+        match tool {
+            Some(_) => mouse::Interaction::Pointer,
+            None => mouse::Interaction::default(),
+        }
+    }
+
+    fn draw(
+        &self,
+        hovered: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let Some(position) = cursor.position_in(bounds).filter(|_| hovered.is_some()) else {
+            return Vec::new();
+        };
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.0.draw_tools(&mut frame, position);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The command of the block whose prompt is above the view, kept over its
+/// first rows, with where it ran and how it ended (ADR 0037, 0042). Clicking
+/// it goes to the prompt.
+pub fn strip<'a>(
+    command: &str,
+    place: Option<&str>,
+    block: &ScreenBlock,
+    palette: &Palette,
+    metrics: Metrics,
+) -> iced::Element<'a, Message> {
+    use crate::ui;
+    let style = ui::Style::from(palette);
+    let failed = block.exit_code.is_some_and(|code| code != 0);
+    let color = match block.state {
+        BlockState::Running => style.accent,
+        _ if failed => style.failure,
+        _ => style.muted,
+    };
+    // Already checked against the budget for symbols.
+    let command = iced::widget::text(command.to_owned())
+        .font(Font {
+            weight: iced::font::Weight::Bold,
+            ..metrics.font
+        })
+        .size(metrics.font_size)
+        .color(style.text)
+        .wrapping(text::Wrapping::None);
+    let command = iced::widget::container(command)
+        .width(iced::Length::Fill)
+        .clip(true);
+    let mut line = iced::widget::row![command]
+        .spacing(14)
+        .align_y(iced::alignment::Vertical::Center);
+    if let Some(place) = place {
+        let place = iced::widget::row![
+            ui::Icon::Folder.view(13.0, style.muted),
+            ui::label(ui::cut(place, 140.0), ui::SMALL, style.muted),
+        ]
+        .spacing(5)
+        .align_y(iced::alignment::Vertical::Center);
+        line = line.push(place);
+    }
+    let result = block_label(block);
+    if !result.is_empty() {
+        line = line.push(ui::label(result, ui::SMALL, color));
+    }
+    let line = iced::widget::container(line)
+        .width(iced::Length::Fill)
+        .padding([7.0, PADDING])
+        .clip(true)
+        .style(ui::surface(style.card, style.line, 8.0));
+    iced::widget::mouse_area(line)
+        .interaction(mouse::Interaction::Pointer)
+        .on_press(Message::StripClicked)
+        .into()
+}
+
+/// Whether a cell shows nothing. Blanks with a colour of their own, inverse
+/// or decorated are drawn, so they show something.
+fn is_blank(cell: &Cell) -> bool {
+    cell.ch == ' '
+        && cell.combining.is_empty()
+        && cell.bg == woop_term::Color::Background
+        && !cell.style.inverse
+        && !cell.style.underline
+        && !cell.style.strikethrough
+}
+
+/// Rows in use above `row`, without the blank ones that end them.
+pub fn used_rows_above(screen: &Screen, row: usize) -> usize {
+    (0..row.min(screen.rows))
+        .rev()
+        .find(|&row| !screen.row(row).iter().all(is_blank))
+        .map_or(0, |row| row + 1)
+}
+
+/// The row of the prompt that waits for the command written in the editor,
+/// which shows where it will run and stands for it (ADR 0040). Only if
+/// nothing is shown after it: output can leave text there, which must not
+/// go unseen.
+pub fn hidden_prompt(screen: &Screen, editor_active: bool) -> Option<usize> {
+    let waiting = screen.awaiting_command.filter(|_| editor_active)?;
+    let block = screen.blocks.iter().find(|block| block.id == waiting)?;
+    let (prompt, (row, col)) = (block.prompt_row?, block.input?);
+    // On one row, and from its start: what else is there is output.
+    if prompt != row || block.prompt_col != 0 {
+        return None;
+    }
+    let rest = screen.row(row).get(col..)?.iter().all(is_blank);
+    let below = (row + 1..screen.rows).all(|row| screen.row(row).iter().all(is_blank));
+    (rest && below).then_some(prompt)
+}
+
+/// Up to three rectangles in fractions of a cell, `[x0, y0, x1, y1]`.
+type BlockRects = [Option<[f32; 4]>; 3];
+
 /// The rectangles a block element (U+2580 to U+259F) fills in its cell, as
 /// fractions of the cell `[x0, y0, x1, y1]`, and the opacity they are drawn
 /// with (below 1 for the shades). `None` for other characters.
-fn block_rects(ch: char) -> Option<(Vec<[f32; 4]>, f32)> {
-    let full = |rects: Vec<[f32; 4]>| Some((rects, 1.0));
+fn block_rects(ch: char) -> Option<(BlockRects, f32)> {
+    let one = |rect: [f32; 4]| [Some(rect), None, None];
+    let full = |rect: [f32; 4]| Some((one(rect), 1.0));
     let eighth = |n: u32| n as f32 / 8.0;
     // Quadrants: upper left, upper right, lower left, lower right.
     let quadrants = |bits: u8| {
@@ -671,31 +1008,33 @@ fn block_rects(ch: char) -> Option<(Vec<[f32; 4]>, f32)> {
             [0.0, 0.5, 0.5, 1.0],
             [0.5, 0.5, 1.0, 1.0],
         ];
-        full(
-            (0..4)
-                .filter(|bit| bits & (1 << bit) != 0)
-                .map(|bit| all[bit])
-                .collect(),
-        )
+        let mut rects: BlockRects = [None; 3];
+        let set = (0..4)
+            .filter(|bit| bits & (1 << bit) != 0)
+            .map(|bit| all[bit]);
+        for (slot, rect) in rects.iter_mut().zip(set) {
+            *slot = Some(rect);
+        }
+        Some((rects, 1.0))
     };
     match ch {
-        '\u{2580}' => full(vec![[0.0, 0.0, 1.0, 0.5]]),
+        '\u{2580}' => full([0.0, 0.0, 1.0, 0.5]),
         // Lower one to seven eighths, then the full block.
         '\u{2581}'..='\u{2588}' => {
             let n = ch as u32 - 0x2580;
-            full(vec![[0.0, 1.0 - eighth(n), 1.0, 1.0]])
+            full([0.0, 1.0 - eighth(n), 1.0, 1.0])
         }
         // Left seven eighths down to one eighth.
         '\u{2589}'..='\u{258f}' => {
             let n = 8 - (ch as u32 - 0x2588);
-            full(vec![[0.0, 0.0, eighth(n), 1.0]])
+            full([0.0, 0.0, eighth(n), 1.0])
         }
-        '\u{2590}' => full(vec![[0.5, 0.0, 1.0, 1.0]]),
-        '\u{2591}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.25)),
-        '\u{2592}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.5)),
-        '\u{2593}' => Some((vec![[0.0, 0.0, 1.0, 1.0]], 0.75)),
-        '\u{2594}' => full(vec![[0.0, 0.0, 1.0, eighth(1)]]),
-        '\u{2595}' => full(vec![[1.0 - eighth(1), 0.0, 1.0, 1.0]]),
+        '\u{2590}' => full([0.5, 0.0, 1.0, 1.0]),
+        '\u{2591}' => Some((one([0.0, 0.0, 1.0, 1.0]), 0.25)),
+        '\u{2592}' => Some((one([0.0, 0.0, 1.0, 1.0]), 0.5)),
+        '\u{2593}' => Some((one([0.0, 0.0, 1.0, 1.0]), 0.75)),
+        '\u{2594}' => full([0.0, 0.0, 1.0, eighth(1)]),
+        '\u{2595}' => full([1.0 - eighth(1), 0.0, 1.0, 1.0]),
         '\u{2596}' => quadrants(0b0100),
         '\u{2597}' => quadrants(0b1000),
         '\u{2598}' => quadrants(0b0001),
@@ -713,14 +1052,21 @@ fn block_rects(ch: char) -> Option<(Vec<[f32; 4]>, f32)> {
 /// Text shown at the end of a block's prompt row: the exit code when the
 /// command failed, and how long it ran.
 fn block_label(block: &ScreenBlock) -> String {
-    let duration = block.duration.map(format_duration);
-    // Spaces on both sides pad the chip drawn behind the text (ADR 0027).
-    match (block.state, block.exit_code, duration) {
-        (BlockState::Running, ..) => " \u{25cf} running ".to_owned(),
-        (_, Some(code), Some(time)) if code != 0 => format!(" \u{2717} exit {code} · {time} "),
-        (_, Some(code), None) if code != 0 => format!(" \u{2717} exit {code} "),
-        (_, Some(_), Some(time)) => format!(" \u{2713} {time} "),
-        (_, None, Some(time)) => format!(" {time} "),
+    result_label(block.state, block.exit_code, block.duration)
+}
+
+/// How a command ended, in words.
+pub fn result_label(
+    state: BlockState,
+    exit_code: Option<i32>,
+    duration: Option<Duration>,
+) -> String {
+    match (state, exit_code, duration.map(format_duration)) {
+        (BlockState::Running, ..) => "Running".to_owned(),
+        (_, Some(code), Some(time)) if code != 0 => format!("Exit code {code} · {time}"),
+        (_, Some(code), None) if code != 0 => format!("Exit code {code}"),
+        (_, Some(_), Some(time)) => time,
+        (_, None, Some(time)) => time,
         _ => String::new(),
     }
 }
@@ -747,6 +1093,7 @@ mod tests {
         let (rects, _) = block_rects(ch).expect("a block element");
         rects
             .iter()
+            .flatten()
             .map(|[x0, y0, x1, y1]| (x1 - x0) * (y1 - y0))
             .sum()
     }
@@ -767,10 +1114,10 @@ mod tests {
         assert_eq!(coverage('\u{259b}'), 0.75);
         assert_eq!(
             block_rects('\u{259b}').expect("block").0,
-            vec![
-                [0.0, 0.0, 0.5, 0.5],
-                [0.5, 0.0, 1.0, 0.5],
-                [0.0, 0.5, 0.5, 1.0],
+            [
+                Some([0.0, 0.0, 0.5, 0.5]),
+                Some([0.5, 0.0, 1.0, 0.5]),
+                Some([0.0, 0.5, 0.5, 1.0]),
             ]
         );
         // Shades cover the cell, faintly.
@@ -791,11 +1138,61 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(187)), "3m 07s");
     }
 
+    fn at_prompt(output: &str) -> Screen {
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(8, 30));
+        let prompt = "\x1b]133;A\x07me@here> \x1b]133;B\x07";
+        let run = format!("{prompt}ls\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07{prompt}");
+        terminal.advance(run.as_bytes());
+        terminal.screen()
+    }
+
+    #[test]
+    fn the_waiting_prompt_is_hidden_only_if_nothing_shows_after_it() {
+        let screen = at_prompt("one\r\ntwo\r\n");
+        assert_eq!(hidden_prompt(&screen, true), Some(3));
+        assert_eq!(hidden_prompt(&screen, false), None);
+        assert_eq!(used_rows_above(&screen, 3), 3);
+        // Output that left the cursor above its own text, or on the first
+        // row, does not get that text hidden.
+        for up in ["\x1b[2;1H", "\x1b[H"] {
+            let screen = at_prompt(&format!("one\r\ntwo\r\nthree\r\n{up}"));
+            assert_eq!(hidden_prompt(&screen, true), None, "{up:?}");
+        }
+        // Nor a row that only has a colour.
+        let screen = at_prompt("one\r\ntwo\r\n\x1b[41m   \x1b[0m\x1b[3;1H");
+        assert_eq!(hidden_prompt(&screen, true), None);
+    }
+
+    #[test]
+    fn output_on_the_row_of_the_prompt_is_never_hidden() {
+        // Without a final line break, the prompt follows the output.
+        let screen = at_prompt("no newline");
+        assert_eq!(hidden_prompt(&screen, true), None);
+        // A prompt of two rows, over text that was there.
+        let mut terminal = woop_term::Terminal::new(TerminalSize::new(8, 30));
+        let first = "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\ntwo\x1b[2;1H";
+        terminal.advance(first.as_bytes());
+        terminal.advance(b"\x1b]133;D;0\x07\x1b]133;A\x07~\r\n$ \x1b[K\x1b]133;B\x07");
+        assert_eq!(hidden_prompt(&terminal.screen(), true), None);
+    }
+
+    #[test]
+    fn coloured_blank_rows_are_in_use() {
+        let screen = at_prompt("one\r\n\x1b[41m    \x1b[0m\r\n");
+        let prompt = hidden_prompt(&screen, true).expect("hidden");
+        assert_eq!(used_rows_above(&screen, prompt), 3);
+        let screen = at_prompt("one\r\n\r\n");
+        let prompt = hidden_prompt(&screen, true).expect("hidden");
+        assert_eq!(used_rows_above(&screen, prompt), 2);
+    }
+
     #[test]
     fn labels_show_failures_and_durations() {
         let block = |state, exit_code, duration| ScreenBlock {
             id: 1,
             prompt_row: Some(0),
+            prompt_col: 0,
+            input: None,
             rows: 0..1,
             state,
             exit_code,
@@ -805,24 +1202,24 @@ mod tests {
         let second = Some(Duration::from_secs(1));
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(0), second)),
-            " \u{2713} 1.0 s "
+            "1.0 s"
         );
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(2), second)),
-            " \u{2717} exit 2 · 1.0 s "
+            "Exit code 2 · 1.0 s"
         );
         assert_eq!(
             block_label(&block(BlockState::Finished, Some(2), None)),
-            " \u{2717} exit 2 "
+            "Exit code 2"
         );
         assert_eq!(
             block_label(&block(BlockState::Running, None, None)),
-            " \u{25cf} running "
+            "Running"
         );
         // Without an exit status, only the time, and nothing without either.
         assert_eq!(
             block_label(&block(BlockState::Finished, None, second)),
-            " 1.0 s "
+            "1.0 s"
         );
         assert_eq!(block_label(&block(BlockState::Finished, Some(0), None)), "");
     }
@@ -871,6 +1268,8 @@ mod tests {
             takes_keys: true,
             cache: &cache,
             shift: 0,
+            glyphs: &crate::glyphs::Glyphs::default(),
+            search: None,
         };
 
         let inside = view.selection_point(Point::new(
@@ -898,6 +1297,13 @@ mod tests {
                 right_half: true
             }
         );
+
+        // A symbol waits for its turn to be shaped with fallback fonts.
+        let symbol = Cell {
+            ch: '\u{e0b0}',
+            ..Cell::default()
+        };
+        assert_eq!(view.shaping(&symbol), text::Shaping::Basic);
 
         // Drawn 10 rows lower, the same pixel is 10 rows higher on the
         // screen, and the space above the first row selects row 0.
@@ -969,6 +1375,8 @@ mod tests {
             takes_keys: true,
             cache: &cache,
             shift: 10,
+            glyphs: &crate::glyphs::Glyphs::default(),
+            search: None,
         };
         // Drawn 10 rows lower, rows 14 to 23 are out of view: a drag past
         // the bottom stops at row 13.

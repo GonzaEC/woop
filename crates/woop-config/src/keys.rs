@@ -50,11 +50,25 @@ pub enum Action {
     ReloadConfig,
     /// Show or hide the sessions sidebar.
     ToggleSidebar,
+    /// Show the next session that needs the user.
+    NextAttention,
+    /// Give the shown session a name.
+    RenameSession,
+    /// Open the settings.
+    Settings,
+    /// Search in the output.
+    Search,
+    /// Move the view to the previous command that failed.
+    PreviousFailed,
+    /// List the commands run in the focused pane.
+    Commands,
+    /// Move the view to the next command that failed.
+    NextFailed,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 29] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -77,6 +91,13 @@ impl Action {
         Self::CopyConfigPath,
         Self::ReloadConfig,
         Self::ToggleSidebar,
+        Self::NextAttention,
+        Self::RenameSession,
+        Self::Settings,
+        Self::Search,
+        Self::PreviousFailed,
+        Self::NextFailed,
+        Self::Commands,
     ];
 
     /// The name used in the configuration file.
@@ -104,6 +125,13 @@ impl Action {
             Self::CopyConfigPath => "copy-config-path",
             Self::ReloadConfig => "reload-config",
             Self::ToggleSidebar => "toggle-sidebar",
+            Self::NextAttention => "next-attention",
+            Self::RenameSession => "rename-session",
+            Self::Settings => "settings",
+            Self::Search => "search",
+            Self::PreviousFailed => "previous-failed",
+            Self::NextFailed => "next-failed",
+            Self::Commands => "commands",
         }
     }
 

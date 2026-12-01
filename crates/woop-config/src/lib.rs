@@ -5,8 +5,10 @@
 //! colours and the shell command. [`watch`] reports changes to the file so
 //! they apply without restarting.
 
+pub mod edit;
 mod keys;
 pub mod spec;
+pub mod state;
 mod theme;
 
 use std::path::{Path, PathBuf};
@@ -42,6 +44,14 @@ pub struct Config {
     pub font: Font,
     /// The shell started in new panes; `None` uses the user's default.
     pub shell: Option<Shell>,
+    /// The name of the theme.
+    pub theme: String,
+    /// Whether the interface moves.
+    pub animations: bool,
+    /// Whether the desktop says when an agent needs the user.
+    pub notifications: bool,
+    /// Whether the sessions of the last run are opened again.
+    pub restore: bool,
     /// The colours, from a theme and the user's overrides.
     pub colors: Colors,
     /// Shortcuts the user changed: an action's new shortcut, or `None` to
@@ -57,6 +67,10 @@ impl Default for Config {
         Self {
             font: Font::default(),
             shell: None,
+            theme: THEMES[0].to_owned(),
+            animations: true,
+            notifications: false,
+            restore: true,
             colors: Colors::dark(),
             keys: Vec::new(),
             agents: Agent::defaults(),
@@ -130,6 +144,14 @@ pub enum ConfigError {
     /// The file could not be read.
     #[error("cannot read {path}: {message}")]
     Read {
+        /// The file.
+        path: String,
+        /// The reason.
+        message: String,
+    },
+    /// The file could not be written.
+    #[error("cannot save {path}: {message}")]
+    Write {
         /// The file.
         path: String,
         /// The reason.
@@ -314,7 +336,16 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     }
 
     if let Some(colors) = raw.colors {
+        if let Some(theme) = colors.theme() {
+            config.theme = theme.to_owned();
+        }
         config.colors = colors.resolve()?;
+    }
+
+    if let Some(interface) = raw.interface {
+        config.animations = interface.animations.unwrap_or(config.animations);
+        config.restore = interface.restore.unwrap_or(config.restore);
+        config.notifications = interface.notifications.unwrap_or(config.notifications);
     }
 
     if let Some(keys) = raw.keys {
@@ -417,6 +448,7 @@ struct RawConfig {
     colors: Option<theme::RawColors>,
     keys: Option<std::collections::BTreeMap<String, String>>,
     agents: Option<Vec<RawAgent>>,
+    interface: Option<RawInterface>,
 }
 
 #[derive(Deserialize)]
@@ -456,6 +488,14 @@ struct RawAgent {
     name: String,
     program: String,
     args: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInterface {
+    animations: Option<bool>,
+    restore: Option<bool>,
+    notifications: Option<bool>,
 }
 
 /// A program's arguments: at most [`MAX_ARGS`], each bounded and printable.

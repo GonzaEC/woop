@@ -12,7 +12,9 @@
 mod blocks;
 pub mod input;
 mod marks;
+mod output;
 mod screen;
+mod search;
 mod selection;
 mod session;
 pub mod shell_integration;
@@ -20,6 +22,7 @@ mod terminal;
 
 pub use blocks::{Block, BlockRows, BlockState, ScreenBlock};
 pub use screen::{Cell, CellStyle, Color, Cursor, CursorShape, Screen};
+pub use search::{Found, MAX_QUERY_CHARS, Query};
 pub use selection::{SelectionKind, SelectionPoint};
 pub use session::Session;
 pub use terminal::{

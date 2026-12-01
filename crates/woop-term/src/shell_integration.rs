@@ -300,13 +300,21 @@ fn make_private(path: &Path, mode: u32) -> io::Result<()> {
 /// Directory for integration files: inside the user's cache directory, so
 /// that other users cannot change what the shell loads.
 fn integration_dir() -> Option<PathBuf> {
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let home = std::env::var_os("HOME").filter(|dir| !dir.is_empty())?;
-            Some(PathBuf::from(home).join(".cache"))
-        })?;
+    let variable = |name| std::env::var_os(name);
+    integration_dir_in(variable("XDG_CACHE_HOME"), variable("HOME"))
+}
+
+/// [`integration_dir`] with the variables given. A relative directory would
+/// be looked for wherever the program runs, so it does not count.
+fn integration_dir_in(
+    cache: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let absolute =
+        |dir: std::ffi::OsString| Some(PathBuf::from(dir)).filter(|dir| dir.is_absolute());
+    let cache = cache
+        .and_then(absolute)
+        .or_else(|| Some(home.and_then(absolute)?.join(".cache")))?;
     Some(cache.join("woop").join("shell-integration"))
 }
 
@@ -340,6 +348,22 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_cache_directory_is_not_used() {
+        let dir = |cache: Option<&str>, home: Option<&str>| {
+            integration_dir_in(cache.map(Into::into), home.map(Into::into))
+        };
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        let (cache, home) = (format!("{root}cache"), format!("{root}home"));
+        let path = |base: &str| Some(PathBuf::from(base).join("woop").join("shell-integration"));
+        assert_eq!(dir(Some(&cache), Some(&home)), path(&cache));
+        let default = path(&format!("{home}/.cache"));
+        for bad in ["cache", "./cache", "..", ""] {
+            assert_eq!(dir(Some(bad), Some(&home)), default, "{bad}");
+            assert_eq!(dir(Some(bad), Some(bad)), None, "{bad}");
+        }
+    }
 
     #[test]
     fn detects_shells_by_program_name() {

@@ -31,15 +31,18 @@
 | Tabs, splits and command palette | Organise sessions and reach every action from the keyboard. |
 | Completions | Suggestions from history, paths and command specifications. |
 | Sessions sidebar and agent sessions | Sessions in a sidebar with their directory and status; command-line agents in sessions of their own, with notices when they need you. |
-| Settings | Themes, fonts, shortcuts, agents and providers from a settings view, kept in plain TOML with live reload. |
+| Settings | Themes, fonts, shortcuts and agents from a settings view, kept in plain TOML with live reload. |
 | Rich blocks and input | Block cards with actions and search; a coloured input with suggestions as you type. |
-| Optional AI assistant | Bring your own API key or run a local model. Disabled unless you configure it. |
+
+## Installing
+
+On Windows, a script builds Woop and installs it for your user, with its shortcut in the Start menu: see [installer](installer/README.md).
 
 ## Building from source
 
 Requirements:
 
-- [Rust](https://rustup.rs) (stable, 1.85 or later)
+- [Rust](https://rustup.rs) (stable, 1.92 or later)
 - **Windows:** Microsoft C++ Build Tools with the "Desktop development with C++" workload
 - **macOS:** Xcode Command Line Tools
 - **Linux:** a C toolchain plus the development packages for your graphics stack (documented as rendering lands)

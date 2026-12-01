@@ -2,28 +2,32 @@
 //! editor (ADR 0019).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use iced::widget::text_editor::{self, Content};
 use iced::widget::{canvas, column, container, stack};
 use iced::{Element, Length, Task, clipboard};
 use woop_term::{
-    Screen, SelectionKind, SelectionPoint, Session, Terminal, TerminalEvent, TerminalSize, input,
+    Found, Query, Screen, SelectionKind, SelectionPoint, Session, Terminal, TerminalEvent,
+    TerminalSize, input,
 };
 
 use woop_term::shell_integration::Shell;
 
+use crate::activity::Activity;
 use crate::bindings::Bindings;
 use woop_config::spec::Arg;
 
 use crate::completion;
 use crate::editor;
 use crate::gate::{self, Consumed, Gate};
+use crate::glyphs::Glyphs;
 use crate::history::History;
 use crate::keys::{self, EditorKey, KeyAction};
 use crate::lookup;
 use crate::specs::{self, Specs};
 use crate::theme::Palette;
-use crate::view::{Metrics, TerminalView};
+use crate::view::{BlockTools, Metrics, TerminalView};
 
 /// After this long, a listing opens the completion list instead of
 /// inserting its only match (ADR 0023).
@@ -53,6 +57,20 @@ pub enum Message {
     ToggleCollapse(u64),
     /// A block's bar was Alt+clicked: copy its command.
     CopyBlockCommand(u64),
+    /// A block's action: copy its output.
+    CopyBlockOutput(u64),
+    /// A block's action: bring its command to the editor.
+    EditBlockCommand(u64),
+    /// The button that runs the command was clicked.
+    RunClicked,
+    /// The directory was clicked: choose another.
+    PickFolder,
+    /// A folder was chosen, or none.
+    FolderPicked(Option<std::path::PathBuf>),
+    /// The strip with a command was clicked: go to its prompt.
+    StripClicked,
+    /// The git branch of the directory was read.
+    Branch(u64, Option<String>),
     /// The command editor's text or cursor changed through the mouse or an
     /// input method.
     EditorAction(text_editor::Action),
@@ -94,7 +112,12 @@ impl Message {
                 | Self::SelectBlockOutput(_)
                 | Self::ToggleCollapse(_)
                 | Self::CopyBlockCommand(_)
+                | Self::CopyBlockOutput(_)
+                | Self::EditBlockCommand(_)
                 | Self::FocusEditor
+                | Self::RunClicked
+                | Self::PickFolder
+                | Self::StripClicked
                 | Self::PasteClicked
                 | Self::CompletionClicked(_)
         )
@@ -156,6 +179,27 @@ pub struct Pane {
     used_rows: usize,
     /// The shift and focus the cached drawing was made with.
     drawn: std::cell::Cell<Option<(usize, bool)>>,
+    /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
+    glyphs: Glyphs,
+    /// What is searched in the pane.
+    search: Option<Query>,
+    /// What is suggested to follow the line, and the line it is for.
+    suggestion: Option<String>,
+    suggested_for: Option<String>,
+    /// The block whose prompt is above the view, and its command.
+    strip: Option<(u64, String, Option<String>)>,
+    /// That block is in view now.
+    strip_shown: bool,
+    /// The git branch of the directory, at the last prompt.
+    branch: Option<String>,
+    /// Counts prompts, so that only the last one's branch is shown.
+    branch_reads: u64,
+    /// A branch is being read: a slow disk does not pile up threads.
+    reading_branch: bool,
+    /// The last block that was submitted, and its command.
+    last_command: Option<(u64, String)>,
+    /// What the program is doing, for agent sessions only (ADR 0033).
+    activity: Option<Activity>,
 }
 
 /// A completion waiting for its directory listing.
@@ -228,6 +272,17 @@ impl Pane {
             listing: false,
             used_rows: 0,
             drawn: std::cell::Cell::new(None),
+            glyphs: Glyphs::default(),
+            search: None,
+            suggestion: None,
+            suggested_for: None,
+            strip: None,
+            strip_shown: false,
+            branch: None,
+            branch_reads: 0,
+            reading_branch: false,
+            last_command: None,
+            activity: None,
             specs,
         }
     }
@@ -245,6 +300,18 @@ impl Pane {
         }
     }
 
+    /// Whether symbols on the screen wait to be shaped (ADR 0034).
+    pub fn glyphs_pending(&self) -> bool {
+        self.glyphs.pending()
+    }
+
+    /// Shapes some more of the symbols that wait.
+    pub fn shape_more_glyphs(&mut self) {
+        if self.glyphs.step(&self.screen, self.metrics.font) {
+            self.cache.clear();
+        }
+    }
+
     /// The title the running program set, if any.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref().filter(|title| !title.is_empty())
@@ -257,6 +324,9 @@ impl Pane {
     pub fn restyle(&mut self, metrics: Metrics, bindings: Arc<Bindings>) {
         self.bindings = bindings;
         self.metrics = metrics;
+        // With another font every symbol is shaped again.
+        self.glyphs.clear();
+        self.glyphs.step(&self.screen, self.metrics.font);
         self.cache.clear();
     }
 
@@ -276,7 +346,7 @@ impl Pane {
         self.session
             .terminal()
             .current_directory()
-            .map(std::path::PathBuf::from)
+            .map(native_path)
             .filter(|directory| directory.is_absolute() && directory.is_dir())
     }
 
@@ -285,6 +355,12 @@ impl Pane {
     /// always asks.
     pub fn is_running(&self) -> bool {
         !self.integration || self.session.terminal().command_running()
+    }
+
+    /// The last command submitted, as it was displayed.
+    pub fn last_command(&self) -> Option<&str> {
+        let (_, command) = self.last_command.as_ref()?;
+        Some(command.as_str()).filter(|command| !command.is_empty())
     }
 
     /// What the sessions sidebar shows for this pane (ADR 0030): whether a
@@ -300,9 +376,48 @@ impl Pane {
             .iter()
             .rfind(|block| block.state() == woop_term::BlockState::Finished);
         match last.and_then(woop_term::Block::exit_code) {
-            Some(code) if code != 0 => crate::sidebar::Status::Failed(code),
+            Some(code) if code != 0 => crate::sidebar::Status::Failed,
             _ => crate::sidebar::Status::Idle,
         }
+    }
+
+    /// Follows what the program is doing, for a session that runs an agent.
+    pub fn follow_activity(&mut self) {
+        self.activity = Some(Activity::started(Instant::now()));
+    }
+
+    /// What its agent does when it rings the bell, for tests.
+    #[cfg(test)]
+    pub fn ask(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.bell(Instant::now());
+        }
+    }
+
+    /// What the program is doing, if it is followed.
+    pub fn activity(&self) -> Option<&Activity> {
+        self.activity.as_ref()
+    }
+
+    /// The user has it in view.
+    pub fn look(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.look(Instant::now());
+        }
+    }
+
+    /// Time passed while its card may change.
+    pub fn tick_activity(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.tick(Instant::now());
+        }
+    }
+
+    /// The directory the shell reported, as it did: the file system is not
+    /// looked at, which a network directory could hold up.
+    pub fn reported_directory(&self) -> Option<std::path::PathBuf> {
+        let directory = self.session.terminal().current_directory()?;
+        Some(native_path(directory))
     }
 
     /// The last part of the directory the shell reported (ADR 0022), as
@@ -332,6 +447,7 @@ impl Pane {
         let clicked = message.is_click();
         let was_active = self.editor_active();
         let task = self.handle(message, history);
+        self.suggest(history);
         self.after_change(task, was_active, clicked)
     }
 
@@ -348,11 +464,25 @@ impl Pane {
                 Vec::new()
             }
         };
+        let now = Instant::now();
+        // Taken also when nobody follows them, so an old one never shows up.
+        let notice = self.session.terminal_mut().take_notice();
+        if let Some(activity) = &mut self.activity {
+            activity.output(now);
+            if let Some(notice) = notice {
+                activity.notice(&notice, now);
+            }
+        }
         for event in events {
             match event {
                 TerminalEvent::Title(title) => self.title = Some(title),
                 TerminalEvent::ResetTitle => self.title = None,
-                TerminalEvent::Bell | TerminalEvent::Reply(_) => {}
+                TerminalEvent::Bell => {
+                    if let Some(activity) = &mut self.activity {
+                        activity.bell(now);
+                    }
+                }
+                TerminalEvent::Reply(_) => {}
             }
         }
         if shown {
@@ -371,6 +501,7 @@ impl Pane {
         was_active: bool,
         clicked: bool,
     ) -> Task<Message> {
+        self.read_last_command();
         // Read from the terminal, not the snapshot, which a hidden pane does
         // not take.
         let terminal = self.session.terminal();
@@ -383,10 +514,22 @@ impl Pane {
             // The panel only shrinks here, never while a command starts.
             self.panel_lines = editor::lines_for(&self.editor);
         }
+        if !self.editor_active() {
+            self.close_completion();
+        }
         if self.editor_active() != was_active {
             // The grid's cursor is hidden while the editor is active.
             self.cache.clear();
         }
+        // Read at each prompt, off the interface thread.
+        if turned_on {
+            self.branch_reads += 1;
+        }
+        let task = if turned_on && !self.reading_branch {
+            Task::batch([task, self.start_branch_read()])
+        } else {
+            task
+        };
         if self.editor_active() && (clicked || turned_on) {
             Task::batch([task, editor::focus(self.id)])
         } else {
@@ -420,6 +563,74 @@ impl Pane {
                     self.refresh();
                 }
             }
+            Message::CopyBlockOutput(id) => {
+                // Selected first, so the user sees what was copied.
+                if self.session.terminal_mut().select_block_output(id) {
+                    let copy = self.copy_grid_selection();
+                    self.refresh();
+                    return copy;
+                }
+            }
+            // The command goes to the editor, for the user to run it. What
+            // they are writing is never replaced.
+            Message::EditBlockCommand(id) => {
+                let command = self.session.terminal().block_command(id);
+                let command = command.filter(|command| editor::holds(command));
+                if let Some(command) = command
+                    && self.editor_active()
+                    && self.editor.is_empty()
+                {
+                    // The screen is for programs to write: a command that
+                    // reads differently from what it is, is refused.
+                    if is_plain(&command) {
+                        self.set_editor_text(&command);
+                    } else {
+                        self.notice = Some("That command has hidden characters");
+                    }
+                }
+            }
+            Message::StripClicked => {
+                if self.session.terminal_mut().jump_to_block(-1) {
+                    self.refresh();
+                }
+            }
+            Message::RunClicked => {
+                if self.editor_active() {
+                    return self.editor_key(EditorKey::Submit, history);
+                }
+            }
+            Message::PickFolder => {
+                // What the user is writing is never replaced.
+                if !self.editor.is_empty() {
+                    self.notice = Some("Run or clear the command first");
+                } else if self.editor_active() && cfg!(not(any(windows, target_os = "macos"))) {
+                    self.set_editor_text("cd ");
+                } else if self.editor_active() {
+                    return pick_folder(self.current_directory());
+                }
+            }
+            // The user chose the folder, so going there needs no Enter.
+            Message::FolderPicked(folder) => {
+                if let (Some(folder), Some(shell)) = (folder, self.shell)
+                    && self.editor_active()
+                    && self.editor.is_empty()
+                    && let Some(command) = go_to(&folder, shell)
+                {
+                    self.set_editor_text(&command);
+                    return self.editor_key(EditorKey::Submit, history);
+                }
+            }
+            Message::Branch(read, branch) => {
+                self.reading_branch = false;
+                if read != self.branch_reads {
+                    // The directory may be another one by now.
+                    self.branch = None;
+                    return self.start_branch_read();
+                }
+                if read == self.branch_reads {
+                    self.branch = branch;
+                }
+            }
             Message::CopyBlockCommand(id) => {
                 // Read now, from what is displayed, not from what the line
                 // held when the command was submitted.
@@ -440,6 +651,9 @@ impl Pane {
             Message::Scroll(lines) => self.scroll(lines),
             Message::Resized(size) => {
                 self.size = size;
+                if let Some(activity) = &mut self.activity {
+                    activity.resized(Instant::now());
+                }
                 if let Err(error) = self.session.resize(size) {
                     eprintln!("woop: failed to resize: {error}");
                 }
@@ -507,19 +721,22 @@ impl Pane {
             Some(list) if focused => editor::card_rows(list, self.metrics),
             _ => 0,
         };
-        let shift = crate::view::grid_shift(
-            self.screen.rows,
-            self.used_rows,
-            self.panel_visible(),
-            card_rows,
-        );
+        let used = match crate::view::hidden_prompt(
+            &self.screen,
+            keys.editor_active && self.search.is_none(),
+        ) {
+            Some(row) => crate::view::used_rows_above(&self.screen, row),
+            None => self.used_rows,
+        };
+        let shift =
+            crate::view::grid_shift(self.screen.rows, used, self.panel_visible(), card_rows);
         // The cached drawing depends on the shift and on the focus (the
         // waiting prompt's bar colour); draw again when either changes.
         if self.drawn.get() != Some((shift, focused)) {
             self.cache.clear();
             self.drawn.set(Some((shift, focused)));
         }
-        let grid = canvas(TerminalView {
+        let grid = || TerminalView {
             screen: &self.screen,
             palette,
             metrics: self.metrics,
@@ -527,9 +744,35 @@ impl Pane {
             takes_keys: focused,
             cache: &self.cache,
             shift,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
+            glyphs: &self.glyphs,
+            search: self.search.as_ref(),
+        };
+        let tools = canvas(BlockTools(grid()))
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let grid = canvas(grid()).width(Length::Fill).height(Length::Fill);
+        // Over the first rows, or the room left above them.
+        let strip = self
+            .strip
+            .as_ref()
+            .filter(|(_, command, _)| {
+                self.strip_shown && !command.is_empty() && self.search.is_none()
+            })
+            .zip(self.screen.blocks.first())
+            .map(|((_, command, place), block)| {
+                crate::view::strip(command, place.as_deref(), block, palette, self.metrics)
+            });
+        // Only while nothing was run or printed, and nothing is written.
+        let blank =
+            crate::view::hidden_prompt(&self.screen, keys.editor_active && self.search.is_none())
+                .is_some()
+                && used == 0
+                && self.screen.scroll_offset == 0
+                && self.session.terminal().history_size() == 0
+                && self.editor.is_empty();
+        let welcome =
+            blank.then(|| crate::ui::welcome(crate::ui::Style::from(palette), &self.bindings));
+        let grid = stack![grid, tools].push(strip).push(welcome);
 
         if !self.panel_visible() {
             return grid.into();
@@ -545,6 +788,17 @@ impl Pane {
             palette,
             metrics: self.metrics,
             completing: self.completion.is_some(),
+            colors: self
+                .shell
+                .map(|shell| crate::syntax::Settings::new(shell, Arc::clone(&self.specs), palette)),
+            suggestion: self.drawn_suggestion().filter(|_| focused),
+            branch: self
+                .branch
+                .as_deref()
+                .map(|name| crate::glyphs::drawable_name(name, crate::ui::font())),
+            directory: self
+                .directory_name()
+                .map(|name| crate::glyphs::drawable_name(name, crate::ui::font())),
         });
         match &self.completion {
             // Drawn over the bottom of the grid, so the grid keeps its size.
@@ -557,7 +811,7 @@ impl Pane {
                     .padding(iced::Padding {
                         // Where the editor's text starts: the bar, the marker
                         // and the editor's padding, less the card's own edge.
-                        left: 4.0 + self.metrics.cell_width,
+                        left: 12.0,
                         right: 8.0 * self.metrics.cell_width,
                         bottom: 4.0,
                         top: 0.0,
@@ -591,6 +845,7 @@ impl Pane {
     /// Replaces the editor's text, with the cursor at its end. A pending
     /// confirmation no longer applies; a walk through the history goes on.
     fn set_editor_text(&mut self, text: &str) {
+        self.close_completion();
         self.gate.edited();
         self.notice = None;
         self.editor = Content::with_text(text);
@@ -673,6 +928,13 @@ impl Pane {
         let refocus = !matches!(press.status, text_editor::Status::Focused { .. });
         press.status = text_editor::Status::Focused { is_hovered: false };
 
+        if self.take_suggestion(&press, history) {
+            return if refocus {
+                editor::focus(self.id)
+            } else {
+                Task::none()
+            };
+        }
         let context = editor::context(&self.editor, keys, self.completion.is_some());
         let key = keys::editor_key(&press.key, press.modifiers, press.text.as_deref(), context);
         if !matches!(
@@ -764,6 +1026,7 @@ impl Pane {
                 if self.write(&input::encode_command(&text, mode)) {
                     history.push(&text);
                     self.gate.consume(Consumed::Submitted);
+                    self.close_completion();
                     self.editor = Content::new();
                     self.notice = None;
                 }
@@ -778,6 +1041,7 @@ impl Pane {
                     if self.write(&bytes) {
                         history.stop_walking();
                         self.gate.consume(Consumed::HandedOff);
+                        self.close_completion();
                         self.editor = Content::new();
                         self.notice = None;
                     }
@@ -1046,7 +1310,6 @@ impl Pane {
 
     /// Replaces the part of the editor's text a completion is for.
     fn apply(&mut self, candidate: &completion::Candidate, history: &mut History) {
-        use text_editor::{Action, Cursor, Edit, Position};
         match candidate.span {
             completion::Span::All => {
                 history.stop_walking();
@@ -1058,17 +1321,9 @@ impl Pane {
                     self.notice = Some("Too long to insert into the editor");
                     return;
                 }
-                self.editor.move_to(Cursor {
-                    position: Position { line, column: end },
-                    selection: (start != end).then_some(Position {
-                        line,
-                        column: start,
-                    }),
-                });
-                self.edit(
-                    Action::Edit(Edit::Paste(Arc::new(candidate.text.clone()))),
-                    history,
-                );
+                self.text_changed(history);
+                editor::replace(&mut self.editor, line, start, end, &candidate.text);
+                self.grow_panel();
             }
         }
     }
@@ -1143,7 +1398,16 @@ impl Pane {
                 self.write(&bytes.repeat(lines.unsigned_abs() as usize));
             }
         } else {
-            self.session.terminal_mut().scroll(lines);
+            // The output sits lower by the rows of the hidden prompt, so as
+            // many steps would move nothing.
+            let low = self.low_rows();
+            let terminal = self.session.terminal_mut();
+            let before = terminal.scroll_offset();
+            let skip = if before == 0 && lines > 0 { low } else { 0 };
+            terminal.scroll(lines + skip);
+            if lines < 0 && terminal.scroll_offset() <= usize::try_from(low).unwrap_or(0) {
+                terminal.scroll_to_bottom();
+            }
             self.refresh();
         }
     }
@@ -1158,6 +1422,9 @@ impl Pane {
 
     /// Queues input for the shell. Returns whether it was accepted.
     fn write(&mut self, bytes: &[u8]) -> bool {
+        if let Some(activity) = &mut self.activity {
+            activity.input(Instant::now());
+        }
         match self.session.write(bytes) {
             Ok(()) => true,
             Err(error) => {
@@ -1167,10 +1434,207 @@ impl Pane {
         }
     }
 
+    /// The editor's only line, if the cursor is at its end and nothing is
+    /// selected: where a suggestion may follow.
+    fn suggestible(&self) -> Option<String> {
+        let cursor = self.editor.cursor();
+        if !self.editor_active() || cursor.selection.is_some() || self.editor.line_count() != 1 {
+            return None;
+        }
+        let line = self.editor.line(0)?.text.into_owned();
+        (cursor.position.column == line.len()).then_some(line)
+    }
+
+    /// Looks for what to suggest, if the line changed since the last time.
+    fn suggest(&mut self, history: &History) {
+        let line = self.suggestible();
+        if self.suggested_for == line {
+            return;
+        }
+        self.suggestion = match (&line, self.shell) {
+            (Some(line), Some(shell)) => {
+                crate::syntax::suggestion(line, history, shell, &self.specs)
+            }
+            _ => None,
+        };
+        self.suggested_for = line;
+    }
+
+    /// Takes the suggestion, or its first word, if `press` asks for it.
+    fn take_suggestion(&mut self, press: &text_editor::KeyPress, history: &mut History) -> bool {
+        use iced::keyboard::{Key, key::Named};
+        let modifiers = press.modifiers;
+        let word = if modifiers.is_empty() {
+            false
+        } else if modifiers == keys::word_modifier() {
+            true
+        } else {
+            return false;
+        };
+        if press.key != Key::Named(Named::ArrowRight)
+            || self.completion.is_some()
+            || self.drawn_suggestion().is_none()
+        {
+            return false;
+        }
+        let Some(rest) = self.suggestion.clone() else {
+            return false;
+        };
+        let taken = if word {
+            crate::syntax::first_word(&rest)
+        } else {
+            &rest
+        };
+        let paste = text_editor::Edit::Paste(Arc::new(taken.to_owned()));
+        self.edit(text_editor::Action::Edit(paste), history);
+        true
+    }
+
+    /// The suggestion as it may be drawn after the line: if there is room
+    /// for all of it, and only with characters one cell wide.
+    fn drawn_suggestion(&self) -> Option<(usize, String)> {
+        let rest = self.suggestion.as_deref()?;
+        let line = self.suggested_for.as_deref()?;
+        if self.completion.is_some() || self.suggestible().as_deref() != Some(line) {
+            return None;
+        }
+        let narrow = |ch: char| ch < '\u{300}' && !ch.is_control() && ch != '\u{ad}';
+        let used = line.chars().count();
+        // The panel is a little narrower than the grid.
+        let room = usize::from(self.size.cols).saturating_sub(used + 4);
+        if !line.chars().all(narrow) || !rest.chars().all(narrow) {
+            return None;
+        }
+        // All of it or nothing: what is taken is what was shown.
+        (rest.chars().count() <= room).then(|| (used, rest.to_owned()))
+    }
+
+    /// Reads the command of the last block submitted, once for each.
+    fn read_last_command(&mut self) {
+        let terminal = self.session.terminal();
+        let submitted = |block: &&woop_term::Block| block.state() != woop_term::BlockState::Prompt;
+        let Some(block) = terminal.blocks().iter().rfind(submitted) else {
+            return;
+        };
+        let known = self.last_command.as_ref().map(|(known, _)| *known);
+        if known != Some(block.id()) {
+            self.last_command = Some((block.id(), block.title().to_owned()));
+        }
+    }
+
+    /// How many rows lower the output sits, at the bottom of the scrollback,
+    /// than the screen says: those of the prompt that is not drawn.
+    fn low_rows(&self) -> i32 {
+        let active = self.editor_active() && self.search.is_none() && self.panel_visible();
+        let Some(prompt) = crate::view::hidden_prompt(&self.screen, active) else {
+            return 0;
+        };
+        let used = crate::view::used_rows_above(&self.screen, prompt);
+        let low = self.screen.rows.saturating_sub(used);
+        i32::try_from(low.min(self.session.terminal().history_size())).unwrap_or(0)
+    }
+
+    /// Reads the branch of the directory the shell is in now.
+    fn start_branch_read(&mut self) -> Task<Message> {
+        self.reading_branch = true;
+        let read = self.branch_reads;
+        let directory = self.session.terminal().current_directory();
+        let reading = read_branch(directory.map(native_path));
+        Task::perform(reading, move |branch| Message::Branch(read, branch))
+    }
+
+    /// Looks for `text` in what the pane shows and kept, going to the
+    /// previous (negative) or next match; nothing is marked without it.
+    pub fn search(&mut self, text: &str, direction: i32) -> Found {
+        self.search = Query::new(text);
+        let terminal = self.session.terminal_mut();
+        let found = match &self.search {
+            Some(query) => terminal.find(query, direction),
+            None => {
+                terminal.clear_selection();
+                Found::default()
+            }
+        };
+        self.refresh();
+        found
+    }
+
+    /// Looks for other text, from the latest output.
+    pub fn search_again(&mut self, text: &str) -> Found {
+        self.session.terminal_mut().clear_selection();
+        self.search(text, -1)
+    }
+
+    /// Nothing is searched any more; the match found stays selected.
+    pub fn end_search(&mut self) {
+        self.search = None;
+        self.refresh();
+    }
+
+    /// Copies what is selected.
+    pub fn copy_selection(&self) -> Task<crate::Message> {
+        self.session
+            .terminal()
+            .selection_text()
+            .map_or_else(Task::none, clipboard::write)
+    }
+
+    /// Goes to the previous (negative) or next command that failed.
+    pub fn jump_to_failed(&mut self, direction: i32) {
+        if self.session.terminal_mut().jump_to_failed(direction) {
+            self.refresh();
+        }
+    }
+
+    /// The list of the commands run here (ADR 0042).
+    pub fn block_list(&self, id: PaneId) -> crate::blocklist::BlockList {
+        let blocks = self.session.terminal().blocks();
+        crate::blocklist::BlockList::new(id, blocks, self.metrics.font)
+    }
+
+    /// Goes to the command of block `id`.
+    pub fn go_to_block(&mut self, id: u64) {
+        if self.session.terminal_mut().go_to_block(id) {
+            self.refresh();
+        }
+    }
+
+    /// The command of the first block in view, if its prompt is above. Its
+    /// text is read once for each block.
+    fn read_strip(&mut self) {
+        let above = self
+            .screen
+            .blocks
+            .first()
+            .filter(|block| block.prompt_row.is_none() && block.rows.start == 0)
+            .map(|block| block.id);
+        // Kept while it is not shown: output decides when that is, and
+        // reading it again each time would be for output to repeat.
+        self.strip_shown = above.is_some();
+        let Some(id) = above else {
+            return;
+        };
+        if self.strip.as_ref().is_some_and(|(known, ..)| *known == id) {
+            return;
+        }
+        // Of the block, not of the screen, which programs write over; drawn
+        // within the budget for symbols (ADR 0034).
+        let blocks = self.session.terminal().blocks();
+        let (title, place) = match blocks.binary_search_by_key(&id, woop_term::Block::id) {
+            Ok(index) => (blocks[index].title(), blocks[index].place()),
+            Err(_) => ("", None),
+        };
+        let text = crate::glyphs::drawable_text(title, self.metrics.font);
+        let place = place.map(|place| crate::glyphs::drawable_name(place, crate::ui::font()));
+        self.strip = Some((id, text, place));
+    }
+
     fn refresh(&mut self) {
         self.stale = false;
         self.screen = Terminal::screen(self.session.terminal());
         self.used_rows = crate::view::used_rows(&self.screen);
+        self.read_strip();
+        self.glyphs.step(&self.screen, self.metrics.font);
         self.cache.clear();
     }
 }
@@ -1185,6 +1649,72 @@ fn completes_paths(line: &str, path: &completion::PathRequest) -> bool {
         || path.word.tilde
         || value.starts_with('.')
         || value.contains(|ch| ch == '/' || (ch == '\\' && path.shell == Shell::PowerShell))
+}
+
+/// Whether a command read from the screen is what it looks like.
+fn is_plain(command: &str) -> bool {
+    let hidden = |ch: char| {
+        ch == '\u{a0}' || ch != '\n' && (ch.is_control() || completion::is_deceptive(ch))
+    };
+    !command.chars().any(hidden)
+}
+
+/// A directory as the shell reported it. Git Bash writes Windows drives as
+/// `/c/Users`.
+fn native_path(reported: &str) -> std::path::PathBuf {
+    let converted = cfg!(windows).then(|| completion::msys_to_native(reported));
+    match converted.flatten() {
+        Some(path) => path.into(),
+        None => reported.into(),
+    }
+}
+
+/// Asks for a folder with the system's own window, starting at `directory`.
+#[cfg(any(windows, target_os = "macos"))]
+fn pick_folder(directory: Option<std::path::PathBuf>) -> Task<Message> {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if let Some(directory) = directory {
+        dialog = dialog.set_directory(directory);
+    }
+    Task::perform(dialog.pick_folder(), |folder| {
+        Message::FolderPicked(folder.map(|folder| folder.path().to_owned()))
+    })
+}
+
+/// There is no window to ask with that does not run another program found
+/// by its name, so nothing is asked.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn pick_folder(_directory: Option<std::path::PathBuf>) -> Task<Message> {
+    Task::none()
+}
+
+/// The command that goes to `folder` in `shell`, unless its name cannot be
+/// written on a line.
+fn go_to(folder: &std::path::Path, shell: Shell) -> Option<String> {
+    let path = folder.to_str()?;
+    if !folder.is_absolute() || path.chars().any(char::is_control) {
+        return None;
+    }
+    let path = completion::quote(path, false, shell);
+    Some(match shell {
+        // Brackets in a name would otherwise be a pattern.
+        Shell::PowerShell => format!("Set-Location -LiteralPath {path}"),
+        _ => format!("cd {path}"),
+    })
+}
+
+/// The git branch of `directory`, read on a thread of its own as completion
+/// does (ADR 0024).
+async fn read_branch(directory: Option<std::path::PathBuf>) -> Option<String> {
+    let directory = directory.filter(|directory| directory.is_absolute())?;
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("woop-branch".to_owned())
+        .spawn(move || {
+            let _ = sender.send(lookup::git_branch(&directory));
+        })
+        .ok()?;
+    receiver.await.ok().flatten()
 }
 
 /// The user's home directory, for `~`.
@@ -1227,6 +1757,46 @@ async fn lookup_off_thread(lookup: Lookup) -> Arc<[completion::Entry]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chosen_folders_are_quoted_for_the_shell() {
+        use std::path::Path;
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        let go = |name: &str, shell| go_to(Path::new(&format!("{root}{name}")), shell);
+        assert_eq!(go("a", Shell::Bash), Some(format!("cd {root}a")));
+        let hostile = go("x'; rm -rf y; '$(z)", Shell::Bash).expect("a command");
+        assert_eq!(hostile, format!("cd '{root}x'\\''; rm -rf y; '\\''$(z)'"));
+        let hostile = go("x'; calc; '", Shell::PowerShell).expect("a command");
+        assert_eq!(
+            hostile,
+            format!("Set-Location -LiteralPath '{root}x''; calc; '''")
+        );
+        assert_eq!(go("a\nrm b", Shell::Bash), None);
+        assert_eq!(go_to(Path::new("relative"), Shell::Bash), None);
+    }
+
+    #[test]
+    fn commands_with_hidden_characters_are_not_brought_back() {
+        assert!(is_plain("git log\n--oneline ñ 漢"));
+        for hidden in [
+            "ls \u{202e}txt",
+            "ls \u{200b}x",
+            "ls\u{1b}[2J",
+            "a\u{2066}b",
+        ] {
+            assert!(!is_plain(hidden), "{hidden:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directories_of_git_bash_are_windows_paths() {
+        assert_eq!(
+            native_path("/c/Users/me"),
+            std::path::PathBuf::from(r"C:\Users\me")
+        );
+        assert_eq!(native_path(r"D:\x"), std::path::PathBuf::from(r"D:\x"));
+    }
 
     fn request(line: &str, shell: Shell) -> completion::PathRequest {
         completion::PathRequest {

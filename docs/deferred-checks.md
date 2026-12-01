@@ -1,0 +1,38 @@
+# Deferred checks
+
+Features land with formatting, clippy, tests and a green CI. The slower checks are done together, in an audit, so that they do not stop the work. Whatever a change skips is listed here, and removed once it is done. The audit is due before a release, and before a milestone is marked done.
+
+## Run by the script
+
+`scripts/audit.sh` runs all the tests in debug and release, the dependency audit and long robustness searches, and leaves a report in `target/audit-report`.
+
+## Done
+
+- 2026-11-30: audit of milestones 8 to 11 (security, performance and general reviews, long runs). What it left is in the roadmap.
+- 2026-11-30: measured again after the fixes, without a window (release, Windows, three rounds, against `d0f11f8` and the audited `3ebccbf`). Ordinary refreshes are within noise. A frame with 32 sessions takes 7.0 to 9.5 ms to pixels, between the old 6.0 to 7.8 and the 11.9 to 20.4 that were found, and 0.39 ms to its draw list against 0.36 and 0.59. The worst search went from 115 to 17 ms, and an ordinary one from 5.7 to 6.6 over the whole scrollback.
+- 2026-11-30: the real window (Windows, 144 Hz, 1100x700, font 18, unfocused, `2552ed8` against `d0f11f8`). From a message to its presented frame: 1.0 ms in the editor (was 0.7) and 1.7 ms for an echo (was 1.35), without the keyboard and the screen. Frames under a flood: 6.94 ms, 99% under 7.7, as before. First frame at about 0.41 s (was 0.40). Idle: no processor time measured. Memory, private: 148 MB (was 136), 228 with eight sessions (was 216).
+
+## Pending reviews and measurements
+
+- A security review of ADR 0044: arguments of batch files, the Enter that is held, and the tabs of commands.
+- Contrast of secondary text in each theme.
+
+## Pending manual tests
+
+- Holding Enter when choosing in the palette, in the list of commands and after a name: nothing written in the editor runs, and Enter works again once released.
+- The Completions page of the settings: reading the files again after changing one, and copying the folder's path.
+- Desktop notifications, with Woop installed: the text and the icon, clicking one (also with the window minimized, and after its session ended), the option off, and that the installer registers and removes the identity.
+- The list of commands: its shortcut, every key, clicking a row and the filter, clicking outside, and that nothing typed there reaches the shell.
+- Ctrl+C while a program floods the window on Windows: how long what was already printed goes on being drawn.
+- The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.
+- Renaming from the menu, by shortcut and from the palette; typing must not reach the shell.
+- A sidebar with more sessions than fit.
+- Dragging the sidebar's edge, also letting go outside the window.
+- The studio interface (ADR 0035): moving, resizing, maximizing (the taskbar must stay visible) and closing the window on Windows and Linux; the native title bar on macOS; both themes; splits; the completion card; several scale factors.
+- The session menu (rename, split, move, close, its place when the list is scrolled), the folder picker on Windows and macOS, and the button that runs the command.
+- The settings: every control, shortcut recording on each platform, editing the file by hand meanwhile, and the animations on and off.
+- The search, the strip with the command, and going to failed commands.
+- The colours and the grey suggestion while typing: its place next to the cursor, Right and Ctrl+Right, long and wrapped lines, changing theme.
+- Remembered sessions: names, folders, splits, the sidebar and the window; closing with the button, Alt+F4 and from the taskbar; a folder that was deleted; the option off.
+- The tooltips of the buttons and the names of a block's actions, which need the pointer.
+- The Windows installer: the shortcut, the icon in the taskbar, the list of installed programs, updating, and uninstalling from that list. It was tried in a folder of its own, without registering.

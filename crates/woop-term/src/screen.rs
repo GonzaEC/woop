@@ -48,6 +48,10 @@ pub struct CellStyle {
     pub hidden: bool,
 }
 
+/// Most combining marks of one cell in a snapshot. Output can pile any
+/// number of them on a cell, and each is copied and shaped (ADR 0034).
+const MAX_COMBINING: usize = 8;
+
 /// One character cell of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
@@ -206,7 +210,8 @@ impl Screen {
                     source.c
                 };
                 if let Some(extra) = source.zerowidth() {
-                    cell.combining.extend_from_slice(extra);
+                    let kept = extra.len().min(MAX_COMBINING);
+                    cell.combining.extend_from_slice(&extra[..kept]);
                 }
                 cell.fg = resolve(source.fg);
                 cell.bg = resolve(source.bg);
@@ -315,6 +320,15 @@ mod tests {
         assert_eq!(screen.cell(0, 1).ch, 'b');
         assert_eq!(screen.cell(1, 0).ch, 'c');
         assert_eq!(screen.row(1)[1].ch, 'd');
+    }
+
+    #[test]
+    fn combining_marks_of_a_cell_are_bounded() {
+        let text = format!("e{}", "\u{301}".repeat(1_000));
+        let screen = screen_after(1, 4, text.as_bytes());
+        assert_eq!(screen.cell(0, 0).combining, ['\u{301}'; MAX_COMBINING]);
+        let screen = screen_after(1, 4, "e\u{301}".as_bytes());
+        assert_eq!(screen.cell(0, 0).combining, ['\u{301}']);
     }
 
     #[test]

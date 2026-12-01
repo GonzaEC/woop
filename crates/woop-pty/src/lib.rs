@@ -152,7 +152,9 @@ impl ShellCommand {
     /// The command for the pseudo-terminal, with the program resolved to an
     /// absolute path ([`resolve_program`]).
     fn to_builder(&self) -> std::result::Result<CommandBuilder, String> {
-        let mut builder = CommandBuilder::new(resolve_program(&self.program)?);
+        let program = resolve_program(&self.program)?;
+        check_batch_arguments(&program, &self.args)?;
+        let mut builder = CommandBuilder::new(program);
         builder.args(&self.args);
         match &self.cwd {
             Some(cwd) => builder.cwd(cwd),
@@ -169,6 +171,37 @@ impl ShellCommand {
         }
         Ok(builder)
     }
+}
+
+/// Refuses arguments that mean something else to `cmd.exe`, which reads them
+/// again when it runs a batch file: some would run another command.
+#[cfg(windows)]
+fn check_batch_arguments(
+    program: &std::path::Path,
+    args: &[OsString],
+) -> std::result::Result<(), String> {
+    // The system ignores dots and spaces at the end of a name.
+    let name = program.to_string_lossy().to_lowercase();
+    let name = name.trim_end_matches(['.', ' ']);
+    let batch = name.ends_with(".cmd") || name.ends_with(".bat");
+    let special = |arg: &OsString| {
+        arg.to_string_lossy()
+            .contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'])
+    };
+    match args.iter().find(|arg| special(arg)) {
+        Some(arg) if batch => Err(format!(
+            "it is a batch file, and cmd.exe would read {arg:?} in another way"
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn check_batch_arguments(
+    _program: &std::path::Path,
+    _args: &[OsString],
+) -> std::result::Result<(), String> {
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -517,6 +550,35 @@ mod tests {
             resolve(&absolute.to_string_lossy(), None),
             Ok(absolute.clone())
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn batch_files_take_no_arguments_that_cmd_would_read() {
+        let dir = dir_with_program("batch", "woop-test-batch.cmd");
+        let batch = dir.join("woop-test-batch.CMD");
+        for bad in [
+            "a&calc", "%PATH%", "a|b", "a>b", "a<b", "^", "!x!", "a\"b", "a\nb",
+        ] {
+            let command = ShellCommand::new(&batch).arg("ok").arg(bad);
+            let error = Pty::spawn(&command, PtySize::new(24, 80)).expect_err(bad);
+            assert!(error.to_string().contains("batch file"), "{error}");
+        }
+        // The system ignores what ends these names.
+        for name in ["woop-test-batch.cmd.", "woop-test-batch.cmd "] {
+            let program = dir.join(name);
+            assert!(
+                check_batch_arguments(&program, &["a&b".into()]).is_err(),
+                "{name:?}"
+            );
+        }
+        let fine = ShellCommand::new(&batch)
+            .arg("--model")
+            .arg("a b-1.5:c/d=e");
+        assert!(fine.to_builder().is_ok());
+        // Other programs take any argument.
+        let other = ShellCommand::new(dir.join("woop-test-batch.exe")).arg("a&b");
+        assert!(other.to_builder().is_ok());
     }
 
     #[test]
