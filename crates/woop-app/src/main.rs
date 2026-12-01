@@ -27,6 +27,7 @@ mod shell_history;
 mod sidebar;
 mod specs;
 mod syntax;
+mod tabs;
 mod theme;
 mod titlebar;
 mod ui;
@@ -50,6 +51,7 @@ use history::History;
 use keys::{Direction, KeyAction, WorkspaceAction};
 use palette::{Command, Outcome, Palette as CommandPalette};
 use pane::{Pane, PaneCommand, PaneId};
+use tabs::{Removed, SessionKind, Tab, Tabs};
 use theme::Palette;
 use view::Metrics;
 use woop_config::Config;
@@ -231,35 +233,6 @@ const MAX_FONT_NAMES: usize = 32;
 /// How often the configuration file is checked for changes (ADR 0020).
 const CONFIG_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The layout of one tab's panes, and which one has the focus.
-struct Tab {
-    /// Stable identifier, so each tab keeps its own widget state: the pane
-    /// grids of different tabs number their panes alike.
-    id: u64,
-    grid: pane_grid::State<PaneId>,
-    focus: pane_grid::Pane,
-    /// What the session runs: a shell, or a command-line agent (ADR 0031).
-    kind: SessionKind,
-    /// The name the user gave it.
-    name: Option<String>,
-}
-
-/// What a session runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SessionKind {
-    /// The user's shell.
-    Terminal,
-    /// A command-line agent.
-    Agent {
-        /// The agent's name, from its preset.
-        name: String,
-        /// When it started, for how long it has run.
-        started: std::time::Instant,
-        /// The directory it started in, as shown.
-        directory: Option<String>,
-    },
-}
-
 /// An open search.
 struct Search {
     /// The pane searched.
@@ -336,9 +309,7 @@ struct Woop {
     /// listener runs.
     output: Option<UnboundedSender<PaneId>>,
     panes: HashMap<PaneId, Pane>,
-    tabs: Vec<Tab>,
-    /// Index of the tab shown.
-    active: usize,
+    tabs: Tabs,
     next_id: PaneId,
     /// Commands submitted from any pane's editor.
     history: History,
@@ -452,8 +423,7 @@ impl Woop {
         let mut woop = Self {
             output: None,
             panes: HashMap::new(),
-            tabs: Vec::new(),
-            active: 0,
+            tabs: Tabs::default(),
             next_id: 0,
             history: History::default(),
             histories_read: Vec::new(),
@@ -611,7 +581,7 @@ impl Woop {
         }
         // Whatever changed the shown tab, its panes are drawn next, from an
         // up-to-date snapshot.
-        if let Some(tab) = self.tabs.get(self.active) {
+        if let Some(tab) = self.tabs.shown() {
             for (_, id) in tab.grid.iter() {
                 if let Some(pane) = self.panes.get_mut(id) {
                     pane.show();
@@ -781,7 +751,7 @@ impl Woop {
         if self.panes.get(&id).and_then(Pane::activity).is_none() {
             return Task::none();
         }
-        if !self.tabs.iter().any(|tab| tab.id == id) {
+        if self.tabs.index_of(id).is_none() {
             return Task::none();
         }
         self.command_palette = None;
@@ -813,7 +783,7 @@ impl Woop {
             .iter()
             .map(|tab| self.needs_attention(tab, now))
             .collect();
-        match next_asking(&asks, self.active) {
+        match next_asking(&asks, self.tabs.active()) {
             Some(index) => {
                 // The agent, not a shell it is split with.
                 let agent = self.tabs[index].id;
@@ -1032,8 +1002,8 @@ impl Woop {
             .iter()
             .map(|tab| tab.kind == SessionKind::Terminal)
             .collect();
-        state.active = remembered_active(&kept, self.active);
-        for tab in &self.tabs {
+        state.active = remembered_active(&kept, self.tabs.active());
+        for tab in self.tabs.iter() {
             if tab.kind != SessionKind::Terminal {
                 continue;
             }
@@ -1118,9 +1088,6 @@ impl Woop {
                 .iter()
                 .rposition(before)
                 .map_or(0, |last| last + 1);
-            if !self.tabs.is_empty() && index <= self.active {
-                self.active += 1;
-            }
             self.opened_from.insert(id, place);
             self.tabs.insert(
                 index,
@@ -1281,7 +1248,7 @@ impl Woop {
             return Task::none();
         };
         // The session may have ended, or moved, while its menu was open.
-        let Some(index) = self.tabs.iter().position(|tab| tab.id == menu.tab) else {
+        let Some(index) = self.tabs.index_of(menu.tab) else {
             return self.focus_current();
         };
         self.pending_close = None;
@@ -1291,7 +1258,7 @@ impl Woop {
                 Task::none()
             }
             A::NewHere | A::SplitRight | A::SplitDown => {
-                self.active = index;
+                self.tabs.show(index);
                 match action {
                     A::NewHere => self.new_tab(),
                     A::SplitRight => self.split(pane_grid::Axis::Vertical),
@@ -1302,16 +1269,11 @@ impl Woop {
                 let entries = self.sidebar_entries();
                 if let Some(other) = sidebar::neighbour(&entries, index, action == A::MoveDown) {
                     self.tabs.swap(index, other);
-                    if self.active == index {
-                        self.active = other;
-                    } else if self.active == other {
-                        self.active = index;
-                    }
                 }
                 self.focus_current()
             }
             A::Close => {
-                let panes: Vec<PaneId> = self.tabs[index].grid.iter().map(|(_, &id)| id).collect();
+                let panes: Vec<PaneId> = self.tabs[index].panes().collect();
                 let running = panes
                     .iter()
                     .filter_map(|id| self.panes.get(id))
@@ -1359,7 +1321,7 @@ impl Woop {
     /// Keeps the name typed; an empty one gives the session its own back.
     fn rename_done(&mut self) -> Task<Message> {
         if let Some((id, name)) = self.renaming.take()
-            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+            && let Some(tab) = self.tabs.get_mut(id)
         {
             let name = name.trim();
             tab.name = (!name.is_empty()).then(|| name.to_owned());
@@ -1369,9 +1331,7 @@ impl Woop {
 
     /// The panes of the shown tab.
     fn shown_panes(&self) -> impl Iterator<Item = PaneId> + '_ {
-        self.tab()
-            .into_iter()
-            .flat_map(|tab| tab.grid.iter().map(|(_, &id)| id))
+        self.tabs.shown().into_iter().flat_map(Tab::panes)
     }
 
     /// Shapes some more of the symbols that wait in the shown panes.
@@ -1386,8 +1346,7 @@ impl Woop {
 
     /// Whether pane `id` is in the shown tab.
     fn is_shown(&self, id: PaneId) -> bool {
-        self.tab()
-            .is_some_and(|tab| tab.grid.iter().any(|(_, &pane)| pane == id))
+        self.tabs.shows(id)
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1473,18 +1432,18 @@ impl Woop {
                 }
             }
             Message::PaneResized(event) => {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(tab) = self.tabs.shown_mut() {
                     tab.grid.resize(event.split, event.ratio);
                 }
             }
             // Sessions may have ended or moved since it was drawn: the one
             // that was clicked, or none.
             Message::SelectTab(id) => {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                if let Some(index) = self.tabs.index_of(id) {
                     self.settings = None;
                     // The close request was for a pane no longer shown.
                     self.pending_close = None;
-                    self.active = index;
+                    self.tabs.show(index);
                     return self.focus_current();
                 }
             }
@@ -1646,7 +1605,7 @@ impl Woop {
             Message::SessionMenu(id, place) => {
                 self.close_search();
                 self.settings = None;
-                if self.tabs.iter().any(|tab| tab.id == id) && !self.takes_keys() {
+                if self.tabs.index_of(id).is_some() && !self.takes_keys() {
                     self.session_menu = Some(SessionMenu {
                         tab: id,
                         place,
@@ -1758,7 +1717,7 @@ impl Woop {
             self.agent_error.clone(),
             self.renaming
                 .as_ref()
-                .filter(|(id, _)| !self.tabs.iter().any(|tab| tab.id == *id))
+                .filter(|(id, _)| self.tabs.index_of(*id).is_none())
                 .map(|_| "The session that was being renamed ended: press Escape".to_owned()),
             self.focused()
                 .and_then(|id| self.panes.get(&id)?.hidden_notice())
@@ -1767,7 +1726,11 @@ impl Woop {
         let style = ui::Style::from(palette);
         for notice in notices.into_iter().flatten() {
             // One line; a long message is cut at the panel's edge.
-            let message = ui::label(notice.replace('\n', "  "), ui::TEXT, style.warning);
+            let message = ui::label(
+                glyphs::drawable_line(&notice, ui::font()),
+                ui::TEXT,
+                style.warning,
+            );
             let banner = container(message)
                 .width(Length::Fill)
                 .padding([8.0, 12.0])
@@ -2040,7 +2003,7 @@ impl Woop {
                 Task::none()
             }
             Command::RenameSession => {
-                self.rename(self.active);
+                self.rename(self.tabs.active());
                 Task::none()
             }
             Command::ReloadConfig => {
@@ -2267,7 +2230,7 @@ impl Woop {
             .iter()
             .enumerate()
             .map(|(index, tab)| {
-                let pane = tab.grid.get(tab.focus).and_then(|id| self.panes.get(id));
+                let pane = tab.focused().and_then(|id| self.panes.get(&id));
                 // Programs choose these texts (ADR 0034).
                 let font = ui::font();
                 // The agent runs in the tab's first pane. Once it exits, what
@@ -2326,7 +2289,7 @@ impl Woop {
                         .map(|command| glyphs::drawable_text(command, font)),
                     project: project.map(|project| glyphs::drawable_name(project, font)),
                     status: pane.map_or(sidebar::Status::Idle, Pane::status),
-                    active: index == self.active,
+                    active: index == self.tabs.active(),
                     agent,
                 }
             })
@@ -2334,13 +2297,12 @@ impl Woop {
     }
 
     fn tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.active)
+        self.tabs.shown()
     }
 
     /// The pane with the keyboard focus.
     fn focused(&self) -> Option<PaneId> {
-        let tab = self.tab()?;
-        tab.grid.get(tab.focus).copied()
+        self.tabs.focused()
     }
 
     /// Gives the keyboard to the focused pane's editor, if it is active.
@@ -2353,12 +2315,7 @@ impl Woop {
 
     /// Moves the focus to pane `id` of the shown tab.
     fn focus_pane(&mut self, id: PaneId) -> Task<Message> {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return Task::none();
-        };
-        if let Some((&handle, _)) = tab.grid.iter().find(|&(_, &pane)| pane == id) {
-            tab.focus = handle;
-        }
+        self.tabs.focus(id);
         self.focus_current()
     }
 
@@ -2386,31 +2343,19 @@ impl Woop {
                 self.close_pane(id)
             }
             WorkspaceAction::NextTab | WorkspaceAction::PreviousTab => {
-                let count = self.tabs.len();
-                if count > 1 {
-                    self.active = if action == WorkspaceAction::NextTab {
-                        (self.active + 1) % count
-                    } else {
-                        (self.active + count - 1) % count
-                    };
-                }
+                self.tabs.step(action == WorkspaceAction::NextTab);
                 self.focus_current()
             }
             WorkspaceAction::SplitRight => self.split(pane_grid::Axis::Vertical),
             WorkspaceAction::SplitDown => self.split(pane_grid::Axis::Horizontal),
             WorkspaceAction::Focus(direction) => {
-                let Some(tab) = self.tabs.get_mut(self.active) else {
-                    return Task::none();
-                };
                 let direction = match direction {
                     Direction::Left => pane_grid::Direction::Left,
                     Direction::Right => pane_grid::Direction::Right,
                     Direction::Up => pane_grid::Direction::Up,
                     Direction::Down => pane_grid::Direction::Down,
                 };
-                if let Some(next) = tab.grid.adjacent(tab.focus, direction) {
-                    tab.focus = next;
-                }
+                self.tabs.move_focus(direction);
                 self.focus_current()
             }
         }
@@ -2620,22 +2565,15 @@ impl Woop {
         );
         pane.follow_activity();
         self.panes.insert(id, pane);
-        let (grid, focus) = pane_grid::State::new(id);
-        self.tabs.push(Tab {
-            id,
-            grid,
-            focus,
-            name: None,
-            kind: SessionKind::Agent {
-                name: agent.name,
-                started: std::time::Instant::now(),
-                directory: directory
-                    .as_deref()
-                    .and_then(|directory| directory.file_name())
-                    .map(|name| name.to_string_lossy().into_owned()),
-            },
-        });
-        self.active = self.tabs.len() - 1;
+        let kind = SessionKind::Agent {
+            name: agent.name,
+            started: std::time::Instant::now(),
+            directory: directory
+                .as_deref()
+                .and_then(|directory| directory.file_name())
+                .map(|name| name.to_string_lossy().into_owned()),
+        };
+        self.tabs.push(Tab::new(id, kind));
         self.focus_current()
     }
 
@@ -2675,17 +2613,7 @@ impl Woop {
                 Task::none()
             };
         };
-        let (grid, focus) = pane_grid::State::new(id);
-        // Pane ids are never reused, so the first pane's id also identifies
-        // the tab.
-        self.tabs.push(Tab {
-            id,
-            grid,
-            focus,
-            kind: SessionKind::Terminal,
-            name: None,
-        });
-        self.active = self.tabs.len() - 1;
+        self.tabs.push(Tab::new(id, SessionKind::Terminal));
         Task::batch([read, self.focus_current()])
     }
 
@@ -2693,12 +2621,7 @@ impl Woop {
         let Some((id, read)) = self.spawn_pane() else {
             return Task::none();
         };
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return read;
-        };
-        if let Some((handle, _)) = tab.grid.split(axis, tab.focus, id) {
-            tab.focus = handle;
-        }
+        self.tabs.split(axis, id);
         Task::batch([read, self.focus_current()])
     }
 
@@ -2729,40 +2652,17 @@ impl Woop {
     fn close_pane(&mut self, id: PaneId) -> Task<Message> {
         self.pending_close = None;
         self.panes.remove(&id);
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.grid.iter().any(|(_, &pane)| pane == id))
-        else {
-            return Task::none();
-        };
-        let tab = &mut self.tabs[index];
-        let handle = tab
-            .grid
-            .iter()
-            .find(|&(_, &pane)| pane == id)
-            .map(|(&handle, _)| handle);
-        match handle.and_then(|handle| tab.grid.close(handle)) {
-            Some((_, sibling)) => {
-                if Some(tab.focus) == handle {
-                    tab.focus = sibling;
-                }
+        match self.tabs.remove(id) {
+            Removed::Nothing => return Task::none(),
+            Removed::Pane => {}
+            Removed::Tab if self.is_over() => {
+                self.remember();
+                self.keeper.finish();
+                return iced::exit();
             }
-            // The last pane of the tab.
-            None => {
-                self.tabs.remove(index);
-                // Others may still be opened.
-                if self.tabs.is_empty() && !self.is_over() {
-                    self.active = 0;
-                    return Task::none();
-                }
-                if self.is_over() {
-                    self.remember();
-                    self.keeper.finish();
-                    return iced::exit();
-                }
-                self.active = active_after_closing(self.active, index);
-            }
+            // Others are still to be opened.
+            Removed::Tab if self.tabs.is_empty() => return Task::none(),
+            Removed::Tab => {}
         }
         self.focus_current()
     }
@@ -2918,17 +2818,6 @@ fn rename_key_press(event: keyboard::Event) -> Option<Message> {
             Some(Message::RenameKey(key, text.map(|text| text.to_string())))
         }
         _ => None,
-    }
-}
-
-/// The index of the shown tab after tab `closed` is removed, when tab
-/// `active` was shown: the same tab if another closed, the one before it if
-/// it closed itself (or the new first tab).
-fn active_after_closing(active: usize, closed: usize) -> usize {
-    if active >= closed && active > 0 {
-        active - 1
-    } else {
-        active
     }
 }
 
@@ -3237,7 +3126,7 @@ mod tests {
             kind,
             name,
         });
-        woop.active = 1;
+        woop.tabs.show(1);
         woop
     }
 
@@ -3245,14 +3134,14 @@ mod tests {
     fn a_clicked_notification_focuses_its_agent_and_never_a_shell() {
         let mut woop = agent_beside_a_shell();
         drop(woop.update(Message::Notified(0)));
-        assert_eq!((woop.active, woop.focused()), (0, Some(0)));
+        assert_eq!((woop.tabs.active(), woop.focused()), (0, Some(0)));
 
         // The agent ended; what is left of its tab is a shell.
         let mut woop = agent_beside_a_shell();
         woop.panes.remove(&0);
         woop.settings = Some(settings::Settings::new(&woop.config));
         drop(woop.update(Message::Notified(0)));
-        assert_eq!((woop.active, woop.focused()), (1, Some(2)));
+        assert_eq!((woop.tabs.active(), woop.focused()), (1, Some(2)));
         assert!(woop.settings.is_some(), "nothing is closed for it");
     }
 
@@ -3263,7 +3152,7 @@ mod tests {
             agent.ask();
         }
         drop(woop.next_attention());
-        assert_eq!((woop.active, woop.focused()), (0, Some(0)));
+        assert_eq!((woop.tabs.active(), woop.focused()), (0, Some(0)));
     }
 
     #[test]
@@ -3426,7 +3315,7 @@ mod tests {
         // Another one is shown.
         let mut woop = agent_beside_a_shell();
         ask(&mut woop);
-        woop.active = 0;
+        woop.tabs.show(0);
         drop(woop.update(Message::PasteConfirm));
         for id in 0..3 {
             assert!(woop.panes[&id].written_for_tests().is_empty());
@@ -3831,11 +3720,14 @@ mod tests {
         };
         let mut woop = open(2);
         // The one that was shown comes first, and nothing is remembered yet.
-        assert_eq!((names(&woop), woop.active), (vec!["c".to_owned()], 0));
+        assert_eq!(
+            (names(&woop), woop.tabs.active()),
+            (vec!["c".to_owned()], 0)
+        );
         let mut opened = Vec::new();
         while !woop.to_open.is_empty() {
             drop(woop.update(Message::RestoreNext));
-            assert_eq!(woop.tabs[woop.active].name.as_deref(), Some("c"));
+            assert_eq!(woop.tabs[woop.tabs.active()].name.as_deref(), Some("c"));
             opened.push(names(&woop).concat());
         }
         assert_eq!(opened, ["ac", "abc", "abcd"]);
@@ -3935,7 +3827,7 @@ mod tests {
     fn every_kind_of_typing_is_dropped_after_a_session_ends_but_not_shortcuts() {
         use iced::widget::text_editor::{Action, Edit};
         let mut woop = agent_beside_a_shell();
-        woop.active = 0;
+        woop.tabs.show(0);
         drop(woop.focus_pane(0));
         drop(woop.ended(0));
         let now = std::time::Instant::now();
@@ -4012,7 +3904,7 @@ mod tests {
         // A session that ends: Enter only if it is down.
         for down in [true, false] {
             let mut woop = agent_beside_a_shell();
-            woop.active = 0;
+            woop.tabs.show(0);
             drop(woop.focus_pane(0));
             drop(woop.update(Message::KeyPressed(Named::Enter)));
             if !down {
@@ -4031,7 +3923,7 @@ mod tests {
         let typed = || Message::Pane(1, pane::Message::Key(KeyAction::Input(b"y".to_vec())));
         // The agent had the focus, and ended by itself.
         let mut woop = agent_beside_a_shell();
-        woop.active = 0;
+        woop.tabs.show(0);
         drop(woop.focus_pane(0));
         drop(woop.ended(0));
         drop(woop.update(Message::Frame));
@@ -4065,14 +3957,16 @@ mod tests {
     fn a_click_shows_the_session_that_was_clicked_or_none() {
         // The first tab ended after the sidebar was drawn.
         let mut woop = agent_beside_a_shell();
-        woop.tabs.remove(0);
-        woop.active = 0;
+        for pane in [0, 1] {
+            woop.tabs.remove(pane);
+        }
+        woop.tabs.show(0);
         drop(woop.update(Message::SelectTab(2)));
         assert_eq!(woop.focused(), Some(2));
         // It was the one clicked: nothing is shown in its place.
         let mut woop = agent_beside_a_shell();
-        woop.tabs.remove(1);
-        woop.active = 0;
+        woop.tabs.remove(2);
+        woop.tabs.show(0);
         woop.settings = Some(settings::Settings::new(&woop.config));
         drop(woop.update(Message::SelectTab(2)));
         assert!(woop.settings.is_some());
@@ -4261,18 +4155,5 @@ mod tests {
             Err::<(), _>("broken")
         });
         assert_eq!(error, None, "only the configured shell is reported");
-    }
-
-    #[test]
-    fn closing_a_tab_keeps_the_shown_one() {
-        // Tabs 0..=3, tab 2 shown.
-        assert_eq!(active_after_closing(2, 0), 1, "one before it closed");
-        assert_eq!(active_after_closing(2, 3), 2, "one after it closed");
-        assert_eq!(active_after_closing(2, 2), 1, "it closed: the previous one");
-        assert_eq!(
-            active_after_closing(0, 0),
-            0,
-            "the first closed: the new first"
-        );
     }
 }

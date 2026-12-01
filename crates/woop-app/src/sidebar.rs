@@ -354,7 +354,8 @@ pub fn view<'a>(
         }
         for (index, agent) in agents.iter().enumerate() {
             let start = Message::NewAgent(search, index);
-            menu = menu.push(action(Icon::Agent, &agent.name, start, false));
+            let name = crate::glyphs::drawable_name(&agent.name, ui::font());
+            menu = menu.push(action(Icon::Agent, &name, start, false));
         }
         bottom = bottom.push(
             container(menu)

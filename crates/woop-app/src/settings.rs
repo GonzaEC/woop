@@ -357,7 +357,7 @@ pub fn view<'a>(
     if let Some(error) = &settings.error {
         // May quote the file; the configuration cleans what it quotes.
         page = page.push(ui::label(
-            error.replace('\n', "  "),
+            glyphs::drawable_line(error, ui::font()),
             ui::TEXT,
             style.failure,
         ));
@@ -634,8 +634,16 @@ fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Eleme
             args: agent.args.clone(),
         });
         let words = column![
-            ui::label(agent.name.clone(), ui::TEXT, style.text),
-            ui::label(command, ui::SMALL, style.muted)
+            ui::label(
+                glyphs::drawable_name(&agent.name, ui::font()),
+                ui::TEXT,
+                style.text
+            ),
+            ui::label(
+                glyphs::drawable_line(&command, ui::font()),
+                ui::SMALL,
+                style.muted
+            )
         ]
         .spacing(1);
         list = list.push(

@@ -34,9 +34,8 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 4. Tests and upkeep
 
-- [ ] End-to-end tests for fish, and for PowerShell 7 with a profile that defines its own prompt.
-- [ ] The window's bookkeeping of tabs, focus, close requests and overlays moves into a type of its own, tested without starting sessions.
-- [ ] Every text of the window that programs choose is shaped within the budget (ADR 0034).
+- [ ] fish in CI: its end-to-end tests are written, and run where it is installed; installing it there changes a workflow (*decide*).
+- [x] Done: end-to-end tests of PowerShell 7, the bookkeeping of tabs and focus in a type of its own, and the budget for symbols in every text that comes from outside.
 
 ### 5. Release
 
