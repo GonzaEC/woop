@@ -85,6 +85,7 @@ Security, tests and performance come before new features ([ADR 0012](adr/0012-se
   - A notice that appears or goes rebuilds the panes' widgets, which loses a drag in progress. Actions of a block work where they are not drawn, if the output moved under a still pointer, and cover narrow panes.
   - Search, renaming and menus take no input method. A match that wraps onto the next row is not found.
   - Editing a shell whose arguments hold quotes rewrites them. While a session is renamed and it ends, nothing says so. Cargo configuration in folders above the repository still applies to the installer.
+  - `,`, `;` and `=` split the arguments of batch files. The searches for agents and for remembered directories leave a thread stuck for each question to a drive that does not answer.
   - The time a pump takes is for each session, so many that flood at once add up (1 ms for each hidden one). Repeating a character (`CSI b`) costs up to 65,535 cells for a few bytes, so one piece of output can take tens of milliseconds.
 
 

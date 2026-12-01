@@ -442,10 +442,9 @@ proptest! {
         prop_assert_eq!(command.last(), Some(&b'\r'));
         let body = &command[..command.len() - 1];
         if !body.is_empty() {
-            // Outside a paste, a tab would ask the shell to complete.
-            let text = if mode.bracketed_paste { text.clone() } else { text.replace('\t', "    ") };
-            prop_assert_eq!(body, &input::encode_paste(&text, mode)[..]);
-            prop_assert!(mode.bracketed_paste || !body.contains(&b'\t'));
+            // A tab would ask the shell to complete, whatever the mode says.
+            prop_assert_eq!(body, &input::encode_paste(&text.replace('\t', "    "), mode)[..]);
+            prop_assert!(!body.contains(&b'\t'));
         }
         if let Some(line) = input::encode_text_for_line(&text, mode) {
             prop_assert!(!line.contains(&b'\r') && !line.contains(&b'\n'));

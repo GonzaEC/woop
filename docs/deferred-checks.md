@@ -14,13 +14,13 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending reviews and measurements
 
-- A security review of ADR 0044: arguments of batch files, the Enter that is held, and the tabs of commands.
 - Before each release: newer versions of `cargo-deny`, which nothing proposes (ADR 0045).
-- A security review of ADR 0046: how programs are found and started.
+- A security review of the fixes of ADR 0047.
 - Contrast of secondary text in each theme.
 
 ## Pending manual tests
 
+- Typing while a session ends by itself, and Escape held on each panel. A shell or agent that is an alias of the system's store, and one that is a batch file.
 - A network drive that does not answer: opening a session in it, with it in `PATH`, and the folder picker.
 - Holding Enter when choosing in the palette, in the list of commands and after a name: nothing written in the editor runs, and Enter works again once released.
 - The Completions page of the settings: reading the files again after changing one, and copying the folder's path.

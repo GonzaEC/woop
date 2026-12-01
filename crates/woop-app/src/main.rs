@@ -156,8 +156,12 @@ pub enum Message {
     SettingsClicked,
     /// Something happened in the settings.
     Settings(settings::Event),
-    /// Enter was released, or pressed anew.
-    EnterReleased,
+    /// A key that may be held was released.
+    KeyReleased(keyboard::key::Named),
+    /// A key that may be held was pressed.
+    KeyPressed(keyboard::key::Named),
+    /// Escape was pressed while the session's menu is open.
+    SessionMenuEscape,
     /// Time to draw the next step of a movement.
     Frame,
     /// The window got or lost the focus.
@@ -248,6 +252,10 @@ struct SessionMenu {
     confirm: bool,
 }
 
+/// How long no key reaches a pane after the one that was typed into ended by
+/// itself.
+const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+
 struct Woop {
     /// Sends a pane's id when its session has output; set once the
     /// listener runs.
@@ -318,9 +326,13 @@ struct Woop {
     session_menu: Option<SessionMenu>,
     /// The sessions that need the user, and those announced.
     asking: notify::Announcer,
-    /// Enter closed a panel and is still held: until it is released it
-    /// reaches no pane, where it would run what is written.
-    enter_held: bool,
+    /// Keys that may be held and are down.
+    down: Vec<keyboard::key::Named>,
+    /// Keys that closed a panel and are still held.
+    held: Vec<keyboard::key::Named>,
+    /// The session that was typed into ended: until then no key reaches
+    /// the one that is shown in its place.
+    quiet_until: Option<std::time::Instant>,
     /// Where the programs of sessions are.
     programs: programs::Programs,
     /// Where clicks on notifications are sent.
@@ -379,7 +391,9 @@ impl Woop {
             sidebar_scrolled: 0.0,
             session_menu: None,
             asking: notify::Announcer::default(),
-            enter_held: false,
+            down: Vec::new(),
+            held: Vec::new(),
+            quiet_until: None,
             programs: programs::Programs::default(),
             notified: None,
             agents: Vec::new(),
@@ -486,17 +500,40 @@ impl Woop {
         Task::batch([task, self.follow_attention()])
     }
 
-    /// Whether `message` is the Enter that closed a panel, still held.
-    fn drops_enter(&self, message: &Message) -> bool {
-        let enter = keyboard::Key::Named(keyboard::key::Named::Enter);
-        self.enter_held
-            && match message {
-                Message::Pane(_, pane::Message::EditorPress(press)) => press.key == enter,
-                Message::Pane(_, pane::Message::Key(KeyAction::Input(bytes))) => {
-                    matches!(bytes.as_slice(), b"\r" | b"\n" | b"\r\n")
-                }
-                _ => false,
+    /// Whether `message` is a key that must reach no pane: the one that
+    /// closed a panel, still held, or any soon after the session that was
+    /// typed into ended by itself.
+    fn drops_key(&self, message: &Message, now: std::time::Instant) -> bool {
+        use keyboard::key::Named;
+        let quiet = self.quiet_until.is_some_and(|until| now < until);
+        match message {
+            Message::Pane(_, pane::Message::EditorPress(press)) => {
+                let held = match press.key {
+                    keyboard::Key::Named(key) => self.held.contains(&key),
+                    _ => false,
+                };
+                quiet || held
             }
+            Message::Pane(_, pane::Message::Key(KeyAction::Input(bytes))) => {
+                // As each mode and modifier encodes them.
+                let key = match bytes.as_slice() {
+                    b"\r" | b"\n" | b"\r\n" | b"\x1b\r" | b"\x1b\n" => Some(Named::Enter),
+                    b"\x1b" | b"\x1b\x1b" => Some(Named::Escape),
+                    _ => None,
+                };
+                quiet || key.is_some_and(|key| self.held.contains(&key))
+            }
+            Message::Pane(_, pane::Message::Key(_)) => quiet,
+            _ => false,
+        }
+    }
+
+    /// Until `key`, which closed a panel, is released it reaches no pane:
+    /// held down, it would go on into what is under the panel.
+    fn hold(&mut self, key: keyboard::key::Named) {
+        if !self.held.contains(&key) {
+            self.held.push(key);
+        }
     }
 
     /// Whether something takes every key, so none may reach a pane.
@@ -692,6 +729,7 @@ impl Woop {
         };
         match key {
             keyboard::Key::Named(Named::Escape) => {
+                self.hold(Named::Escape);
                 self.close_search();
                 return self.focus_current();
             }
@@ -968,9 +1006,15 @@ impl Woop {
         let Some(settings) = &mut self.settings else {
             return Task::none();
         };
+        let escaped = matches!(event, settings::Event::Key(..));
         match settings.update(event, &self.config) {
             settings::Outcome::Stay => Task::none(),
-            settings::Outcome::Close => self.toggle_settings(),
+            settings::Outcome::Close => {
+                if escaped {
+                    self.hold(keyboard::key::Named::Escape);
+                }
+                self.toggle_settings()
+            }
             settings::Outcome::ReadSpecs => self.load_specs(),
             settings::Outcome::CopySpecsPath => match woop_config::spec::user_dir() {
                 Some(path) => iced::clipboard::write(path.display().to_string()),
@@ -1080,11 +1124,12 @@ impl Woop {
         match sidebar::edit_name(name, key, text) {
             sidebar::Edit::Go => Task::none(),
             sidebar::Edit::Cancel => {
+                self.hold(keyboard::key::Named::Escape);
                 self.renaming = None;
                 self.focus_current()
             }
             sidebar::Edit::Done => {
-                self.enter_held = true;
+                self.hold(keyboard::key::Named::Enter);
                 self.rename_done()
             }
         }
@@ -1125,7 +1170,7 @@ impl Woop {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        if self.drops_enter(&message) {
+        if self.drops_key(&message, std::time::Instant::now()) {
             return Task::none();
         }
         match message {
@@ -1145,7 +1190,7 @@ impl Woop {
                     .map(move |m| Message::Pane(id, m));
                 // A pane closes when its shell exits.
                 if pane.is_closed() {
-                    return Task::batch([task, self.close_pane(id)]);
+                    return Task::batch([task, self.ended(id)]);
                 }
                 return task;
             }
@@ -1220,6 +1265,7 @@ impl Woop {
                 // The palette's own shortcut closes it again.
                 let toggle = keys::key_press(&key, modifiers, None, &self.idle_key_context())
                     == Some(KeyAction::Workspace(WorkspaceAction::CommandPalette));
+                let escaped = key == keyboard::Key::Named(keyboard::key::Named::Escape);
                 let Some(palette) = &mut self.command_palette else {
                     return Task::none();
                 };
@@ -1230,9 +1276,14 @@ impl Woop {
                 };
                 match outcome {
                     Outcome::Stay => {}
-                    Outcome::Close => return self.close_palette(),
+                    Outcome::Close => {
+                        if escaped {
+                            self.hold(keyboard::key::Named::Escape);
+                        }
+                        return self.close_palette();
+                    }
                     Outcome::Run(command) => {
-                        self.enter_held = true;
+                        self.hold(keyboard::key::Named::Enter);
                         return self.run_command(command);
                     }
                 }
@@ -1309,12 +1360,26 @@ impl Woop {
             }
             Message::SettingsClicked => return self.toggle_settings(),
             Message::Settings(event) => return self.settings_event(event),
-            Message::EnterReleased => self.enter_held = false,
+            Message::KeyPressed(key) => {
+                if !self.down.contains(&key) {
+                    self.down.push(key);
+                }
+            }
+            Message::KeyReleased(key) => {
+                self.held.retain(|&held| held != key);
+                self.down.retain(|&down| down != key);
+            }
+            Message::SessionMenuEscape => {
+                self.hold(keyboard::key::Named::Escape);
+                self.session_menu = None;
+                return self.focus_current();
+            }
             Message::Frame => {}
             Message::WindowFocused(focused) => {
                 self.window_focused = focused;
                 // Released elsewhere, nothing says so.
-                self.enter_held = false;
+                self.held.clear();
+                self.down.clear();
             }
             Message::SessionMenu(id, place) => {
                 self.close_search();
@@ -1412,7 +1477,13 @@ impl Woop {
                 format!("Configuration not applied, the previous settings stay: {error}")
             }),
             self.shell_error.as_ref().map(|error| {
-                format!("The configured shell could not start, the default shell is used: {error}")
+                if self.config.shell.is_some() {
+                    format!(
+                        "The configured shell could not start, the default shell is used: {error}"
+                    )
+                } else {
+                    format!("The system's own shell is used: {error}")
+                }
             }),
             self.spec_error
                 .as_ref()
@@ -1535,6 +1606,8 @@ impl Woop {
         let mut subscriptions = vec![
             Subscription::run(output_listener),
             Subscription::run(notify_listener),
+            // Always: a release may come with the press that closes a panel.
+            iced::event::listen_with(key_changed),
             Subscription::run(config_listener),
             iced::window::events().filter_map(window_focus),
         ];
@@ -1561,9 +1634,6 @@ impl Woop {
         }
         if self.block_list.is_some() {
             subscriptions.push(keyboard::listen().filter_map(blocks_key_press));
-        }
-        if self.enter_held {
-            subscriptions.push(iced::event::listen_with(enter_released));
         }
         // Only while the shown panes have symbols to shape.
         if self
@@ -1823,9 +1893,12 @@ impl Woop {
         }
         match list.key(key, modifiers, text) {
             blocklist::Outcome::Stay => Task::none(),
-            blocklist::Outcome::Close => self.close_blocks(None),
+            blocklist::Outcome::Close => {
+                self.hold(keyboard::key::Named::Escape);
+                self.close_blocks(None)
+            }
             blocklist::Outcome::Go(id) => {
-                self.enter_held = true;
+                self.hold(keyboard::key::Named::Enter);
                 self.close_blocks(Some(id))
             }
         }
@@ -2048,10 +2121,12 @@ impl Woop {
                 })
         });
         let mut shell = None;
-        let default = self.programs.default_shell();
+        let (default, missing) = self.programs.default_shell();
         let programs = &mut self.programs;
+        let mut tried = Vec::new();
         let (started, shell_error) = start_shell(configured, default, |command| {
             let command = programs.resolve(command)?;
+            tried.push(command.program.clone());
             // The last command tried is the one that runs.
             shell = shell_integration::Shell::detect(&command.program);
             let command = match &directory {
@@ -2061,12 +2136,21 @@ impl Woop {
             shell_integration::spawn(command, size, notify.clone())
                 .map_err(|error| error.to_string())
         });
-        if shell_error.is_some() {
-            self.programs.forget();
+        // Looked for again the next time, in case they moved.
+        let failed = if started.is_ok() {
+            tried.len() - 1
+        } else {
+            tried.len()
+        };
+        for program in &tried[..failed] {
+            self.programs.forget_one(program);
         }
-        if self.config.shell.is_some() {
-            self.shell_error = shell_error;
-        }
+        // The one that is missing matters only if it is the one to use.
+        self.shell_error = match shell_error {
+            Some(error) => Some(error),
+            None if self.config.shell.is_none() => missing,
+            None => None,
+        };
         match started {
             Ok(session) => {
                 self.panes.insert(
@@ -2085,7 +2169,6 @@ impl Woop {
             }
             Err(error) => {
                 eprintln!("woop: failed to start the shell: {error}");
-                self.programs.forget();
                 None
             }
         }
@@ -2181,7 +2264,8 @@ impl Woop {
             Ok(session) => session,
             Err(error) => {
                 self.agent_error = Some(format!("{} could not start: {error}", agent.name));
-                return Task::none();
+                // It may have moved.
+                return self.find_agents();
             }
         };
         self.agent_error = None;
@@ -2273,6 +2357,20 @@ impl Woop {
             tab.focus = handle;
         }
         Task::batch([read, self.focus_current()])
+    }
+
+    /// Pane `id` ended by itself. If it was typed into, what is being typed
+    /// is not for the one that is shown in its place.
+    fn ended(&mut self, id: PaneId) -> Task<Message> {
+        let typed_into = self.focused() == Some(id);
+        let task = self.close_pane(id);
+        if typed_into {
+            self.quiet_until = Some(std::time::Instant::now() + QUIET);
+            for key in self.down.clone() {
+                self.hold(key);
+            }
+        }
+        task
     }
 
     /// Closes pane `id`, ending its session. Its tab closes with its last
@@ -2425,7 +2523,7 @@ fn menu_key_press(event: keyboard::Event) -> Option<Message> {
         keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             ..
-        } => Some(Message::SessionMenuClose),
+        } => Some(Message::SessionMenuEscape),
         _ => None,
     }
 }
@@ -2595,20 +2693,23 @@ fn palette_key(event: keyboard::Event) -> Option<Message> {
     }
 }
 
-/// Enter was released, or pressed anew.
-fn enter_released(
+/// A key that may be held was pressed or released.
+fn key_changed(
     event: iced::Event,
     _status: iced::event::Status,
     _window: iced::window::Id,
 ) -> Option<Message> {
-    let enter = keyboard::Key::Named(keyboard::key::Named::Enter);
+    use keyboard::key::Named;
     match event {
-        iced::Event::Keyboard(
-            keyboard::Event::KeyReleased { key, .. }
-            | keyboard::Event::KeyPressed {
-                key, repeat: false, ..
-            },
-        ) if key == enter => Some(Message::EnterReleased),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased {
+            key: keyboard::Key::Named(key @ (Named::Enter | Named::Escape)),
+            ..
+        }) => Some(Message::KeyReleased(key)),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(key @ (Named::Enter | Named::Escape)),
+            repeat: false,
+            ..
+        }) => Some(Message::KeyPressed(key)),
         _ => None,
     }
 }
@@ -2802,47 +2903,135 @@ mod tests {
     }
 
     #[test]
-    fn a_held_enter_that_closed_a_panel_runs_nothing_after_it() {
-        let enter = || keyboard::Key::Named(keyboard::key::Named::Enter);
-        let none = keyboard::Modifiers::empty;
+    fn a_held_key_that_closed_a_panel_reaches_nothing_after_it() {
+        use keyboard::key::Named;
+        let none = keyboard::Modifiers::empty();
+        let now = std::time::Instant::now();
         let typed =
             |bytes: &[u8]| Message::Pane(2, pane::Message::Key(KeyAction::Input(bytes.to_vec())));
-        let open: [fn(&mut Woop); 3] = [
-            |woop| {
-                let pane = woop.panes.get(&2).expect("pane");
-                woop.block_list = Some(pane.block_list(2));
-            },
-            |woop| drop(woop.workspace(WorkspaceAction::CommandPalette)),
-            |woop| woop.renaming = Some((2, "name".into())),
+        let key = keyboard::Key::Named;
+        let open_list = |woop: &mut Woop| {
+            woop.block_list = Some(blocklist::BlockList::new(2, &[], view::default_font()));
+        };
+        let open_palette = |woop: &mut Woop| drop(woop.workspace(WorkspaceAction::CommandPalette));
+        let rename = |woop: &mut Woop| woop.renaming = Some((2, "name".into()));
+        let settings =
+            |woop: &mut Woop| woop.settings = Some(settings::Settings::new(&woop.config));
+        let menu = |woop: &mut Woop| {
+            woop.session_menu = Some(SessionMenu {
+                tab: 2,
+                place: iced::Point::ORIGIN,
+                confirm: false,
+            });
+        };
+        let escape = || key(Named::Escape);
+        type Open<'a> = &'a dyn Fn(&mut Woop);
+        let cases: Vec<(&str, Open<'_>, Message, Named)> = vec![
+            (
+                "name",
+                &rename,
+                Message::RenameKey(key(Named::Enter), None),
+                Named::Enter,
+            ),
+            (
+                "name",
+                &rename,
+                Message::RenameKey(escape(), None),
+                Named::Escape,
+            ),
+            (
+                "list",
+                &open_list,
+                Message::BlocksKey(escape(), none, None),
+                Named::Escape,
+            ),
+            (
+                "palette",
+                &open_palette,
+                Message::PaletteKey(escape(), none, None),
+                Named::Escape,
+            ),
+            (
+                "settings",
+                &settings,
+                Message::Settings(settings::Event::Key(escape(), none)),
+                Named::Escape,
+            ),
+            ("menu", &menu, Message::SessionMenuEscape, Named::Escape),
         ];
-        for (index, open) in open.into_iter().enumerate() {
+        for (name, open, press, held) in cases {
             let mut woop = agent_beside_a_shell();
             open(&mut woop);
-            if index == 0 {
-                // It has no command to go to: Escape does not hold Enter.
-                drop(woop.update(Message::BlocksClose));
-                assert!(!woop.enter_held);
-                continue;
-            }
-            let press = match index {
-                1 => {
-                    // Something that does not act on the pane.
-                    for ch in "reload".chars() {
-                        let text = Some(ch.to_string());
-                        let key = keyboard::Key::Character(ch.to_string().into());
-                        drop(woop.update(Message::PaletteKey(key, none(), text)));
-                    }
-                    Message::PaletteKey(enter(), none(), None)
-                }
-                _ => Message::RenameKey(enter(), None),
-            };
+            assert!(woop.takes_keys(), "{name}");
             drop(woop.update(press));
-            assert!(!woop.takes_keys());
-            assert!(woop.drops_enter(&typed(b"\r")), "{index}");
-            assert!(!woop.drops_enter(&typed(b"a")));
-            drop(woop.update(Message::EnterReleased));
-            assert!(!woop.drops_enter(&typed(b"\r")));
+            assert!(!woop.takes_keys(), "{name}");
+            let encodings: &[&[u8]] = match held {
+                Named::Enter => &[b"\r", b"\x1b\r"],
+                _ => &[b"\x1b", b"\x1b\x1b"],
+            };
+            for bytes in encodings {
+                assert!(woop.drops_key(&typed(bytes), now), "{name} {bytes:?}");
+            }
+            assert!(!woop.drops_key(&typed(b"a"), now));
+            drop(woop.update(Message::KeyReleased(held)));
+            for bytes in encodings {
+                assert!(!woop.drops_key(&typed(bytes), now), "{name} {bytes:?}");
+            }
         }
+    }
+
+    #[test]
+    fn only_keys_that_are_down_are_held() {
+        use keyboard::key::Named;
+        let now = std::time::Instant::now();
+        let typed =
+            |bytes: &[u8]| Message::Pane(1, pane::Message::Key(KeyAction::Input(bytes.to_vec())));
+        // Closed with its own shortcut: the next Escape is a real one.
+        let mut woop = agent_beside_a_shell();
+        drop(woop.workspace(WorkspaceAction::CommandPalette));
+        let key = keyboard::Key::Character("p".into());
+        let mut modifiers = keyboard::Modifiers::SHIFT;
+        modifiers |= if cfg!(target_os = "macos") {
+            keyboard::Modifiers::LOGO
+        } else {
+            keyboard::Modifiers::CTRL
+        };
+        drop(woop.update(Message::PaletteKey(key, modifiers, None)));
+        assert!(!woop.takes_keys());
+        assert!(!woop.drops_key(&typed(b"\x1b"), now));
+        // A session that ends: Enter only if it is down.
+        for down in [true, false] {
+            let mut woop = agent_beside_a_shell();
+            woop.active = 0;
+            drop(woop.focus_pane(0));
+            drop(woop.update(Message::KeyPressed(Named::Enter)));
+            if !down {
+                drop(woop.update(Message::KeyReleased(Named::Enter)));
+            }
+            drop(woop.ended(0));
+            assert_eq!(woop.drops_key(&typed(b"\r"), now + QUIET * 2), down);
+            drop(woop.update(Message::KeyReleased(Named::Enter)));
+            assert!(!woop.drops_key(&typed(b"\r"), now + QUIET * 2));
+        }
+    }
+
+    #[test]
+    fn what_is_typed_when_a_session_ends_does_not_reach_the_next_one() {
+        let typed = || Message::Pane(1, pane::Message::Key(KeyAction::Input(b"y".to_vec())));
+        // The agent had the focus, and ended by itself.
+        let mut woop = agent_beside_a_shell();
+        woop.active = 0;
+        drop(woop.focus_pane(0));
+        drop(woop.ended(0));
+        let now = std::time::Instant::now();
+        assert_eq!(woop.focused(), Some(1));
+        assert!(woop.drops_key(&typed(), now));
+        assert!(!woop.drops_key(&typed(), now + QUIET));
+        // Another one ended: nothing changes for who is typing here.
+        let mut woop = agent_beside_a_shell();
+        drop(woop.ended(0));
+        assert_eq!(woop.focused(), Some(2));
+        assert!(!woop.drops_key(&typed(), now));
     }
 
     #[test]

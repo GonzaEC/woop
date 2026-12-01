@@ -151,10 +151,10 @@ impl ShellCommand {
 
     /// The command for the pseudo-terminal, with the program resolved to an
     /// absolute path ([`resolve_program`]).
-    fn to_builder(&self) -> std::result::Result<CommandBuilder, String> {
+    fn to_builder(&self) -> std::result::Result<(CommandBuilder, PathBuf), String> {
         let program = resolve_program(&self.program)?;
-        check_batch_arguments(&program, &self.args)?;
-        let mut builder = CommandBuilder::new(program);
+        check_program(&program, &self.args)?;
+        let mut builder = CommandBuilder::new(&program);
         builder.args(&self.args);
         match &self.cwd {
             Some(cwd) => builder.cwd(cwd),
@@ -169,46 +169,88 @@ impl ShellCommand {
         for (key, value) in &self.env {
             builder.env(key, value);
         }
-        Ok(builder)
+        Ok((builder, program))
     }
 }
 
-/// Refuses arguments that mean something else to `cmd.exe`, which reads them
-/// again when it runs a batch file: some would run another command.
+/// Refuses what the system would not run as it is written (ADR 0047):
+/// - a program whose name does not end in a known extension: the system and
+///   the library that starts it would look for another file in its place;
+/// - batch files whose path or arguments `cmd.exe`, which runs them, would
+///   read in another way: some would run another command.
 #[cfg(windows)]
-fn check_batch_arguments(
-    program: &std::path::Path,
-    args: &[OsString],
-) -> std::result::Result<(), String> {
-    // The system ignores dots and spaces at the end of a name.
-    let name = program.to_string_lossy().to_lowercase();
-    let name = name.trim_end_matches(['.', ' ']);
-    let batch = name.ends_with(".cmd") || name.ends_with(".bat");
-    let special = |arg: &OsString| {
-        arg.to_string_lossy()
-            .contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'])
+fn check_program(program: &std::path::Path, args: &[OsString]) -> std::result::Result<(), String> {
+    let name = program.to_string_lossy();
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    let batch = match extension.to_ascii_lowercase().as_str() {
+        "exe" | "com" => false,
+        "cmd" | "bat" => true,
+        _ => return Err("it is not an .exe, .com, .cmd or .bat file".into()),
     };
-    match args.iter().find(|arg| special(arg)) {
-        Some(arg) if batch => Err(format!(
-            "it is a batch file, and cmd.exe would read {arg:?} in another way"
+    if name.contains(char::is_control) {
+        return Err("its name has control characters".into());
+    }
+    if !batch {
+        return Ok(());
+    }
+    const SPECIAL: &[char] = &['&', '|', '<', '>', '^', '%', '!', '"', '(', ')', '\r', '\n'];
+    let in_path = |ch: char| SPECIAL.contains(&ch) || matches!(ch, ',' | ';' | '=');
+    if name.contains(in_path) {
+        return Err(
+            "it is a batch file, and cmd.exe would read its path in another way; \
+             give the program that it runs instead"
+                .into(),
+        );
+    }
+    // With a space in the path, quotes around an argument make cmd.exe
+    // leave those of the path out.
+    let quoted = |arg: &str| arg.is_empty() || arg.contains([' ', '\t', '\u{b}']);
+    let spaced = name.contains(' ');
+    let bad = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .find(|arg| arg.contains(SPECIAL) || spaced && quoted(arg));
+    match bad {
+        Some(arg) => Err(format!(
+            "it is a batch file, and cmd.exe would read {arg:?} in another way; \
+             give the program that it runs instead"
         )),
-        _ => Ok(()),
+        None => Ok(()),
     }
 }
 
 #[cfg(not(windows))]
-fn check_batch_arguments(
+fn check_program(
     _program: &std::path::Path,
     _args: &[OsString],
 ) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Keeps `program` from being replaced or removed while it is started: with
+/// it gone, the library would look for another file. Some programs (aliases
+/// of the store) cannot be opened, and are not kept.
+#[cfg(windows)]
+fn keep(program: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// Others may read it, and not write or delete it.
+    const SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(program)
+        .ok()
+}
+
+#[cfg(not(windows))]
+fn keep(_program: &std::path::Path) -> Option<std::fs::File> {
+    None
+}
+
 #[cfg(windows)]
 fn find_in_path(program: &str) -> Option<PathBuf> {
     resolve_program_in(std::ffi::OsStr::new(program), std::env::var_os("PATH")).ok()
 }
-
 /// The absolute path a session started with `program` would run: a bare
 /// name looked up in the absolute directories of `PATH`, as when starting
 /// a session. Blocks on the file system: call it off the interface thread.
@@ -238,7 +280,15 @@ fn resolve_program_in(
 ) -> std::result::Result<PathBuf, String> {
     let path = std::path::Path::new(program);
     if path.is_absolute() {
-        return Ok(path.to_path_buf());
+        // Windows runs names without an extension with one of `PATHEXT`;
+        // looked for here, so that what is found is what is checked.
+        let parent = path.parent().unwrap_or(path);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return with_extensions(parent, &name, path)
+            .into_iter()
+            .chain([path.to_path_buf()])
+            .find(|candidate| is_program(candidate))
+            .ok_or_else(|| format!("`{}` is not a program", path.display()));
     }
     let text = program.to_string_lossy();
     let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
@@ -335,7 +385,12 @@ impl Pty {
             program: command.program.to_string_lossy().into_owned(),
             message,
         };
-        let builder = command.to_builder().map_err(spawn_error)?;
+        let (builder, program) = command.to_builder().map_err(spawn_error)?;
+        // Kept until it started, so that it is the one that was checked.
+        let _kept = keep(&program);
+        if !is_program(&program) {
+            return Err(spawn_error("it is gone".into()));
+        }
         let pair = native_pty_system()
             .openpty(size.into())
             .map_err(|err| PtyError::Open(err.to_string()))?;
@@ -564,21 +619,110 @@ mod tests {
             let error = Pty::spawn(&command, PtySize::new(24, 80)).expect_err(bad);
             assert!(error.to_string().contains("batch file"), "{error}");
         }
-        // The system ignores what ends these names.
-        for name in ["woop-test-batch.cmd.", "woop-test-batch.cmd "] {
-            let program = dir.join(name);
-            assert!(
-                check_batch_arguments(&program, &["a&b".into()]).is_err(),
-                "{name:?}"
-            );
-        }
         let fine = ShellCommand::new(&batch)
             .arg("--model")
             .arg("a b-1.5:c/d=e");
         assert!(fine.to_builder().is_ok());
         // Other programs take any argument.
+        std::fs::write(dir.join("woop-test-batch.exe"), "").expect("write");
         let other = ShellCommand::new(dir.join("woop-test-batch.exe")).arg("a&b");
         assert!(other.to_builder().is_ok());
+    }
+
+    /// Starts `command` and waits until it ends, or for a while.
+    #[cfg(windows)]
+    fn run(command: &ShellCommand) -> Result<()> {
+        let mut pty = Pty::spawn(command, PtySize::new(24, 80))?;
+        let mut reader = pty.take_reader()?;
+        std::thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while matches!(reader.read(&mut buffer), Ok(read) if read > 0) {}
+        });
+        pty.write_all(b"\x1b[1;1R")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while pty.try_wait()?.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_other_file_is_run_in_place_of_the_one_named() {
+        let dir = dir_with_program("other-file", "only.cmd");
+        let mark = dir.join("ran.txt");
+        let script = format!("@echo ran>\"{}\"\r\n", mark.display());
+        std::fs::write(dir.join("only.cmd"), &script).expect("write");
+        std::fs::write(dir.join("gone.com"), "").expect("write");
+        for name in [
+            "only.exe",
+            "only.v2",
+            "only.cmd\\",
+            "only.cmd/",
+            "only.cmd\\.",
+            "only.cmd:$DATA",
+            "only.cmd::$DATA",
+            "only.cmd\t",
+            "only.cmd\u{a0}",
+            "only.cmd\u{3000}",
+            "only.cmd\u{1}",
+            "only.cmd.",
+            "only.cmd ",
+            "gone.exe",
+        ] {
+            let path = format!("{}\\{name}", dir.display());
+            let command = ShellCommand::new(&path).arg("x");
+            assert!(run(&command).is_err(), "{name:?} was started");
+            assert!(!mark.exists(), "{name:?} ran another file");
+        }
+        // Without an extension Woop looks for it, and checks what it found.
+        let bare = dir.join("only");
+        assert!(run(&ShellCommand::new(&bare).arg("x&y")).is_err());
+        assert!(!mark.exists());
+        run(&ShellCommand::new(&bare).arg("x")).expect("starts");
+        assert!(mark.exists(), "the harmless one runs");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_never_makes_cmd_run_its_neighbour() {
+        let dir = dir_with_program("neighbour", "x.txt");
+        let mark = dir.join("planted.txt");
+        let planted = format!("@echo ran>\"{}\"\r\n", mark.display());
+        for (folder, neighbour) in [
+            ("s p", "s.cmd"),
+            ("p&q", "p.cmd"),
+            ("c,d", "c.cmd"),
+            ("e;f", "e.cmd"),
+            ("g=h", "g.cmd"),
+            ("a (b", "a.cmd"),
+        ] {
+            let inside = dir.join(folder);
+            std::fs::create_dir_all(&inside).expect("create");
+            std::fs::write(dir.join(neighbour), &planted).expect("write");
+            let program = inside.join("t.cmd");
+            std::fs::write(&program, "@exit 0\r\n").expect("write");
+            for arg in ["a b", "", "a\tb", "plain"] {
+                let _ = run(&ShellCommand::new(&program).arg(arg));
+                assert!(!mark.exists(), "{folder} with {arg:?} ran its neighbour");
+            }
+        }
+        // A space alone is fine with arguments that need no quotes.
+        let program = dir.join("s p").join("t.cmd");
+        assert!(run(&ShellCommand::new(&program).arg("--continue")).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_program_cannot_be_replaced_while_it_is_started() {
+        let dir = dir_with_program("kept", "kept.exe");
+        let program = dir.join("kept.exe");
+        let kept = keep(&program);
+        assert!(kept.is_some());
+        assert!(std::fs::remove_file(&program).is_err());
+        assert!(std::fs::rename(&program, dir.join("other.exe")).is_err());
+        drop(kept);
+        std::fs::remove_file(&program).expect("free again");
     }
 
     #[test]

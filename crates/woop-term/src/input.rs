@@ -165,12 +165,9 @@ fn encode_text(text: &str, mode: TerminalMode) -> Vec<u8> {
         Vec::new()
     } else {
         // Typed, a tab would ask the shell to complete what comes before.
-        let text = if mode.bracketed_paste {
-            text.to_owned()
-        } else {
-            text.replace('\t', "    ")
-        };
-        encode_paste(&text, mode)
+        // Not even as a paste: output can turn that mode on behind a shell
+        // that does not know it.
+        encode_paste(&text.replace('\t', "    "), mode)
     }
 }
 
@@ -224,7 +221,7 @@ mod tests {
         };
         assert_eq!(
             encode_command("a\tb", bracketed),
-            b"\x1b[200~a\tb\x1b[201~\r"
+            b"\x1b[200~a    b\x1b[201~\r"
         );
     }
 

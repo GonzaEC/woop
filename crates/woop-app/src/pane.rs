@@ -1679,7 +1679,10 @@ fn native_path(reported: &str) -> std::path::PathBuf {
 fn answers(directory: &std::path::Path) -> bool {
     const LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
     let directory = directory.to_owned();
-    crate::bounded::within(LIMIT, move || directory.is_dir()).unwrap_or(false)
+    crate::bounded::within(&crate::bounded::DIRECTORIES, LIMIT, move || {
+        directory.is_dir()
+    })
+    .unwrap_or(false)
 }
 
 /// Asks for a folder with the system's own window, starting at `directory`.

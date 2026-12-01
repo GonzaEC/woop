@@ -1,6 +1,6 @@
 # 0046. The window waits for nothing without a limit
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0047](0047-run-only-what-was-checked.md)
 - **Date:** 2026-12-01
 
 ## Context

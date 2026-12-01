@@ -50,8 +50,13 @@ impl Shell {
         // Split on both separators so Windows paths are understood
         // everywhere, and ignore the extension (`.exe`).
         let file = program.to_str()?.rsplit(['/', '\\']).next()?;
-        let name = file.split('.').next()?.to_ascii_lowercase();
-        match name.as_str() {
+        let file = file.to_ascii_lowercase();
+        // A batch file only looks like the shell it is named after.
+        if file.ends_with(".cmd") || file.ends_with(".bat") {
+            return None;
+        }
+        let name = file.split('.').next()?;
+        match name {
             "pwsh" | "powershell" => Some(Self::PowerShell),
             "bash" => Some(Self::Bash),
             "zsh" => Some(Self::Zsh),

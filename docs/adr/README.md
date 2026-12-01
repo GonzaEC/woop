@@ -65,3 +65,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0044](0044-keys-and-arguments-that-go-astray.md) | Keep keys and arguments from going astray | Accepted |
 | [0045](0045-check-what-ci-downloads.md) | Check what CI downloads | Accepted |
 | [0046](0046-nothing-waits-without-limit.md) | The window waits for nothing without a limit | Accepted |
+| [0047](0047-run-only-what-was-checked.md) | Run only what was checked | Accepted |

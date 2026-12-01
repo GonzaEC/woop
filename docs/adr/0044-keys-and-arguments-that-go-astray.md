@@ -1,6 +1,6 @@
 # 0044. Keep keys and arguments from going astray
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0047](0047-run-only-what-was-checked.md)
 - **Date:** 2026-12-01
 
 ## Context
