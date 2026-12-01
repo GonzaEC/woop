@@ -953,6 +953,11 @@ impl Woop {
         match settings.update(event, &self.config) {
             settings::Outcome::Stay => Task::none(),
             settings::Outcome::Close => self.toggle_settings(),
+            settings::Outcome::ReadSpecs => self.load_specs(),
+            settings::Outcome::CopySpecsPath => match woop_config::spec::user_dir() {
+                Some(path) => iced::clipboard::write(path.display().to_string()),
+                None => Task::none(),
+            },
             settings::Outcome::Save(change) => {
                 let result = match woop_config::path() {
                     Some(path) => woop_config::edit::save(&path, &change),
@@ -1400,7 +1405,9 @@ impl Woop {
         // Keyed by the tab, so switching tabs gives each its own widget
         // state (grid sizes, editor focus) instead of reusing another's.
         let grid = match &self.settings {
-            Some(settings) => settings::view(settings, &self.config, &self.bindings, style),
+            Some(settings) => {
+                settings::view(settings, &self.config, &self.bindings, &self.specs, style)
+            }
             None => keyed_column([(
                 tab.id,
                 Element::from(container(grid).style(ui::fill(style.line))),
@@ -2055,7 +2062,8 @@ impl Woop {
                             1 => first.to_string(),
                             more => format!("{first} (and {} more)", more - 1),
                         });
-                        let _ = sender.send((specs::Specs::new(user), error));
+                        let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                        let _ = sender.send((specs::Specs::with_errors(user, &lines), error));
                     });
                 match started {
                     Ok(_) => receiver

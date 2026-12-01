@@ -11,9 +11,10 @@ use woop_config::{Action, Agent, Colors, Config, Shell};
 
 use crate::bindings::{self, Bindings};
 use crate::keys::Shortcuts;
+use crate::specs::{Source, Specs};
 use crate::theme::Palette;
 use crate::ui::{self, Icon, Style};
-use crate::{Message, notify, palette};
+use crate::{Message, glyphs, notify, palette};
 
 /// Longest text typed in a field.
 const MAX_FIELD: usize = 1_000;
@@ -27,6 +28,8 @@ pub enum Section {
     Terminal,
     /// The agents.
     Agents,
+    /// The command specifications.
+    Completions,
     /// The shortcuts.
     Shortcuts,
 }
@@ -57,6 +60,10 @@ pub enum Event {
     Change(Change),
     /// Wait for the new shortcut of an action.
     Record(Action),
+    /// Read the specifications again.
+    ReadSpecs,
+    /// Copy the path of the folder with the user's specifications.
+    CopySpecsPath,
     /// Remove an agent.
     RemoveAgent(usize),
     /// A key was pressed.
@@ -70,6 +77,10 @@ pub enum Event {
 pub enum Outcome {
     /// Nothing.
     Stay,
+    /// Read the specifications again.
+    ReadSpecs,
+    /// Copy the path of the folder with the specifications.
+    CopySpecsPath,
     /// Save a change.
     Save(Change),
     /// Close the settings.
@@ -149,6 +160,8 @@ impl Settings {
                 }
             }
             Event::Key(key, modifiers) => return self.key(&key, modifiers),
+            Event::ReadSpecs => return Outcome::ReadSpecs,
+            Event::CopySpecsPath => return Outcome::CopySpecsPath,
             Event::Close => return Outcome::Close,
         }
         Outcome::Stay
@@ -289,12 +302,14 @@ pub fn view<'a>(
     settings: &'a Settings,
     config: &'a Config,
     keys: &'a Bindings,
+    specs: &'a Specs,
     style: Style,
 ) -> Element<'a, Message> {
     let sections = [
         (Section::Appearance, "Appearance"),
         (Section::Terminal, "Terminal"),
         (Section::Agents, "Agents"),
+        (Section::Completions, "Completions"),
         (Section::Shortcuts, "Shortcuts"),
     ];
     let links = sections.into_iter().map(|(section, name)| {
@@ -316,6 +331,7 @@ pub fn view<'a>(
         Section::Appearance => appearance(settings, config, style),
         Section::Terminal => terminal(settings, style),
         Section::Agents => agents(settings, config, style),
+        Section::Completions => completions(specs, style),
         Section::Shortcuts => shortcuts(settings, config, keys, style),
     };
     let mut page = column![content].spacing(16);
@@ -617,6 +633,68 @@ fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Eleme
             style,
         ))
         .into()
+}
+
+/// The command specifications (ADR 0024): those in use, and what is wrong
+/// with the user's files.
+fn completions<'a>(specs: &'a Specs, style: Style) -> Element<'a, Message> {
+    // Files give these texts, so they are drawn within the budget for
+    // symbols (ADR 0034).
+    let line = |text: &str, size: f32, color| {
+        ui::label(glyphs::drawable_text(text, ui::font()), size, color)
+    };
+    let mut page = column![setting(
+        "Your specifications",
+        "TOML files in the completions folder, next to config.toml",
+        style,
+        row![
+            small_button("Copy the folder's path", Event::CopySpecsPath, style),
+            small_button("Read again", Event::ReadSpecs, style),
+        ]
+        .spacing(8),
+    )]
+    .spacing(10);
+    if !specs.errors().is_empty() {
+        page = page.push(ui::title("Files that cannot be used", style.failure));
+        for error in specs.errors() {
+            // Whole, over as many lines as it takes.
+            let letters: Vec<char> = error.chars().collect();
+            let parts = letters
+                .chunks(64)
+                .map(|part| glyphs::drawable_text(&part.iter().collect::<String>(), ui::font()));
+            let error: String = parts.collect();
+            page = page.push(
+                iced::widget::text(error)
+                    .font(ui::font())
+                    .size(ui::SMALL)
+                    .color(style.failure),
+            );
+        }
+    }
+    page = page.push(ui::title("Commands", style.text));
+    for (command, source) in specs.list() {
+        let unused = source == Source::Unused;
+        let color = if unused { style.muted } else { style.text };
+        let words = column![
+            line(&command.name, ui::TEXT, color),
+            line(&command.description, ui::SMALL, style.muted)
+        ]
+        .spacing(1);
+        let color = if matches!(source, Source::Yours | Source::Replaces) {
+            style.accent
+        } else {
+            style.muted
+        };
+        page = page.push(
+            row![
+                container(words).width(Length::Fill).clip(true),
+                ui::label(source.label(), ui::SMALL, color),
+            ]
+            .spacing(16)
+            .align_y(alignment::Vertical::Center),
+        );
+    }
+    page.into()
 }
 
 fn shortcuts<'a>(
