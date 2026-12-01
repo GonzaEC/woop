@@ -467,7 +467,12 @@ fn bash_says_whether_it_takes_pastes() {
 /// PowerShell with a place of its own for its history: what a test types
 /// must not be in the user's.
 fn away_from_the_users_files(command: ShellCommand, name: &str) -> ShellCommand {
-    let dir = std::env::temp_dir().join(format!("woop-pwsh-{name}-{}", std::process::id()));
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // One for each session: they run at the same time.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = format!("woop-pwsh-{name}-{}-{unique}", std::process::id());
+    let dir = std::env::temp_dir().join(dir);
     std::fs::create_dir_all(&dir).expect("create");
     command
         // Where Windows keeps the rest of the profile from.
