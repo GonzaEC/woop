@@ -124,6 +124,51 @@ fn defaults(shortcuts: Shortcuts) -> Vec<(KeyChord, Action)> {
     tabs.into_iter().chain(platform).collect()
 }
 
+/// What is wrong with the shortcuts of the configuration: those that never
+/// run, because a key that cannot be changed comes first or because they
+/// type a character.
+pub fn problems(shortcuts: Shortcuts, changes: &[(Action, Option<KeyChord>)]) -> Option<String> {
+    let reason = |action: Action, chord: KeyChord| {
+        let mac = shortcuts == Shortcuts::MacOs;
+        let character = match chord.key {
+            ChordKey::Char(ch) => Some(ch),
+            ChordKey::Named(_) => None,
+        };
+        if mac && chord.alt && !chord.ctrl && !chord.logo && character.is_some() {
+            return Some("types a character on macOS");
+        }
+        let ctrl_shift = chord.ctrl && chord.shift && !chord.alt;
+        let ctrl_only = chord.ctrl && !chord.shift && !chord.alt && !chord.logo;
+        let (copy, paste) = match shortcuts {
+            Shortcuts::Windows => (ctrl_shift, ctrl_shift || ctrl_only),
+            Shortcuts::Unix => (ctrl_shift, ctrl_shift),
+            Shortcuts::MacOs => (chord.logo, chord.logo),
+        };
+        let fixed = match (chord.key, character) {
+            (_, Some('c')) if copy => action != Action::CopySelection,
+            (_, Some('v')) if paste => action != Action::Paste,
+            (ChordKey::Named(NamedKey::Insert), _) if chord.shift => action != Action::Paste,
+            (ChordKey::Named(NamedKey::PageUp | NamedKey::PageDown), _) => chord.shift,
+            _ => false,
+        };
+        fixed.then_some("always does something else")
+    };
+    let found: Vec<String> = changes
+        .iter()
+        .filter_map(|&(action, chord)| {
+            let chord = chord?;
+            let reason = reason(action, chord)?;
+            let label = chord.label(shortcuts == Shortcuts::MacOs);
+            Some(format!("{} ({label}) {reason}", action.name()))
+        })
+        .collect();
+    match found.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, rest @ ..] => Some(format!("{first}, and {} more", rest.len())),
+    }
+}
+
 /// Whether a key press is the shortcut: the same key and exactly the same
 /// modifiers.
 fn chord_matches(chord: &KeyChord, key: &WindowKey, modifiers: WindowModifiers) -> bool {
@@ -136,7 +181,6 @@ fn chord_matches(chord: &KeyChord, key: &WindowKey, modifiers: WindowModifiers) 
             (ChordKey::Char(expected), WindowKey::Character(chars)) => {
                 chars.chars().next().and_then(|ch| ch.to_lowercase().next()) == Some(expected)
             }
-            (ChordKey::Char(' '), WindowKey::Named(Named::Space)) => true,
             (ChordKey::Named(expected), WindowKey::Named(named)) => {
                 named_key(*named) == Some(expected)
             }
@@ -199,6 +243,43 @@ fn named_key(named: Named) -> Option<NamedKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_that_never_run_are_told() {
+        let told = |shortcuts, text: &str| {
+            let chord = KeyChord::parse(text).expect("valid");
+            problems(shortcuts, &[(Action::NewTab, Some(chord))])
+        };
+        use Shortcuts::{MacOs, Unix, Windows};
+        for (shortcuts, text) in [
+            (Windows, "Ctrl+Shift+Insert"),
+            (Windows, "Ctrl+Shift+PageUp"),
+            (Windows, "Ctrl+V"),
+            (Windows, "Ctrl+Shift+C"),
+            (Unix, "Ctrl+Shift+V"),
+            (MacOs, "Cmd+C"),
+            (MacOs, "Option+A"),
+        ] {
+            assert!(told(shortcuts, text).is_some(), "{shortcuts:?} {text}");
+        }
+        for (shortcuts, text) in [
+            (Windows, "Ctrl+C"),
+            (Windows, "Ctrl+Insert"),
+            (Windows, "Ctrl+PageUp"),
+            (Windows, "Alt+A"),
+            (Unix, "Ctrl+V"),
+            (MacOs, "Ctrl+C"),
+            (MacOs, "Option+Left"),
+        ] {
+            assert_eq!(told(shortcuts, text), None, "{shortcuts:?} {text}");
+        }
+        // What the key does anyway.
+        let paste = KeyChord::parse("Ctrl+Shift+Insert").expect("valid");
+        assert_eq!(problems(Windows, &[(Action::Paste, Some(paste))]), None);
+        assert_eq!(problems(Windows, &[(Action::NewTab, None)]), None);
+        let both = [(Action::NewTab, Some(paste)), (Action::Search, Some(paste))];
+        assert!(problems(Windows, &both).is_some_and(|text| text.ends_with("and 1 more")));
+    }
 
     fn character(ch: &str) -> WindowKey {
         WindowKey::Character(ch.into())

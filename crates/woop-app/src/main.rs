@@ -294,6 +294,8 @@ struct Woop {
     config: Config,
     /// Why the configuration file could not be used, shown until fixed.
     config_error: Option<String>,
+    /// Shortcuts of the configuration that never run.
+    keys_error: Option<String>,
     /// Why the configured shell could not start, shown while the default
     /// shell is used instead.
     shell_error: Option<String>,
@@ -389,6 +391,7 @@ impl Woop {
             pending_close: None,
             config: Config::default(),
             config_error: None,
+            keys_error: None,
             shell_error: None,
             spec_error: None,
             // Filled off the interface thread once the window runs.
@@ -467,6 +470,10 @@ impl Woop {
         if config == self.config {
             return;
         }
+        if let Some(settings) = &mut self.settings {
+            settings.follow(&self.config, &config);
+        }
+        self.keys_error = bindings::problems(keys::Shortcuts::platform(), &config.keys);
         self.palette = Palette::from(&config.colors);
         self.bindings = Arc::new(Bindings::new(keys::Shortcuts::platform(), &config.keys));
         let font = config
@@ -1570,6 +1577,9 @@ impl Woop {
             self.config_error.as_ref().map(|error| {
                 format!("Configuration not applied, the previous settings stay: {error}")
             }),
+            self.keys_error
+                .as_ref()
+                .map(|error| format!("A shortcut does not work: {error}")),
             self.shell_error.as_ref().map(|error| {
                 if self.config.shell.is_some() {
                     format!(
@@ -3456,6 +3466,48 @@ mod tests {
         let message = pane::Message::Pasted(Some("a\nb".into()));
         drop(pane.update(message, &mut History::default()));
         assert!(pane.take_question().is_some());
+    }
+
+    #[test]
+    fn output_does_not_take_the_editor_from_who_writes_in_it() {
+        let mut history = History::default();
+        let write = pane::Message::EditorAction(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('x'),
+        ));
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        let prompt = |pane: &mut Pane, marks: &[&str]| {
+            for mark in marks {
+                pane.prompt_for_tests(mark.as_bytes());
+            }
+        };
+        prompt(&mut pane, &["A", "B"]);
+        drop(pane.process_output(true));
+        assert!(pane.writes_for_tests());
+        drop(pane.update(write.clone(), &mut history));
+        // Something in the background takes the other screen.
+        pane.advance_for_tests(b"\x1b[?1049h");
+        drop(pane.process_output(true));
+        assert!(pane.writes_for_tests(), "it has text");
+        drop(pane.update(write, &mut history));
+        assert_eq!(pane.text_for_tests().trim_end(), "xx");
+        assert!(pane.written_for_tests().is_empty());
+        // Cleared, it goes.
+        pane.clear_for_tests();
+        drop(pane.process_output(true));
+        assert!(!pane.writes_for_tests());
+        // A command that runs takes it at once.
+        let mut pane = some_pane(1);
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        prompt(&mut pane, &["A", "B"]);
+        drop(pane.process_output(true));
+        pane.edit_for_tests(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('x'),
+        ));
+        prompt(&mut pane, &["C"]);
+        pane.advance_for_tests(b"\x1b[?1049h");
+        drop(pane.process_output(true));
+        assert!(!pane.writes_for_tests());
     }
 
     #[test]

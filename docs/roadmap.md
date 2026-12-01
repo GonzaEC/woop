@@ -25,18 +25,12 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 2. Daily use
 
-- [ ] The editor keeps its keys when output switches to the alternate screen while there is text in it.
-- [ ] The editor's panel counts the lines that are shown, so a long wrapped line does not scroll inside one row nor walk the history. Alt with a letter types nothing.
-- [ ] Tab in the completion list accepts while Shift+Tab moves up: choose one convention (*decide*).
-- [ ] Completion and colours understand `NAME=value`, wrappers (`sudo`, `env`), `+toolchain`, `--option=value`, options that are not known, and the first line of a command of several lines. Wide characters in the list are measured as the grid does.
+- [x] Done: the editor, its completions and colours, settings, shortcuts and bash arrays ([ADR 0052](adr/0052-the-editor-follows-what-is-shown.md)).
 - [ ] Search finds a match that wraps onto the next row. Search, renaming and menus take an input method.
 - [ ] Selecting a fold's summary selects what it stands for.
 - [ ] The grid: no row of shift when a command hides the cursor, history instead of blank rows at the top of the scrollback, and a command that is not dimmed where output rewrote its row.
 - [ ] A block's actions act only where they are drawn, leave room in narrow panes, and copying a command has a gesture that does not clash with moving windows on Linux besides them.
 - [ ] A notice that appears or goes does not rebuild the panes' widgets. If a session being renamed ends, something says so.
-- [ ] Settings: fields follow a change made by hand, the font size says when it is at its limit, Ctrl+, types no comma, and the arguments of the shell are written back as they were.
-- [ ] Shortcuts that the fixed keys take first, and Option with a character on macOS, are reported instead of ignored.
-- [ ] bash 5.1 and later: the elements of an array `PROMPT_COMMAND` after the first run before Woop's prompt hook.
 
 ### 3. Performance and memory
 
@@ -55,7 +49,6 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 - [ ] End-to-end tests for fish, and for PowerShell 7 with a profile that defines its own prompt.
 - [ ] The window's bookkeeping of tabs, focus, close requests and overlays moves into a type of its own, tested without starting sessions.
 - [ ] Every text of the window that programs choose is shaped within the budget (ADR 0034).
-- [ ] Dead code: a space as a character in `bindings.rs`.
 
 ### 5. Release
 

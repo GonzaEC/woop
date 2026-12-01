@@ -140,7 +140,14 @@ if [ -z "${__woop_integrated-}" ]; then
         return "$__woop_status"
     }
 
-    PROMPT_COMMAND="__woop_save_status;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__woop_prompt"
+    if [ "${#PROMPT_COMMAND[@]}" -gt 1 ]; then
+        # Later versions run every element of an array in turn: the prompt
+        # is marked after the last one, once they have changed it.
+        PROMPT_COMMAND[0]="__woop_save_status;${PROMPT_COMMAND[0]-}"
+        PROMPT_COMMAND+=(__woop_prompt)
+    else
+        PROMPT_COMMAND="__woop_save_status;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__woop_prompt"
+    fi
 
     if [ -z "$__woop_has_ps0" ] && [ -z "$(trap -p DEBUG)" ]; then
         # Older versions have no PS0; use the DEBUG trap, which runs before

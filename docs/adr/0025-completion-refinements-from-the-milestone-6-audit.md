@@ -1,6 +1,6 @@
 # 0025. Refine completion after the milestone 6 audit
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0052](0052-the-editor-follows-what-is-shown.md)
 - **Date:** 2026-11-24
 
 ## Context
