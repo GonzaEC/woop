@@ -23,6 +23,8 @@ pub enum Change {
     Animations(bool),
     /// Whether the sessions of the last run are opened again.
     Restore(bool),
+    /// Whether the desktop says when an agent needs the user.
+    Notifications(bool),
     /// An action's shortcut: another one, none at all, or the default.
     Key(Action, Shortcut),
     /// The agents.
@@ -72,6 +74,9 @@ pub fn apply(text: &str, change: &Change) -> Result<String, ConfigError> {
         }
         Change::Animations(on) => set(root, "interface", "animations", Some(value(*on))),
         Change::Restore(on) => set(root, "interface", "restore", Some(value(*on))),
+        Change::Notifications(on) => {
+            set(root, "interface", "notifications", Some(value(*on)));
+        }
         Change::Key(action, shortcut) => {
             let item = match shortcut {
                 Shortcut::Default => None,
@@ -319,6 +324,7 @@ mod tests {
             Change::Shell(Some(shell.clone())),
             Change::Animations(false),
             Change::Restore(false),
+            Change::Notifications(true),
             Change::Key(Action::NewTab, Shortcut::Chord(chord)),
             Change::Key(Action::Paste, Shortcut::Removed),
             Change::Agents(Some(vec![agent.clone()])),
@@ -332,7 +338,7 @@ mod tests {
         assert_eq!(config.font.family.as_deref(), Some("Fira \"x\" Code"));
         assert_eq!(config.font.size, 13.5);
         assert_eq!(config.shell, Some(shell));
-        assert!(!config.animations && !config.restore);
+        assert!(!config.animations && !config.restore && config.notifications);
         assert!(config.keys.contains(&(Action::NewTab, Some(chord))));
         assert!(config.keys.contains(&(Action::Paste, None)));
         assert_eq!(config.agents, [agent]);
@@ -344,6 +350,7 @@ mod tests {
             Change::Shell(None),
             Change::Animations(true),
             Change::Restore(true),
+            Change::Notifications(false),
             Change::Key(Action::NewTab, Shortcut::Default),
             Change::Key(Action::Paste, Shortcut::Default),
             Change::Agents(None),

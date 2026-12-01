@@ -23,6 +23,7 @@ args = ["-NoLogo"]
 [interface]
 animations = true          # short movements when menus open
 restore = true             # open the terminals of the last run
+notifications = false      # Windows: say on the desktop when an agent needs you
 
 [colors]
 theme = "dark"             # "dark" (default), "ink", "dusk", "light" or "paper"

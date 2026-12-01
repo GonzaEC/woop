@@ -84,6 +84,12 @@ if (-not $NoRegister) {
         NoRepair        = 1
     }
     foreach ($name in $values.Keys) { Set-ItemProperty -Path $key -Name $name -Value $values[$name] }
+
+    # The identity under which the system shows Woop's notifications.
+    $identity = 'HKCU:\Software\Classes\AppUserModelId\Woop.Terminal'
+    New-Item -Path $identity -Force | Out-Null
+    Set-ItemProperty -Path $identity -Name DisplayName -Value 'Woop'
+    Set-ItemProperty -Path $identity -Name IconUri -Value (Join-Path $Destination 'woop.ico')
 }
 Write-Output "Woop is installed in $Destination"
 if (-not $NoRegister) { Write-Output 'Find it in the Start menu.' }

@@ -19,6 +19,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending manual tests
 
+- Desktop notifications, with Woop installed: the text and the icon, clicking one (also with the window minimized, and after its session ended), the option off, and that the installer registers and removes the identity.
 - The list of commands: its shortcut, every key, clicking a row and the filter, clicking outside, and that nothing typed there reaches the shell.
 - Ctrl+C while a program floods the window on Windows: how long what was already printed goes on being drawn.
 - The badge `needs you`, the jump to the next session that needs the user, and the taskbar mark while the window is in the background, on each platform.

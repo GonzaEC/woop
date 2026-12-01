@@ -14,6 +14,7 @@ mod glyphs;
 mod history;
 mod keys;
 mod lookup;
+mod notify;
 mod palette;
 mod pane;
 mod settings;
@@ -89,6 +90,10 @@ pub enum Message {
     ListenerReady(UnboundedSender<PaneId>),
     /// A pane's shell produced output.
     Output(PaneId),
+    /// The listener of notifications is running.
+    NotifyReady(UnboundedSender<u64>),
+    /// The notification of this tab was clicked.
+    Notified(u64),
     /// A message for one pane.
     Pane(PaneId, pane::Message),
     /// A pane of the shown tab was clicked.
@@ -307,8 +312,10 @@ struct Woop {
     sidebar_scrolled: f32,
     /// The session menu that is open. It then takes every key.
     session_menu: Option<SessionMenu>,
-    /// How many sessions needed the user when the window last asked for it.
-    asking: usize,
+    /// The sessions that need the user, and those announced.
+    asking: notify::Announcer,
+    /// Where clicks on notifications are sent.
+    notified: Option<UnboundedSender<u64>>,
     /// The configured agents found installed (ADR 0031).
     agents: Vec<woop_config::Agent>,
     /// Counts searches for installed agents, so that only the latest applies.
@@ -362,7 +369,8 @@ impl Woop {
             maximized: false,
             sidebar_scrolled: 0.0,
             session_menu: None,
-            asking: 0,
+            asking: notify::Announcer::default(),
+            notified: None,
             agents: Vec::new(),
             agent_searches: 0,
             agent_menu_open: false,
@@ -529,13 +537,16 @@ impl Woop {
         }
         self.look();
         let now = std::time::Instant::now();
-        let asking = self
+        let asking: HashSet<u64> = self
             .tabs
             .iter()
             .filter(|tab| self.needs_attention(tab, now))
-            .count();
-        let more = asking > self.asking;
-        self.asking = asking;
+            .map(|tab| tab.id)
+            .collect();
+        let (more, announce) = self.asking.update(asking, !self.window_focused, now);
+        if let Some(id) = announce.filter(|_| self.config.notifications) {
+            self.announce(id, now);
+        }
         if !more || self.window_focused {
             return Task::none();
         }
@@ -545,6 +556,52 @@ impl Woop {
                 Some(iced::window::UserAttention::Informational),
             )
         })
+    }
+
+    /// Says on the desktop that the agent of tab `id` needs the user: which
+    /// agent, and where it was started. Nothing the agent printed.
+    fn announce(&mut self, id: u64, now: std::time::Instant) {
+        let Some(sender) = self.notified.clone() else {
+            return;
+        };
+        let tab = self.tabs.iter().find(|tab| tab.id == id);
+        if let Some(Tab {
+            kind: SessionKind::Agent {
+                name, directory, ..
+            },
+            name: given,
+            ..
+        }) = tab
+        {
+            let name = given.as_ref().unwrap_or(name);
+            let (title, line) = notify::text(name, directory.as_deref());
+            notify::show(title, line, move || {
+                let _ = sender.unbounded_send(id);
+            });
+            self.asking.announce(id, now);
+        }
+    }
+
+    /// The user clicked the notification of tab `id`: shows it, if it is
+    /// still there.
+    fn notified(&mut self, id: u64) -> Task<Message> {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return Task::none();
+        };
+        self.command_palette = None;
+        self.palette_target = None;
+        self.block_list = None;
+        self.session_menu = None;
+        self.renaming = None;
+        self.close_search();
+        let show = self.handle(Message::SelectTab(index));
+        let window = iced::window::latest().and_then(|window| {
+            Task::batch([
+                iced::window::minimize(window, false),
+                iced::window::gain_focus(window),
+            ])
+        });
+        Task::batch([show, window])
     }
 
     /// Shows the next session that needs the user, after the shown one.
@@ -1142,6 +1199,8 @@ impl Woop {
                     return self.run_command(command);
                 }
             }
+            Message::NotifyReady(sender) => self.notified = Some(sender),
+            Message::Notified(tab) => return self.notified(tab),
             Message::PaletteClose => return self.close_palette(),
             Message::BlocksKey(key, modifiers, text) => {
                 return self.blocks_key(&key, modifiers, text.as_deref());
@@ -1427,6 +1486,7 @@ impl Woop {
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             Subscription::run(output_listener),
+            Subscription::run(notify_listener),
             Subscription::run(config_listener),
             iced::window::events().filter_map(window_focus),
         ];
@@ -2551,6 +2611,21 @@ fn ticker(
             }
             // A slow frame must not leave ticks to catch up with.
             while ticks.try_recv().is_ok() {}
+        }
+    })
+}
+
+/// Brings the clicks on notifications into the iced event loop.
+fn notify_listener() -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async |mut output| {
+        let (sender, mut clicks) = mpsc::unbounded();
+        if output.send(Message::NotifyReady(sender)).await.is_err() {
+            return;
+        }
+        while let Some(id) = clicks.next().await {
+            if output.send(Message::Notified(id)).await.is_err() {
+                break;
+            }
         }
     })
 }

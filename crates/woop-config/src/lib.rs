@@ -48,6 +48,8 @@ pub struct Config {
     pub theme: String,
     /// Whether the interface moves.
     pub animations: bool,
+    /// Whether the desktop says when an agent needs the user.
+    pub notifications: bool,
     /// Whether the sessions of the last run are opened again.
     pub restore: bool,
     /// The colours, from a theme and the user's overrides.
@@ -67,6 +69,7 @@ impl Default for Config {
             shell: None,
             theme: THEMES[0].to_owned(),
             animations: true,
+            notifications: false,
             restore: true,
             colors: Colors::dark(),
             keys: Vec::new(),
@@ -342,6 +345,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     if let Some(interface) = raw.interface {
         config.animations = interface.animations.unwrap_or(config.animations);
         config.restore = interface.restore.unwrap_or(config.restore);
+        config.notifications = interface.notifications.unwrap_or(config.notifications);
     }
 
     if let Some(keys) = raw.keys {
@@ -491,6 +495,7 @@ struct RawAgent {
 struct RawInterface {
     animations: Option<bool>,
     restore: Option<bool>,
+    notifications: Option<bool>,
 }
 
 /// A program's arguments: at most [`MAX_ARGS`], each bounded and printable.
