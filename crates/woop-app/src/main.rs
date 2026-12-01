@@ -81,9 +81,25 @@ fn main() -> iced::Result {
         .run()
 }
 
+/// Where the configuration is. Tests have none: the user's is theirs.
+fn config_path() -> Option<std::path::PathBuf> {
+    woop_config::path().filter(|_| !cfg!(test))
+}
+
+/// Where what is remembered is. Tests have none, so that they neither
+/// depend on the user's sessions nor write over them.
+fn state_path() -> Option<std::path::PathBuf> {
+    woop_config::state::path().filter(|_| !cfg!(test))
+}
+
+/// Where the user's specifications are. Tests have none.
+fn specs_dir() -> Option<std::path::PathBuf> {
+    woop_config::spec::user_dir().filter(|_| !cfg!(test))
+}
+
 /// What the last run remembered.
 fn saved_state() -> State {
-    woop_config::state::path()
+    state_path()
         .and_then(|path| woop_config::state::load(&path))
         .unwrap_or_default()
 }
@@ -513,7 +529,7 @@ impl Woop {
     /// means the defaults.
     fn reload_config(&mut self) {
         self.programs.forget();
-        let Some(path) = woop_config::path() else {
+        let Some(path) = config_path() else {
             return;
         };
         match woop_config::load(&path) {
@@ -1037,7 +1053,7 @@ impl Woop {
             return;
         }
         self.remembered = self.shape();
-        if let Some(path) = woop_config::state::path() {
+        if let Some(path) = state_path() {
             let state = self.state();
             self.keeper.keep(path, state);
         }
@@ -1072,7 +1088,12 @@ impl Woop {
     /// Opens the next session of the last run, and then asks for another.
     fn restore_next(&mut self) -> Task<Message> {
         let Some((place, tab)) = self.to_open.pop() else {
-            return Task::none();
+            // There is always one.
+            return if self.tabs.is_empty() {
+                self.new_tab()
+            } else {
+                Task::none()
+            };
         };
         let mut tasks = Vec::new();
         let mut first = None;
@@ -1211,12 +1232,12 @@ impl Woop {
                 self.toggle_settings()
             }
             settings::Outcome::ReadSpecs => self.load_specs(),
-            settings::Outcome::CopySpecsPath => match woop_config::spec::user_dir() {
+            settings::Outcome::CopySpecsPath => match specs_dir() {
                 Some(path) => iced::clipboard::write(path.display().to_string()),
                 None => Task::none(),
             },
             settings::Outcome::Save(change) => {
-                let result = match woop_config::path() {
+                let result = match config_path() {
                     Some(path) => {
                         woop_config::edit::save(&path, &change).map_err(|error| error.to_string())
                     }
@@ -1995,7 +2016,7 @@ impl Woop {
             Command::NextBlock => self.send_to_focused(pane::Message::Key(KeyAction::JumpBlock(1))),
             Command::CopySelection => self.send_to_focused(pane::Message::Key(KeyAction::Copy)),
             Command::Paste => self.send_to_focused(pane::Message::Key(KeyAction::Paste)),
-            Command::CopyConfigPath => match woop_config::path() {
+            Command::CopyConfigPath => match config_path() {
                 Some(path) => iced::clipboard::write(path.display().to_string()),
                 None => Task::none(),
             },
@@ -2504,7 +2525,7 @@ impl Woop {
                 let started = std::thread::Builder::new()
                     .name("woop-specs".to_owned())
                     .spawn(move || {
-                        let (user, errors) = woop_config::spec::user_dir()
+                        let (user, errors) = specs_dir()
                             .map(|dir| woop_config::spec::load_dir(&dir))
                             .unwrap_or_default();
                         let error = errors.first().map(|first| match errors.len() {
@@ -3078,7 +3099,7 @@ fn blocks_key_press(event: keyboard::Event) -> Option<Message> {
 /// [`CONFIG_CHECK_INTERVAL`] by a background thread.
 fn config_listener() -> impl Stream<Item = Message> {
     iced::stream::channel(1, async |mut output| {
-        let Some(path) = woop_config::path() else {
+        let Some(path) = config_path() else {
             return;
         };
         let (sender, mut changes) = mpsc::unbounded();
@@ -3828,13 +3849,21 @@ mod tests {
             drop(woop.update(Message::RestoreNext));
         }
         assert_eq!(names(&woop).concat(), "bcd");
-        // None could be opened: there is one anyway.
+        // Nothing was remembered: there is one anyway.
         let mut woop = Woop::new();
+        woop.restoring = State::default();
         let (sender, _) = mpsc::unbounded();
         woop.output = Some(sender);
         drop(woop.restore());
-        drop(woop.update(Message::RestoreNext));
         assert_eq!(woop.tabs.len(), 1);
+    }
+
+    #[test]
+    fn tests_have_none_of_the_users_files() {
+        assert_eq!(
+            (config_path(), state_path(), specs_dir()),
+            (None, None, None)
+        );
     }
 
     #[test]
