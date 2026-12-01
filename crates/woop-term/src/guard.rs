@@ -133,6 +133,17 @@ impl<'a, T: EventListener> Guard<'a, T> {
 impl<T: EventListener> Handler for Guard<'_, T> {
     #[inline]
     fn input(&mut self, c: char) {
+        if c == self.last {
+            if !self.repeats() {
+                // The parser went over it all the same.
+                #[cfg(test)]
+                WORK.with(|work| work.set(work.get() + 1));
+                return;
+            }
+        } else {
+            self.last = c;
+            self.run = 1;
+        }
         #[cfg(test)]
         {
             let inserts = self.term.mode().contains(TermMode::INSERT);
@@ -140,14 +151,6 @@ impl<T: EventListener> Handler for Guard<'_, T> {
             let moved = self.term.columns().saturating_sub(column);
             let cells = if inserts { moved } else { 1 };
             WORK.with(|work| work.set(work.get() + cells));
-        }
-        if c == self.last {
-            if !self.repeats() {
-                return;
-            }
-        } else {
-            self.last = c;
-            self.run = 1;
         }
         if may_be_mark(c) {
             self.input_mark(c);
