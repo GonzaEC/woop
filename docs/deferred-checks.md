@@ -18,6 +18,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 - Before each release: newer versions of `cargo-deny`, which nothing proposes (ADR 0045).
 - A security review of the fixes of ADR 0057, which are small, and a run of the audit with them.
+- A security review of the release workflow (ADR 0058).
 
 ## Pending manual tests
 
