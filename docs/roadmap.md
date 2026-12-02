@@ -45,6 +45,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 - [x] Contrast of every text in each theme, checked by a test.
 - [x] Packages for each platform built in CI, with checksums and provenance, in a draft release published by hand ([ADR 0058](adr/0058-packages-from-ci.md)).
 - [ ] Signed installers (*decide*: signing costs money).
+- [ ] Publish 0.1.0: the tag `v0.1.0` on `main`, then the draft release, its packages and its notes looked over, and published by hand.
 
 ### Known limits
 
@@ -117,3 +118,11 @@ Accepted as they are, with the reason:
 - **12. AI providers and assistant.** Set aside: Woop works with the command-line agents people already use and brings no model of its own for now. The `woop-ai` crate stays empty.
 - [ ] **13. Distribution.** Signed installers and packages for each platform, published from CI.
   - [x] Windows: a script builds and installs Woop for the user, with its icon, shortcut and uninstaller.
+  - [x] Packages for Windows, macOS and Linux built in CI from a tag, with checksums and provenance, in a draft release published by hand ([ADR 0058](adr/0058-packages-from-ci.md)).
+  - [ ] Signed installers.
+- [ ] **14. Visual polish.** After the first release, the interface is refined, each part starting from drawn designs the user chooses from. Every change keeps the contrast checked by the tests and the drawing within its time budget.
+  - [ ] Blocks: the state of each command at a glance, its time and exit code shown quietly, collapsing that moves, lighter separators.
+  - [ ] Command editor: the cursor, where the focus is, and how suggestions are offered.
+  - [ ] Sessions sidebar: icons for each kind of session, the state of agents that work or wait, groups by project.
+  - [ ] Themes and type: more themes, optional ligatures, spacing of lines and letters.
+  - [ ] Details: short transitions for panels and menus, one shape for every card, the cursor of the grid, a first welcome.
