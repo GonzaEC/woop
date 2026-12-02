@@ -254,7 +254,7 @@ impl MarkScanner {
                 (State::Csi, 0x40..=0x7e) => {
                     // With too many parameters the parser does nothing.
                     let repeats = byte == b'b' && !self.csi_other;
-                    if repeats && self.csi_first > MANY_REPEATS && self.csi_separators < 30 {
+                    if repeats && self.csi_first > MANY_REPEATS && self.csi_separators < 32 {
                         marks.push(Found {
                             end: index + 1,
                             mark: Mark::Repeat(self.csi_first),

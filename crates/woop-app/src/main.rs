@@ -188,6 +188,8 @@ pub enum Message {
     Settings(settings::Event),
     /// A key that may be held was released.
     KeyReleased(keyboard::key::Named),
+    /// Ctrl+M or Ctrl+J, which submit as Enter does, was released.
+    SubmitReleased,
     /// A key that may be held was pressed.
     KeyPressed(keyboard::key::Named),
     /// Escape was pressed while the session's menu is open.
@@ -1610,6 +1612,11 @@ impl Woop {
                     }
                 }
             }
+            Message::SubmitReleased => {
+                for pane in self.panes.values_mut() {
+                    pane.enter_released();
+                }
+            }
             Message::KeyReleased(key) => {
                 if key == keyboard::key::Named::Enter {
                     for pane in self.panes.values_mut() {
@@ -2983,6 +2990,13 @@ fn key_changed(
             key: keyboard::Key::Named(key @ (Named::Enter | Named::Escape)),
             ..
         }) => Some(Message::KeyReleased(key)),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased {
+            key: keyboard::Key::Character(ch),
+            modifiers,
+            ..
+        }) if modifiers.control() && matches!(ch.as_str(), "m" | "j" | "M" | "J") => {
+            Some(Message::SubmitReleased)
+        }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(key @ (Named::Enter | Named::Escape)),
             repeat: false,
@@ -3816,6 +3830,15 @@ mod tests {
         pane.turn_editor_on_for_tests();
         pane.complete_for_tests("git \\\n  comm");
         assert_eq!(pane.text_for_tests().trim_end(), "git \\\n  commit");
+        // Inside a quote opened above nothing is inserted: quoting for a
+        // word alone would protect nothing there.
+        for text in ["echo \"x \\\ngit comm", "echo \"x\ngit comm"] {
+            let mut pane = some_pane(1);
+            pane.shell_for_tests(Bash);
+            pane.turn_editor_on_for_tests();
+            pane.complete_for_tests(text);
+            assert_eq!(pane.text_for_tests().trim_end(), text);
+        }
     }
 
     #[test]
@@ -3912,6 +3935,48 @@ mod tests {
         }
         pane.enter_released();
         assert_eq!(run(&mut pane, &mut history), 1);
+        // Ctrl+M and Ctrl+J submit too: their release counts.
+        let released = |ch: &str, modifiers| {
+            let key = keyboard::Key::Character(ch.into());
+            let event = keyboard::Event::KeyReleased {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers,
+            };
+            let window = iced::window::Id::unique();
+            let status = iced::event::Status::Ignored;
+            key_changed(iced::Event::Keyboard(event), status, window)
+        };
+        let ctrl = keyboard::Modifiers::CTRL;
+        for ch in ["m", "j", "M"] {
+            assert!(matches!(released(ch, ctrl), Some(Message::SubmitReleased)));
+        }
+        assert!(released("m", keyboard::Modifiers::empty()).is_none());
+        assert!(released("k", ctrl).is_none());
+    }
+
+    #[test]
+    fn a_window_too_small_for_anything_keeps_what_it_had() {
+        // As a minimised one: no pane counts as not laid out because of it.
+        let mut woop = agent_beside_a_shell();
+        for id in 0..3 {
+            let size = TerminalSize::new(5, 1_000);
+            drop(woop.update(Message::Pane(id, pane::Message::Resized(size, 8_000.0))));
+        }
+        woop.shorter_since = Some(std::time::Instant::now() - 2 * SETTLED);
+        drop(woop.update(Message::Frame));
+        let kept = woop.panes[&0].history_for_tests();
+        assert!(kept < 10_000, "{kept}");
+        for id in 0..3 {
+            let size = TerminalSize::new(1, 1);
+            drop(woop.update(Message::Pane(id, pane::Message::Resized(size, 0.0))));
+        }
+        assert_eq!(woop.panes[&0].history_for_tests(), kept);
+        assert!(woop.panes[&0].is_laid_out());
     }
 
     #[test]

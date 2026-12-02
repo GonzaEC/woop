@@ -1,6 +1,6 @@
 # 0056. After the final review
 
-- **Status:** Accepted
+- **Status:** Accepted; in part replaced by [0057](0057-after-the-last-look.md)
 - **Date:** 2026-12-01
 
 ## Context

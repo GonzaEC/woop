@@ -163,6 +163,9 @@ pub struct Terminal {
     current_directory: Option<String>,
     /// The lines of the summary a selection started on.
     fold_selected: Option<(i32, i32, usize)>,
+    /// The last character given to the emulator, and how many times it
+    /// came in a row.
+    streak: (char, usize),
     /// What output may still cost by repeating characters, in cells.
     room: usize,
     /// How long the history was when the screen was last cleared: what is
@@ -283,6 +286,7 @@ impl Terminal {
             fold_selected: None,
             room: most_room(usize::from(size.rows) * usize::from(size.cols)),
             cleared_at: 0,
+            streak: (char::default(), 0),
             history_lines: HISTORY_LINES,
             selected_from: None,
         }
@@ -290,6 +294,8 @@ impl Terminal {
 
     /// Processes output produced by the process running in the terminal.
     pub fn advance(&mut self, bytes: &[u8]) {
+        let most = most_room(self.term.columns() * self.term.screen_lines());
+        self.room = (self.room + REPEAT_PER_BYTE * bytes.len()).min(most);
         if self.utf8_carry.is_empty() {
             self.advance_joined(bytes);
         } else {
@@ -307,8 +313,6 @@ impl Terminal {
     /// the parser still buffers (an invalid sequence before it) is always
     /// followed by a lead byte or ESC, which it handles like unsplit input.
     fn advance_joined(&mut self, bytes: &[u8]) {
-        let most = most_room(self.term.columns() * self.term.screen_lines());
-        self.room = (self.room + REPEAT_PER_BYTE * bytes.len()).min(most);
         let (bytes, rest) = bytes.split_at(bytes.len() - incomplete_utf8_suffix(bytes));
         self.utf8_carry.extend_from_slice(rest);
         let now = Instant::now();
@@ -406,7 +410,8 @@ impl Terminal {
     /// The only way output reaches the emulator, always through the guard:
     /// what ends a sequence makes it act too.
     fn parse(&mut self, bytes: &[u8]) {
-        let mut guard = Guard::new(&mut self.term, bytes.len(), &mut self.room);
+        let streak = self.streak;
+        let mut guard = Guard::new(&mut self.term, bytes.len(), &mut self.room, streak);
         self.parser.advance(&mut guard, bytes);
         // Synchronized updates (mode 2026) make the parser hold output
         // back until the program ends them, which a hostile program never
@@ -416,8 +421,9 @@ impl Terminal {
         if self.parser.sync_timeout().pending_timeout() {
             self.parser.stop_sync(&mut guard);
         }
-        if guard.cleared {
-            self.cleared_at = self.term.grid().history_size();
+        self.streak = guard.streak();
+        if let Some(history) = guard.cleared {
+            self.cleared_at = history;
         }
     }
 
@@ -459,6 +465,11 @@ impl Terminal {
             self.fold_selected = None;
             self.selected_from = None;
             self.blocks.recount_history(&self.term);
+            // A reflow moves rows in and out of the history: what was
+            // cleared is no longer known.
+            if reflowed && self.cleared_at > 0 {
+                self.cleared_at = history;
+            }
         } else if history > self.history {
             self.blocks.history_grew(&self.term, history - self.history);
         }
@@ -1644,6 +1655,27 @@ mod tests {
         // All of it, with the history.
         terminal.advance(b"\x1bc");
         assert!(terminal.rows_above(1).is_none());
+        // Cleared, then a full-screen program clears its own screen.
+        let mut terminal = Terminal::new(TerminalSize::new(10, 20));
+        terminal.advance(old.as_bytes());
+        terminal.advance(b"\x1b[H\x1b[2J");
+        for step in [&b"\x1b[?1049h"[..], b"\x1b[2J", b"\x1b[?1049l"] {
+            terminal.advance(step);
+        }
+        assert!(terminal.rows_above(1).is_none(), "after the other screen");
+        // Cleared, then made narrower: the rows move, still cleared.
+        let mut terminal = Terminal::new(TerminalSize::new(10, 40));
+        terminal.advance(format!("{}\r\n", "s".repeat(39)).repeat(100).as_bytes());
+        terminal.advance(b"\x1b[H\x1b[2J");
+        terminal.resize(TerminalSize::new(10, 20));
+        assert!(terminal.rows_above(1).is_none(), "after a reflow");
+        // Also when the other screen was shown at the time.
+        let mut terminal = Terminal::new(TerminalSize::new(10, 40));
+        terminal.advance(format!("{}\r\n", "s".repeat(39)).repeat(100).as_bytes());
+        terminal.advance(b"\x1b[H\x1b[2J\x1b[?1049h");
+        terminal.resize(TerminalSize::new(10, 20));
+        terminal.advance(b"\x1b[?1049l");
+        assert!(terminal.rows_above(1).is_none(), "after a hidden reflow");
     }
 
     /// Cells the emulator was made to write or move by `output`, about.
@@ -1682,6 +1714,21 @@ mod tests {
         ] {
             let cost = per_byte(unit);
             assert!(cost < 3_000, "{unit:?} costs {cost} cells for each byte");
+        }
+        // Repetitions with no character between them: a run goes on from
+        // one piece to the next, also from one that was shortened.
+        for unit in [
+            "\x1b[H\x1b[65b",
+            "\x1b[H\x1b[64b",
+            "\x1b[3J\x1b[64b",
+            "\x1b[65535;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;b",
+        ] {
+            let output = format!("\x1b[4ha{}", unit.repeat(8 * 1024 / unit.len()));
+            let cost = work(&output).saturating_sub(most_room(50 * 200)) / output.len();
+            assert!(
+                cost <= 4 * REPEAT_PER_BYTE,
+                "{unit:?} costs {cost} cells for each byte"
+            );
         }
         // As programs draw with it.
         let mut terminal = Terminal::new(TerminalSize::new(50, 200));
@@ -1798,9 +1845,14 @@ mod tests {
         ];
         let many = format!("\x1b[70{}b", ";1".repeat(40));
         let some = format!("\x1b[70{}b", ";1".repeat(28));
+        // About as many parameters as the parser keeps.
+        let edge: Vec<String> = (29..=33)
+            .flat_map(|count| [";", ":1", ";1"].map(|one| format!("\x1b[70{}b", one.repeat(count))))
+            .collect();
         let ways: Vec<&str> = ways
             .into_iter()
             .chain([many.as_str(), some.as_str()])
+            .chain(edge.iter().map(String::as_str))
             .collect();
         let size = TerminalSize::new(6, 20);
         let text = |term: &dyn Fn(Line, Column) -> char| -> String {
