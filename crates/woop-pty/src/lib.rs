@@ -439,9 +439,18 @@ impl Pty {
         if !is_program(&program) {
             return Err(spawn_error("it is gone".into()));
         }
-        let pair = native_pty_system()
-            .openpty(size.into())
-            .map_err(|err| PtyError::Open(err.to_string()))?;
+        let pair = {
+            // macOS's openpty is not safe to call from two threads at once
+            // (it finds the other side through a shared buffer): one of them
+            // fails. Opening is quick, so it is done one at a time everywhere.
+            static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = OPENING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            native_pty_system()
+                .openpty(size.into())
+                .map_err(|err| PtyError::Open(err.to_string()))?
+        };
 
         let child = pair
             .slave

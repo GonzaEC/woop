@@ -145,3 +145,38 @@ fn a_session_started_without_the_integration_takes_no_marks() {
         .advance(b"\x1b]133;A\x07$ \x1b]133;B\x07");
     assert!(session.terminal().blocks().is_empty());
 }
+
+/// Opens and closes `count` sessions of `command`, from eight threads at
+/// once: more than the system has terminals for, should closing not free
+/// them, and at the same time, as macOS does not allow by itself.
+#[cfg(unix)]
+fn open_and_close(command: &ShellCommand, count: usize) {
+    std::thread::scope(|scope| {
+        for worker in 0..8 {
+            scope.spawn(move || {
+                for round in 0..count / 8 {
+                    let session = Session::spawn(command, size())
+                        .unwrap_or_else(|err| panic!("session {round} of {worker}: {err}"));
+                    drop(session);
+                }
+            });
+        }
+    });
+}
+
+/// Closing a session frees its terminal: the system has only so many.
+#[cfg(unix)]
+#[test]
+fn closed_sessions_free_their_terminals() {
+    open_and_close(&interactive_shell(), 800);
+}
+
+/// Also when the process ignores the signal that asks it to end.
+#[cfg(unix)]
+#[test]
+fn closed_sessions_free_their_terminals_whatever_runs_in_them() {
+    let stubborn = ShellCommand::new("/bin/sh")
+        .arg("-c")
+        .arg("trap '' HUP; exec sleep 60");
+    open_and_close(&stubborn, 800);
+}

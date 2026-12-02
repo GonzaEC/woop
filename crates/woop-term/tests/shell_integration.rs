@@ -480,6 +480,10 @@ fn away_from_the_users_files(command: ShellCommand, name: &str) -> ShellCommand 
         .env("HOME", &dir)
         .env("XDG_DATA_HOME", &dir)
         .env("XDG_CONFIG_HOME", &dir)
+        // Its line editor makes lock files there, under a folder that each
+        // PowerShell started at the same time may create: on macOS, one
+        // of them could fail to (ENOENT) and stop the line editor.
+        .env("TMPDIR", &dir)
 }
 
 /// What the tests type is not added to the user's own history.
