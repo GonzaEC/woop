@@ -1680,10 +1680,15 @@ mod tests {
 
     /// Cells the emulator was made to write or move by `output`, about.
     fn work(output: &str) -> usize {
+        work_in(output, 512)
+    }
+
+    /// As `work`, with output read `piece` bytes at a time.
+    fn work_in(output: &str, piece: usize) -> usize {
         let mut terminal = Terminal::new(TerminalSize::new(50, 200));
         let before = crate::guard::WORK.with(std::cell::Cell::get);
         // As it is read: each piece may bring room.
-        for piece in output.as_bytes().chunks(512) {
+        for piece in output.as_bytes().chunks(piece) {
             terminal.advance(piece);
         }
         crate::guard::WORK.with(std::cell::Cell::get) - before
@@ -1717,18 +1722,26 @@ mod tests {
         }
         // Repetitions with no character between them: a run goes on from
         // one piece to the next, also from one that was shortened.
+        // In insert mode a printed character moves the rest of its row:
+        // about a row for each byte, as plain text costs, besides the room.
         for unit in [
             "\x1b[H\x1b[65b",
             "\x1b[H\x1b[64b",
             "\x1b[3J\x1b[64b",
             "\x1b[65535;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;b",
+            "\x1b[H\u{301}\x1b[64b",
+            "\x1b[Ha\x1b[64b",
+            "\x1b[H\x1b[2J\x1b[64b",
         ] {
             let output = format!("\x1b[4ha{}", unit.repeat(8 * 1024 / unit.len()));
-            let cost = work(&output).saturating_sub(most_room(50 * 200)) / output.len();
-            assert!(
-                cost <= 4 * REPEAT_PER_BYTE,
-                "{unit:?} costs {cost} cells for each byte"
-            );
+            for piece in [512, 13, 7, 1] {
+                let cost =
+                    work_in(&output, piece).saturating_sub(most_room(50 * 200)) / output.len();
+                assert!(
+                    cost <= 200 + 2 * REPEAT_PER_BYTE,
+                    "{unit:?} in pieces of {piece} costs {cost} cells for each byte"
+                );
+            }
         }
         // As programs draw with it.
         let mut terminal = Terminal::new(TerminalSize::new(50, 200));

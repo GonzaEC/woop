@@ -269,6 +269,26 @@ pub fn quoted_from_above(lines: &[String], line: usize, column: usize, shell: Sh
     open && word_before(&text, text.len(), shell).start < offset
 }
 
+/// Whether the command up to byte `column` of line `line` holds quoting
+/// that `words_before` does not read as the shell does: `$'...'`, where
+/// `\'` does not end the quote, and commands substituted with `$(` or
+/// backticks, which may hold quotes of their own. A quote may be open there
+/// that Woop takes as closed, and what it quotes would protect nothing: the
+/// shell completes instead.
+pub fn hard_to_quote(lines: &[String], line: usize, column: usize, shell: Shell) -> bool {
+    let line = line.min(lines.len());
+    let current = lines.get(line).map_or("", String::as_str);
+    let before = current.get(..column).unwrap_or(current);
+    lines[..line]
+        .iter()
+        .map(String::as_str)
+        .chain([before])
+        .any(|text| {
+            text.contains("$(")
+                || (shell != Shell::PowerShell && (text.contains("$'") || text.contains('`')))
+        })
+}
+
 /// Whether `word` gives a variable a value for the command after it.
 pub fn is_assignment(word: &str, shell: Shell) -> bool {
     let Some((name, _)) = word.split_once('=') else {
@@ -864,6 +884,32 @@ mod tests {
         assert!(!at_end(&["echo \"x\"", "./my"], Shell::Bash));
         assert!(!at_end(&["ls \"./my"], Shell::Bash));
         assert!(!at_end(&["echo a", "ls \"./my"], Shell::Bash));
+    }
+
+    #[test]
+    fn quoting_woop_does_not_read_is_left_to_the_shell() {
+        let at_end = |lines: &[&str], shell| {
+            let lines: Vec<String> = lines.iter().map(|&line| line.to_owned()).collect();
+            let last = lines.len() - 1;
+            hard_to_quote(&lines, last, lines[last].len(), shell)
+        };
+        // bash is still inside the quote after `\'`: a name quoted here
+        // would close it (checked with bash).
+        assert!(at_end(&["echo $'it\\'s", "./my"], Shell::Bash));
+        assert!(at_end(&["echo $'it\\'s ./my"], Shell::Bash));
+        assert!(at_end(&["echo $'it\\'s ./my"], Shell::Zsh));
+        // A quote inside a substitution inside a quote.
+        assert!(at_end(&["echo \"$(echo \"a ./my"], Shell::Bash));
+        assert!(at_end(&["echo \"`echo \"a ./my"], Shell::Bash));
+        assert!(at_end(&["echo \"$(echo \"a ./my"], Shell::PowerShell));
+        // Only before the cursor.
+        let lines = vec!["ls ./my $(x)".to_owned()];
+        assert!(!hard_to_quote(&lines, 0, 7, Shell::Bash));
+        // Ordinary quoting is read by Woop; in PowerShell a backtick
+        // escapes.
+        assert!(!at_end(&["echo 'it' \"x\" ./my"], Shell::Bash));
+        assert!(!at_end(&["echo $HOME ./my"], Shell::Bash));
+        assert!(!at_end(&["echo `$x ./my"], Shell::PowerShell));
     }
 
     fn word(line: &str, shell: Shell) -> Word {
