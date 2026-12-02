@@ -38,7 +38,10 @@ if ($running) { throw 'Woop is open. Close it and run this again.' }
 if ($packaged) {
     $files = [ordered]@{}
     foreach ($name in $own) { $files[$name] = Join-Path $PSScriptRoot $name }
-    $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION.txt') -TotalCount 1).Trim()
+    $versionFile = Join-Path $PSScriptRoot 'VERSION.txt'
+    if (-not (Test-Path -LiteralPath $versionFile)) { throw "$versionFile is missing." }
+    $version = "$(Get-Content -LiteralPath $versionFile -TotalCount 1)".Trim()
+    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "$versionFile does not hold a version." }
 } else {
     $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
     # cargo by its full path, not by a name looked up in the current directory.

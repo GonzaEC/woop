@@ -9,7 +9,8 @@ Woop could only be installed by building it, which needs Rust and several minute
 
 ## Decision
 
-- **A tag such as `v0.1.0` makes the packages** in a workflow of its own (`release.yml`), from the sources alone: `--locked`, no cache, on GitHub's runners. The tag must name the version in `Cargo.toml`.
+- **A tag such as `v0.1.0` makes the packages** in a workflow of its own (`release.yml`), from the sources alone: `--locked`, no cache, on GitHub's runners. The tag must name the version in `Cargo.toml`, in numbers only, and be on `main`.
+- **Only the owner may create, move or delete `v*` tags**, by a rule of the repository: a tag also chooses the copy of the workflow that runs, so a check inside it stops mistakes, not someone with write access.
 - **Packages:**
   - Windows, x86_64: a zip with the program and its installer, which now installs a program next to it, or builds one from the repository as before.
   - macOS, 11 or newer: `Woop.app` for Apple silicon and Intel in one, in a zip.
@@ -18,8 +19,8 @@ Woop could only be installed by building it, which needs Rust and several minute
 - **Unsigned.** On macOS, the bundle is signed for the machine only, as Apple silicon requires, with no developer identity.
 - **Checks for who downloads them:**
   - `SHA256SUMS` holds the checksum of every package.
-  - GitHub's attestation of provenance records which repository, workflow and commit built each one, and anyone can verify it with `gh attestation verify`.
-- **A draft, published by hand.** The workflow leaves the packages in a draft release that nobody sees until a person publishes it. Only that last job may write to the repository, and only the one before it may ask GitHub for the attestation; both run only for a tag.
+  - GitHub's attestation of provenance records which repository, workflow and tag built each one and the checksums. The notes show how to verify it with `gh attestation verify`, naming the release workflow and the tag: the repository alone would accept any of its workflows.
+- **A draft, published by hand.** The workflow leaves the packages in a draft release that nobody sees until a person publishes it. Only that last job may write to the repository, and it reads nothing of it; only the one before it may ask GitHub for the attestation. Both run only for a tag.
 - **Pull requests that change how packages are made** build them too, as artifacts of the run, and publish nothing.
 - On Linux, the window's application id is `woop`, as the entry for the menu.
 

@@ -20,7 +20,7 @@ install -m 644 "$root/LICENSE" "$dir/LICENSE.txt"
 install -m 644 "$root/crates/woop-app/fonts/Inter-LICENSE.txt" "$dir/Inter-LICENSE.txt"
 mkdir -p "$out"
 archive="$(cd "$out" && pwd)/$name.tar.gz"
-# Owned by nobody in particular, so that unpacking as root gives no one else
+# Owned by root, as numbers, so that unpacking as root gives no one else
 # the files.
 tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$archive" "$name"
 echo "$archive"

@@ -4,10 +4,11 @@ Each [release](https://github.com/GonzaEC/woop/releases) has a package for each 
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify <package> --repo GonzaEC/woop
+gh attestation verify <package> --repo GonzaEC/woop \
+  --signer-workflow GonzaEC/woop/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
-The packages are not signed yet: the first time Woop opens, Windows says that it protected your computer ("More info", then "Run anyway"), and macOS opens it only from its menu (Control-click, then Open).
+The packages are not signed yet: the first time Woop opens, Windows says that it protected your computer ("More info", then "Run anyway"), and macOS refuses it until you choose "Open Anyway" for it in System Settings, under Privacy & Security.
 
 ## Windows
 
