@@ -252,6 +252,23 @@ pub fn words_at(lines: &[String], line: usize, column: usize, shell: Shell) -> V
     }
 }
 
+/// Whether the word at byte `column` of line `line` is inside a quote
+/// opened in a line above. What is inserted there would be quoted for a
+/// word that stands alone, and protect nothing.
+pub fn quoted_from_above(lines: &[String], line: usize, column: usize, shell: Shell) -> bool {
+    let line = line.min(lines.len());
+    let mut text: String = lines[..line]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let offset = text.len();
+    // A space ends the word above unless a quote is still open.
+    let open = word_before(&format!("{text} "), offset + 1, shell).start <= offset;
+    let current = lines.get(line).map_or("", String::as_str);
+    text.push_str(current.get(..column).unwrap_or(current));
+    open && word_before(&text, text.len(), shell).start < offset
+}
+
 /// Whether `word` gives a variable a value for the command after it.
 pub fn is_assignment(word: &str, shell: Shell) -> bool {
     let Some((name, _)) = word.split_once('=') else {
@@ -828,6 +845,26 @@ impl List {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quote_opened_above_is_known() {
+        let at_end = |lines: &[&str], shell| {
+            let lines: Vec<String> = lines.iter().map(|&line| line.to_owned()).collect();
+            let last = lines.len() - 1;
+            quoted_from_above(&lines, last, lines[last].len(), shell)
+        };
+        // Still open where the cursor is, continued or not.
+        assert!(at_end(&["echo \"x \\", "./my"], Shell::Bash));
+        assert!(at_end(&["echo \"x", "./my"], Shell::Bash));
+        assert!(at_end(&["echo 'x", "a", "./my"], Shell::Bash));
+        assert!(at_end(&["echo \"x `", "./my"], Shell::PowerShell));
+        // Closed, or never open.
+        assert!(!at_end(&["echo \"x \\", "y\" ./my"], Shell::Bash));
+        assert!(!at_end(&["echo x \\", "./my"], Shell::Bash));
+        assert!(!at_end(&["echo \"x\"", "./my"], Shell::Bash));
+        assert!(!at_end(&["ls \"./my"], Shell::Bash));
+        assert!(!at_end(&["echo a", "ls \"./my"], Shell::Bash));
+    }
 
     fn word(line: &str, shell: Shell) -> Word {
         word_before(line, line.len(), shell)

@@ -667,6 +667,9 @@ impl Pane {
             // Handled by the window before reaching a pane.
             Message::Key(KeyAction::Workspace(_) | KeyAction::Command(_)) => {}
             Message::Scroll(lines) => self.scroll(lines),
+            // A window made smaller than anything, such as a minimised one:
+            // what it had is kept.
+            Message::Resized(_, width) if width <= 0.0 => {}
             Message::Resized(size, width) => {
                 let same = self.size == size && self.width > 0.0;
                 self.width = width;
@@ -1282,7 +1285,10 @@ impl Pane {
                 '/'
             },
         };
-        let free = cursor.selection.is_none();
+        // Inside a quote opened above, quoting for the word alone would
+        // protect nothing: the shell completes it instead.
+        let free = cursor.selection.is_none()
+            && !completion::quoted_from_above(&lines, position.line, position.column, shell);
         // An argument of a command with a specification (ADR 0024);
         // otherwise a path, except for the command itself.
         let spec = (free && words.len() >= start + 2)
