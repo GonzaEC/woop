@@ -14,6 +14,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - 2026-12-01: audit of `8395d0a` (the fixes of ADR 0056) on Windows: all ten steps passed, 20,000 cases for each property in debug and release.
 - 2026-12-01: security review of the fixes of ADR 0056; its findings are in ADR 0057.
 - 2026-12-01: security review of the release workflow (ADR 0058); its findings were fixed with it.
+- 2026-12-02: `cargo-deny` 0.22.2, the newest, in CI and by hand: its changes are stricter checks of what it reads; all four checks pass.
 
 ## Pending reviews and measurements
 
