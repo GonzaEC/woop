@@ -13,12 +13,12 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - 2026-11-30: the real window (Windows, 144 Hz, 1100x700, font 18, unfocused, `2552ed8` against `d0f11f8`). From a message to its presented frame: 1.0 ms in the editor (was 0.7) and 1.7 ms for an echo (was 1.35), without the keyboard and the screen. Frames under a flood: 6.94 ms, 99% under 7.7, as before. First frame at about 0.41 s (was 0.40). Idle: no processor time measured. Memory, private: 148 MB (was 136), 228 with eight sessions (was 216).
 - 2026-12-01: audit of `8395d0a` (the fixes of ADR 0056) on Windows: all ten steps passed, 20,000 cases for each property in debug and release.
 - 2026-12-01: security review of the fixes of ADR 0056; its findings are in ADR 0057.
+- 2026-12-02: security review of the fixes of ADR 0057 and of opening terminals one at a time. Nothing critical, high or medium. Its two low findings were fixed: completion leaves to the shell a command with `$'...'`, `$(` or backticks before the cursor, where a quote may be open that Woop does not see; and the bound on repetitions is also tested with output read 1, 7 and 13 bytes at a time.
 - 2026-12-01: security review of the release workflow (ADR 0058); its findings were fixed with it.
 
 ## Pending reviews and measurements
 
 - Before each release: newer versions of `cargo-deny`, which nothing proposes (ADR 0045).
-- A security review of the fixes of ADR 0057, which are small, and a run of the audit with them.
 - A person tries the packages of a release before it is published, and the macOS and Linux ones once (ADR 0058).
 
 ## Pending manual tests

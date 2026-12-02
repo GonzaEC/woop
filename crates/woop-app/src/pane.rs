@@ -1285,10 +1285,12 @@ impl Pane {
                 '/'
             },
         };
-        // Inside a quote opened above, quoting for the word alone would
-        // protect nothing: the shell completes it instead.
+        // Inside a quote opened above, or one Woop may not see, quoting for
+        // the word alone would protect nothing: the shell completes it
+        // instead.
         let free = cursor.selection.is_none()
-            && !completion::quoted_from_above(&lines, position.line, position.column, shell);
+            && !completion::quoted_from_above(&lines, position.line, position.column, shell)
+            && !completion::hard_to_quote(&lines, position.line, position.column, shell);
         // An argument of a command with a specification (ADR 0024);
         // otherwise a path, except for the command itself.
         let spec = (free && words.len() >= start + 2)
