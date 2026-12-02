@@ -39,7 +39,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 ### 5. Release
 
 - [x] A security review of everything since ADR 0050, and its findings ([ADR 0056](adr/0056-after-the-final-review.md)).
-- [ ] A last look at the fixes of ADR 0056.
+- [x] A last look at the fixes of ADR 0056, and its findings ([ADR 0057](adr/0057-after-the-last-look.md)).
 - [ ] The audit (`scripts/audit.sh`), with long runs in debug and release, and what [deferred checks](deferred-checks.md) lists.
 - [ ] The manual tests of [deferred checks](deferred-checks.md) on Windows; macOS and Linux tried by a person at least once.
 - [x] Contrast of every text in each theme, checked by a test.

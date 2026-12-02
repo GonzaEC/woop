@@ -49,22 +49,35 @@ pub(crate) struct Guard<'a, T> {
     text: usize,
     room: &'a mut usize,
     last: char,
-    /// The whole screen was cleared.
-    pub(crate) cleared: bool,
+    /// How long the history was when the whole main screen was last
+    /// cleared.
+    pub(crate) cleared: Option<usize>,
     run: usize,
 }
 
 impl<'a, T: EventListener> Guard<'a, T> {
     /// For a piece of `length` bytes.
-    pub(crate) fn new(term: &'a mut Term<T>, length: usize, room: &'a mut usize) -> Self {
+    /// `streak` is the last character and how many times it came in a
+    /// row, before this piece: a run goes on across pieces.
+    pub(crate) fn new(
+        term: &'a mut Term<T>,
+        length: usize,
+        room: &'a mut usize,
+        streak: (char, usize),
+    ) -> Self {
         Self {
             term,
             text: length,
             room,
-            last: '\0',
-            cleared: false,
-            run: 0,
+            last: streak.0,
+            cleared: None,
+            run: streak.1,
         }
+    }
+
+    /// The last character, and how many times it came in a row.
+    pub(crate) fn streak(&self) -> (char, usize) {
+        (self.last, self.run)
     }
 
     /// More tabs than this lead nowhere else.
@@ -310,8 +323,11 @@ impl<T: EventListener> Handler for Guard<'_, T> {
             ClearMode::Below => first.line.0 == 0 && first.column.0 == 0,
             _ => false,
         };
-        self.cleared |= whole;
         Handler::clear_screen(self.term, a0);
+        // The alternate screen has no history above it.
+        if whole && !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.cleared = Some(self.term.grid().history_size());
+        }
     }
 
     fn clear_tabs(&mut self, a0: TabulationClearMode) {
@@ -508,7 +524,7 @@ mod tests {
         let titles = Titles::default();
         let mut term = Term::new(Config::default(), &Size, titles.clone());
         let mut room = 0;
-        let mut guard = Guard::new(&mut term, 1, &mut room);
+        let mut guard = Guard::new(&mut term, 1, &mut room, (char::default(), 0));
         guard.set_title(Some("t".repeat(60_000)));
         guard.push_title();
         guard.set_title(Some("short".into()));
