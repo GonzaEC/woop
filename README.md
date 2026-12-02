@@ -46,7 +46,7 @@ The integration loads on its own, after your configuration, and changes none of 
 
 ## Installing
 
-There are no packages yet. On Windows, a script builds Woop and installs it for your user, with its shortcut in the Start menu: see [installer](installer/README.md). Elsewhere, build it from source.
+Packages for Windows, macOS and Linux come with each [release](https://github.com/GonzaEC/woop/releases), with their checksums; those for macOS and Linux are experimental for now. They install for your user, with no administrator: see [installer](installer/README.md). On Windows, the same script can also build Woop from the repository.
 
 ## Building from source
 

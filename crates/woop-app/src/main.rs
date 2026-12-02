@@ -63,6 +63,21 @@ const INITIAL_SIZE: TerminalSize = TerminalSize {
 };
 const APP_NAME: &str = "Woop";
 
+/// On Linux, the name the menu of applications knows Woop by, so that its
+/// windows are shown as its own.
+#[cfg(target_os = "linux")]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific {
+        application_id: "woop".to_owned(),
+        ..Default::default()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific::default()
+}
+
 fn main() -> iced::Result {
     ui::load_fonts();
     iced::application(Woop::new, Woop::update, Woop::view)
@@ -77,6 +92,7 @@ fn main() -> iced::Result {
             icon: ui::window_icon(),
             decorations: !titlebar::OWN_FRAME,
             exit_on_close_request: false,
+            platform_specific: platform_window(),
             ..iced::window::Settings::default()
         })
         .default_font(ui::font())

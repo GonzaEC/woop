@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Woop
+GenericName=Terminal
+Comment=A fast, lightweight terminal
+Exec=woop
+Icon=woop
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupWMClass=woop

@@ -76,3 +76,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0055](0055-shells-on-ci.md) | Install the shells CI does not have | Accepted |
 | [0056](0056-after-the-final-review.md) | After the final review | Accepted |
 | [0057](0057-after-the-last-look.md) | After the last look | Accepted |
+| [0058](0058-packages-from-ci.md) | Build the packages in CI and publish them by hand | Accepted |
