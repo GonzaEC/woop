@@ -16,6 +16,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - 2026-12-02: audit of `419c906` (the fixes of ADR 0057, terminals opened one at a time) on Windows: all ten steps passed, 20,000 cases for each property in debug and release.
 - 2026-12-02: security review of the fixes of ADR 0057 and of opening terminals one at a time. Nothing critical, high or medium. Its two low findings were fixed: completion leaves to the shell a command with `$'...'`, `$(` or backticks before the cursor, where a quote may be open that Woop does not see; and the bound on repetitions is also tested with output read 1, 7 and 13 bytes at a time.
 - 2026-12-01: security review of the release workflow (ADR 0058); its findings were fixed with it.
+- 2026-12-02: `cargo-deny` 0.22.2, the newest, in CI and by hand: its changes are stricter checks of what it reads; all four checks pass.
 
 ## Pending reviews and measurements
 
