@@ -1,16 +1,46 @@
 # Installing Woop
 
+Each [release](https://github.com/GonzaEC/woop/releases) has a package for each system, `SHA256SUMS` with their checksums, and GitHub's record of where each was built ([ADR 0058](../docs/adr/0058-packages-from-ci.md)). Check what you downloaded before you open it:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify <package> --repo GonzaEC/woop \
+  --signer-workflow GonzaEC/woop/.github/workflows/release.yml --source-ref refs/tags/v<version>
+```
+
+The packages are not signed yet: the first time Woop opens, Windows says that it protected your computer ("More info", then "Run anyway"), and macOS refuses it until you choose "Open Anyway" for it in System Settings, under Privacy & Security.
+
 ## Windows
 
-From the repository's folder, with [Rust](https://www.rust-lang.org/tools/install) installed:
+Unzip `woop-<version>-windows-x86_64.zip` and run, in its folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It installs Woop for your user in `%LOCALAPPDATA%\Programs\Woop`, with a shortcut in the Start menu. It needs no administrator. Run the one of a newer package, with Woop closed, to update.
+
+To remove it, use the list of installed programs of Windows, or run `uninstall.ps1` in that folder. Settings and remembered sessions stay.
+
+### From the repository
+
+With [Rust](https://www.rust-lang.org/tools/install) installed, the same script builds the optimized version first:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\windows\install.ps1
 ```
 
-It builds the optimized version and installs it for your user in `%LOCALAPPDATA%\Programs\Woop`, with a shortcut in the Start menu. It needs no administrator. Run it again, with Woop closed, to update.
+## macOS (experimental)
 
-To remove it, use the list of installed programs of Windows, or run `uninstall.ps1` in that folder. Settings and remembered sessions stay.
+Unzip `woop-<version>-macos-universal.zip` and move `Woop.app` to Applications. It runs on macOS 11 or newer, on Apple silicon and Intel.
+
+## Linux (experimental)
+
+Unpack `woop-<version>-linux-x86_64.tar.gz` and run `./install.sh` in its folder. It installs Woop for your user in `~/.local/bin`, with its icon and its entry in the menu of applications; `./install.sh --remove` removes them.
+
+## How the packages are made
+
+A tag such as `v0.1.0` makes them, in `.github/workflows/release.yml`, with the scripts in [`packaging`](../packaging): they end in a draft release that a person publishes by hand.
 
 ## The icon
 

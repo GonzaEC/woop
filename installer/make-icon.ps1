@@ -1,5 +1,6 @@
 # Draws Woop's icon and writes it where the program and the installer read
-# it: `woop.ico` (Windows) and `woop-64.rgba` (the window's icon, raw pixels).
+# it: `woop.ico` (Windows), `woop-64.rgba` (the window's icon, raw pixels)
+# and `woop-512.png` (the packages of macOS and Linux).
 # Only needed when the drawing changes; its results are in the repository.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -93,4 +94,9 @@ for ($y = 0; $y -lt 64; $y++) {
     }
 }
 [System.IO.File]::WriteAllBytes((Join-Path $assets 'woop-64.rgba'), $pixels)
+$bitmap.Dispose()
+
+# For the packages of macOS and Linux, which make their sizes from it.
+$bitmap = New-Icon 512
+$bitmap.Save((Join-Path $assets 'woop-512.png'), [System.Drawing.Imaging.ImageFormat]::Png)
 $bitmap.Dispose()

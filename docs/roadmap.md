@@ -43,7 +43,8 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 - [ ] The audit (`scripts/audit.sh`), with long runs in debug and release, and what [deferred checks](deferred-checks.md) lists.
 - [ ] The manual tests of [deferred checks](deferred-checks.md) on Windows; macOS and Linux tried by a person at least once.
 - [x] Contrast of every text in each theme, checked by a test.
-- [ ] Packages for each platform built and published from CI, with checksums; signed installers (*decide*: signing costs money).
+- [x] Packages for each platform built in CI, with checksums and provenance, in a draft release published by hand ([ADR 0058](adr/0058-packages-from-ci.md)).
+- [ ] Signed installers (*decide*: signing costs money).
 
 ### Known limits
 
