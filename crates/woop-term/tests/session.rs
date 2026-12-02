@@ -146,7 +146,9 @@ fn a_session_started_without_the_integration_takes_no_marks() {
     assert!(session.terminal().blocks().is_empty());
 }
 
-/// Opens and closes `count` sessions of `command`, eight at a time.
+/// Opens and closes `count` sessions of `command`, from eight threads at
+/// once: more than the system has terminals for, should closing not free
+/// them, and at the same time, as macOS does not allow by itself.
 #[cfg(unix)]
 fn open_and_close(command: &ShellCommand, count: usize) {
     std::thread::scope(|scope| {
@@ -154,7 +156,7 @@ fn open_and_close(command: &ShellCommand, count: usize) {
             scope.spawn(move || {
                 for round in 0..count / 8 {
                     let session = Session::spawn(command, size())
-                        .unwrap_or_else(|err| panic!("session {} of {worker}: {err}", round));
+                        .unwrap_or_else(|err| panic!("session {round} of {worker}: {err}"));
                     drop(session);
                 }
             });
