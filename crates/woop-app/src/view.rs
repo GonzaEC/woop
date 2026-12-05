@@ -1129,7 +1129,7 @@ pub fn result_label(
 }
 
 /// Formats a command's duration compactly: `850 ms`, `4.2 s`, `3m 07s`.
-fn format_duration(duration: Duration) -> String {
+pub fn format_duration(duration: Duration) -> String {
     let millis = duration.as_millis();
     if millis < 1_000 {
         format!("{millis} ms")

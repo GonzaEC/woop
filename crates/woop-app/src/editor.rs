@@ -57,6 +57,39 @@ pub struct Panel<'a> {
     pub colors: Option<syntax::Settings>,
     /// What is suggested after the line, and the columns before it.
     pub suggestion: Option<(usize, String)>,
+    /// How the pane's last command ended, if the shell said.
+    pub last: Option<Ended>,
+}
+
+/// How a command ended, as the editor's footer shows it (ADR 0064).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// It ended with exit code 0.
+    pub passed: bool,
+    /// Its exit code if it failed, and how long it ran.
+    pub label: String,
+}
+
+/// How a command that ended with `exit_code` after `duration` is shown:
+/// nothing when the shell did not report how it ended.
+pub fn ended(exit_code: Option<i32>, duration: Option<std::time::Duration>) -> Option<Ended> {
+    let code = exit_code?;
+    let time = duration.map(crate::view::format_duration);
+    let label = match (code, time) {
+        (0, Some(time)) => time,
+        (0, None) => "Done".to_owned(),
+        (code, Some(time)) => format!("Exit {code} · {time}"),
+        (code, None) => format!("Exit {code}"),
+    };
+    Some(Ended {
+        passed: code == 0,
+        label,
+    })
+}
+
+/// Room left of the text for the prompt's mark: two cells.
+pub fn mark_width(metrics: Metrics) -> f32 {
+    2.0 * metrics.cell_width
 }
 
 /// Most entries of the completion list shown at once.
@@ -230,7 +263,7 @@ impl Room {
         } else {
             f32::from(columns) * metrics.cell_width + 2.0 * crate::view::PADDING
         };
-        let around = 2.0 * (MARGIN + 6.0 + PADDING);
+        let around = 2.0 * (MARGIN + 6.0 + PADDING) + mark_width(metrics);
         Self {
             width: (width - around).max(metrics.cell_width),
             metrics,
@@ -360,6 +393,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         branch,
         colors,
         suggestion,
+        last,
     } = panel;
     let active = takes_keys && matches!(status, GateStatus::Active | GateStatus::Confirm);
     let context = context(content, None, keys, completing);
@@ -378,7 +412,10 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
         .font(metrics.font)
         .size(metrics.font_size)
         .line_height(text::LineHeight::Absolute(metrics.cell_height.into()))
-        .padding(PADDING)
+        .padding(Padding {
+            left: PADDING + mark_width(metrics),
+            ..Padding::new(PADDING)
+        })
         .height(Length::Fixed(height))
         .wrapping(text::Wrapping::WordOrGlyph)
         .style(move |_theme, status| text_editor::Style {
@@ -406,8 +443,24 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
             .into(),
         _ => editor.into(),
     };
+    // Before the text, the prompt's mark: of the accent while the keyboard
+    // is here (ADR 0064).
+    let mark = text("\u{276F}")
+        .font(metrics.font)
+        .size(metrics.font_size)
+        .line_height(text::LineHeight::Absolute(metrics.cell_height.into()))
+        .shaping(text::Shaping::Advanced)
+        .color(if active { style.accent } else { style.muted });
+    let mut editor = iced::widget::stack![
+        editor,
+        container(mark).padding(Padding {
+            top: PADDING,
+            left: PADDING,
+            ..Padding::ZERO
+        })
+    ];
     // After the text, on the editor's first line.
-    let mut editor = iced::widget::stack![editor];
+    let suggestion_shown = suggestion.is_some();
     if let Some((columns, rest)) = suggestion {
         let ghost = text(rest)
             .font(metrics.font)
@@ -421,7 +474,7 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
             .wrapping(text::Wrapping::None);
         editor = editor.push(container(ghost).padding(Padding {
             top: PADDING,
-            left: PADDING + columns as f32 * metrics.cell_width,
+            left: PADDING + mark_width(metrics) + columns as f32 * metrics.cell_width,
             ..Padding::ZERO
         }));
     }
@@ -454,7 +507,29 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
     if let Some(branch) = branch {
         footer = footer.push(container(chip(Icon::Branch, branch)).padding([3.0, 6.0]));
     }
-    let message = ui::label(message.unwrap_or_default(), ui::SMALL, style.warning);
+    // How the last command ended (ADR 0064).
+    if let Some(last) = last {
+        let color = if last.passed {
+            palette.success
+        } else {
+            style.failure
+        };
+        footer = footer.push(
+            container(
+                row![ui::dot(color), ui::label(last.label, ui::SMALL, color)]
+                    .spacing(6)
+                    .align_y(alignment::Vertical::Center),
+            )
+            .padding([3.0, 6.0]),
+        );
+    }
+    // A message, or else what the keys do now.
+    let message = match message {
+        Some(message) => ui::label(message, ui::SMALL, style.warning),
+        None if active && suggestion_shown => ui::label("\u{2192} accepts", ui::SMALL, style.muted),
+        None if active => ui::label("Shift+Enter: new line", ui::SMALL, style.muted),
+        None => ui::label("", ui::SMALL, style.muted),
+    };
     let ready = active && !content.is_empty();
     let (fill, ink) = if ready {
         (style.text, style.card)
@@ -484,16 +559,19 @@ pub fn panel(panel: Panel<'_>) -> Element<'_, Message> {
     .height(Length::Fixed(FOOTER))
     .padding(Padding::from([0.0, 2.0]))
     .clip(true);
-    // The line around it says whether the keyboard is here.
+    // The line around it, of the accent, says the keyboard is here.
     let line = if active {
-        crate::theme::mix(style.line, style.text, 0.16)
+        iced::Color {
+            a: 0.55,
+            ..style.accent
+        }
     } else {
         style.line
     };
     let card = container(column![editor, footer])
         .width(Length::Fill)
         .padding(Padding::from([4.0, 6.0]))
-        .style(ui::surface(style.card, line, 8.0));
+        .style(ui::surface(style.card, line, ui::PANEL_RADIUS));
     let panel = container(card).padding(MARGIN);
     // Any click on the panel, also outside the text, keeps the keyboard on
     // the editor. A right click pastes, as on the grid: into the editor
@@ -578,8 +656,9 @@ mod tests {
         for width in [120.0, 260.0, 480.0, 480.5, 1000.0, 1005.0_f32] {
             let columns = metrics.grid_size(iced::Size::new(width, 100.0)).cols;
             let room = Room::new(width, columns, metrics);
-            // The panel's margin, its card's padding and the editor's own.
-            let real = |line: &str| real_rows(line, width - 40.0, metrics);
+            // The panel's margin, its card's padding, the editor's own and the
+            // prompt's mark.
+            let real = |line: &str| real_rows(line, width - 40.0 - mark_width(metrics), metrics);
             for seed in 0..200_usize {
                 let line: Vec<&str> = (0..1 + seed % 14)
                     .map(|index| words[(seed * 7 + index * 5 + seed / 3) % words.len()])
@@ -602,6 +681,22 @@ mod tests {
             let tabs = "\t".repeat(30);
             assert_eq!(room.row_starts(&tabs).len(), real(&tabs), "{width} tabs");
         }
+    }
+
+    #[test]
+    fn the_footer_says_how_the_last_command_ended() {
+        use std::time::Duration;
+        let shown = |code, millis: Option<u64>| {
+            ended(code, millis.map(Duration::from_millis)).map(|ended| (ended.passed, ended.label))
+        };
+        assert_eq!(shown(None, Some(4_230)), None, "the shell did not say");
+        assert_eq!(shown(Some(0), Some(4_230)), Some((true, "4.2 s".into())));
+        assert_eq!(shown(Some(0), None), Some((true, "Done".into())));
+        assert_eq!(
+            shown(Some(2), Some(850)),
+            Some((false, "Exit 2 · 850 ms".into()))
+        );
+        assert_eq!(shown(Some(-1), None), Some((false, "Exit -1".into())));
     }
 
     #[test]
