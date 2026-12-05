@@ -322,20 +322,6 @@ fn dot_color(entry: &Entry, style: Style) -> Color {
     }
 }
 
-/// A small round mark of `color`.
-fn dot<'a>(color: Color) -> Element<'a, Message> {
-    container(Space::new().width(7).height(7))
-        .style(move |_| container::Style {
-            background: Some(iced::Background::Color(color)),
-            border: iced::Border {
-                radius: 4.0.into(),
-                ..iced::Border::default()
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
 /// A label on a tinted background of its own colour.
 fn tag<'a>(text: &'a str, color: Color) -> Element<'a, Message> {
     container(ui::label(text, ui::SMALL, color))
@@ -494,7 +480,7 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
             style.muted
         };
         let line = row![
-            dot(dot_color(entry, style)),
+            ui::dot(dot_color(entry, style)),
             Icon::Terminal.view(16.0, color),
             container(name).width(Length::Fill).clip(true),
             Space::new().width(22),
@@ -629,8 +615,8 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
         let mut chip = row![].spacing(5).align_y(iced::alignment::Vertical::Center);
         match choice {
             Filter::All => {}
-            Filter::Waiting => chip = chip.push(dot(style.warning)),
-            Filter::Working => chip = chip.push(dot(style.accent)),
+            Filter::Waiting => chip = chip.push(ui::dot(style.warning)),
+            Filter::Working => chip = chip.push(ui::dot(style.accent)),
         }
         let chosen = choice == filter;
         chip = chip

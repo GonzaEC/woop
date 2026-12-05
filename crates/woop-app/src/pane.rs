@@ -400,6 +400,21 @@ impl Pane {
         }
     }
 
+    /// How the last command that finished ended, for the editor's footer
+    /// (ADR 0064): only with the integration, which reports it.
+    fn last_ended(&self) -> Option<editor::Ended> {
+        if !self.integration {
+            return None;
+        }
+        let last = self
+            .session
+            .terminal()
+            .blocks()
+            .iter()
+            .rfind(|block| block.state() == woop_term::BlockState::Finished)?;
+        editor::ended(last.exit_code(), last.duration())
+    }
+
     /// Follows what the program is doing, for a session that runs an agent.
     pub fn follow_activity(&mut self) {
         self.activity = Some(Activity::started(Instant::now()));
@@ -824,6 +839,7 @@ impl Pane {
             directory: self
                 .directory_name()
                 .map(|name| crate::glyphs::drawable_name(name, crate::ui::font())),
+            last: self.last_ended(),
         });
         match &self.completion {
             // Drawn over the bottom of the grid, so the grid keeps its size.
@@ -836,7 +852,7 @@ impl Pane {
                     .padding(iced::Padding {
                         // Where the editor's text starts: the bar, the marker
                         // and the editor's padding, less the card's own edge.
-                        left: 12.0,
+                        left: 12.0 + editor::mark_width(self.metrics),
                         right: 8.0 * self.metrics.cell_width,
                         bottom: 4.0,
                         top: 0.0,

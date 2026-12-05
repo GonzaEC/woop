@@ -29,6 +29,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - Archived sessions (ADR 0061): archiving from the menu, also while something runs; the list at the bottom of the sidebar, opening one again (a deleted folder, an agent no longer installed) and forgetting one; after restarting, also with remembering sessions off.
 - The window on Windows 11 (ADR 0062): rounded corners and the shadow, no line along the top, square when maximized, snapped to a side, also at 125 and 150 percent; on Windows 10, square corners.
 - The edges of blocks (ADR 0063): running, passed, failed and without a result, in each theme; a long output scrolled so the prompt is above; collapsed blocks, splits and the search over them.
+- The composer (ADR 0064): the accent line and mark with and without the keyboard, in splits; the result of the last command (passed, failed, a shell without the integration); the key hints and a message over them; wrapping, the grey suggestion and the completion list lined up with the text; an input method.
 - The bundled grid typeface (ADR 0059) at 100, 125, 150 and 200 percent on each platform: sharp, evenly spaced, bold in the headers of blocks, and characters it lacks (accents of other scripts, symbols) drawn by the system's fonts. The rounder corners of rows, cards and the editor.
 
 - Opening several remembered sessions: the one that was shown comes first, and the order is kept; closing the window meanwhile. Many panes, whose history gets shorter.

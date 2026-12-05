@@ -217,6 +217,20 @@ pub fn icon_button<'a, M: Clone + 'a>(
         .into()
 }
 
+/// A small round mark of `color`.
+pub fn dot<'a, M: 'a>(color: Color) -> Element<'a, M> {
+    container(iced::widget::Space::new().width(7).height(7))
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(color)),
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// A panel or card: a surface with a hairline around it.
 pub fn surface(
     background: Color,
