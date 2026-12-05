@@ -57,6 +57,7 @@ pub fn label(command: Command) -> &'static str {
         Command::PreviousFailed => "Go to previous failed command",
         Command::NextFailed => "Go to next failed command",
         Command::Commands => "List the commands run here",
+        Command::SearchSessions => "Search sessions",
     }
 }
 

@@ -199,10 +199,16 @@ pub fn menu<'a>(style: Style, confirm: bool) -> Element<'a, Message> {
 }
 
 /// The tab that takes the place of tab `index` when its session moves by
-/// one within its project.
+/// one within its list: agents and terminals are listed apart.
 pub fn neighbour(entries: &[Entry], index: usize, down: bool) -> Option<usize> {
-    let project = &entries.iter().find(|entry| entry.index == index)?.project;
-    let mut same = entries.iter().filter(|entry| entry.project == *project);
+    let agent = entries
+        .iter()
+        .find(|entry| entry.index == index)?
+        .agent
+        .is_some();
+    let mut same = entries
+        .iter()
+        .filter(|entry| entry.agent.is_some() == agent);
     if down {
         same.find(|entry| entry.index > index).map(|e| e.index)
     } else {
@@ -210,95 +216,164 @@ pub fn neighbour(entries: &[Entry], index: usize, down: bool) -> Option<usize> {
     }
 }
 
-/// The sessions by project, each project where its first session is.
-fn by_project(entries: &[Entry]) -> Vec<(Option<&str>, Vec<&Entry>)> {
-    let mut groups: Vec<(Option<&str>, Vec<&Entry>)> = Vec::new();
-    for entry in entries {
-        let project = entry.project.as_deref();
-        match groups.iter_mut().find(|(name, _)| *name == project) {
-            Some((_, sessions)) => sessions.push(entry),
-            None => groups.push((project, vec![entry])),
-        }
-    }
-    groups
+/// Which sessions the sidebar lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Filter {
+    /// Every session.
+    #[default]
+    All,
+    /// Agents that wait for the user.
+    Waiting,
+    /// Agents that work, and terminals that run a command.
+    Working,
 }
 
-/// What a session's second line says, and in which colour.
-fn detail(entry: &Entry, style: Style) -> Option<(String, Color)> {
-    match (&entry.agent, entry.status) {
-        (Some(card), _) if card.attention => Some(("Needs you".to_owned(), style.warning)),
-        (Some(card), _) => {
-            let state = match card.state {
-                State::Working => "Working",
-                State::Waiting => "Waiting",
-            };
-            Some((format!("{state} · {}", card.time()), style.muted))
+impl Filter {
+    /// Every filter, in the order they are shown.
+    const ALL: [Self; 3] = [Self::All, Self::Waiting, Self::Working];
+
+    /// Whether `entry` is listed.
+    pub fn admits(self, entry: &Entry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Waiting => entry
+                .agent
+                .as_ref()
+                .is_some_and(|card| card.attention || card.state == State::Waiting),
+            Self::Working => match &entry.agent {
+                Some(card) => card.state == State::Working && !card.attention,
+                None => entry.status == Status::Running,
+            },
         }
-        (None, status) => {
-            // Quoted, as notices are: they are not Woop's words.
-            let command = entry.command.as_ref().map(|command| format!("“{command}”"));
-            match status {
-                // Not of the session the user is looking at.
-                Status::Failed if !entry.active => {
-                    Some((command.unwrap_or("Failed".to_owned()), style.failure))
-                }
-                Status::Running => Some((command.unwrap_or("Running".to_owned()), style.accent)),
-                _ => command.map(|command| (command, style.muted)),
-            }
+    }
+
+    /// Its name.
+    fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Waiting => "Waiting",
+            Self::Working => "Working",
         }
     }
 }
 
-/// Builds the sidebar for `entries`: the sessions of each project, then the
-/// buttons that open sessions. With `menu_open`, the installed `agents`
-/// (from agent search `search`) are listed to start one.
-pub fn view<'a>(
-    entries: &[Entry],
-    agents: &[woop_config::Agent],
-    search: u64,
-    menu_open: bool,
-    width: f32,
-    style: Style,
-) -> Element<'a, Message> {
-    let session = |entry: &Entry| -> Element<'a, Message> {
-        let detail = detail(entry, style);
-        let attention = entry.agent.as_ref().is_some_and(|card| card.attention);
-        let icon = match entry.agent {
-            Some(_) => Icon::Agent,
-            None => Icon::Terminal,
-        };
-        let color = match &detail {
-            Some((_, color)) if attention => *color,
-            _ if entry.active => style.text,
-            _ => style.muted,
-        };
-        let name = if entry.active {
-            ui::title(entry.name.clone(), style.text)
-        } else {
-            ui::label(entry.name.clone(), ui::TEXT, style.text)
-        };
-        // Room for the dots, which lie over the end of the row.
-        let room = width - 84.0;
-        let mut lines = column![container(name).width(Length::Fill).clip(true)].spacing(1);
-        if let Some((detail, color)) = detail {
-            lines = lines
-                .push(container(ui::label(ui::cut(&detail, room), ui::SMALL, color)).clip(true));
-        }
-        // Quoted: they are the program's words, not Woop's.
-        if let Some(notice) = entry.agent.as_ref().and_then(|card| card.notice.as_ref()) {
-            let notice = ui::label(
-                ui::cut(&format!("“{notice}”"), room),
-                ui::SMALL,
-                style.muted,
-            );
-            lines = lines.push(container(notice).clip(true));
-        }
-        let item =
-            button(row![container(icon.view(16.0, color)).padding([1.0, 0.0]), lines].spacing(9))
-                .on_press(Message::SelectTab(entry.id))
-                .width(Length::Fill)
-                .padding([6.0, 9.0])
-                .style(ui::row_style(style, entry.active));
+/// Whether `entry` matches what was typed in the search: every word of
+/// `query` is in its name, project, last command or agent's notice, with
+/// any case.
+pub fn matches(entry: &Entry, query: &str) -> bool {
+    let words: String = [
+        Some(entry.name.as_str()),
+        entry.project.as_deref(),
+        entry.command.as_deref(),
+        entry.agent.as_ref().and_then(|card| card.notice.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| words.contains(word))
+}
+
+/// The sessions listed, agents first, those that need the user before the
+/// others; then terminals. Each list keeps the order of the tabs.
+pub fn listed<'e>(
+    entries: &'e [Entry],
+    filter: Filter,
+    query: &str,
+) -> (Vec<&'e Entry>, Vec<&'e Entry>) {
+    let shown = entries
+        .iter()
+        .filter(|entry| filter.admits(entry) && matches(entry, query));
+    let (mut agents, terminals): (Vec<&Entry>, Vec<&Entry>) =
+        shown.partition(|entry| entry.agent.is_some());
+    // Stable: the order of the tabs stays within each kind.
+    agents.sort_by_key(|entry| !entry.agent.as_ref().is_some_and(|card| card.attention));
+    (agents, terminals)
+}
+
+/// What an agent's badge says, and in which colour.
+fn badge(card: &AgentCard, style: Style) -> (&'static str, Color) {
+    match card.state {
+        _ if card.attention => ("Needs you", style.warning),
+        State::Working => ("Working", style.accent),
+        State::Waiting => ("Waiting", style.muted),
+    }
+}
+
+/// The colour of a terminal's dot: what it is doing.
+fn dot_color(entry: &Entry, style: Style) -> Color {
+    match entry.status {
+        Status::Running => style.accent,
+        // Not of the session the user is looking at.
+        Status::Failed if !entry.active => style.failure,
+        _ => style.muted,
+    }
+}
+
+/// A small round mark of `color`.
+fn dot<'a>(color: Color) -> Element<'a, Message> {
+    container(Space::new().width(7).height(7))
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(color)),
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A label on a tinted background of its own colour.
+fn tag<'a>(text: &'a str, color: Color) -> Element<'a, Message> {
+    container(ui::label(text, ui::SMALL, color))
+        .padding([1.0, 6.0])
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(Color { a: 0.14, ..color })),
+            border: iced::Border {
+                radius: 6.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// What the sidebar shows besides its sessions.
+pub struct View<'v> {
+    /// The installed agents, to start one.
+    pub agents: &'v [woop_config::Agent],
+    /// The agent search they come from.
+    pub search: u64,
+    /// The list of agents to start is open.
+    pub menu_open: bool,
+    /// Its width.
+    pub width: f32,
+    /// Which sessions it lists.
+    pub filter: Filter,
+    /// What is typed in its search, while it is being typed.
+    pub query: Option<&'v str>,
+}
+
+/// Builds the sidebar for `entries` (ADR 0060): the buttons that open
+/// sessions and the search, the filters, then the agents on cards and the
+/// terminals in a list.
+pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, Message> {
+    let View {
+        agents,
+        search,
+        menu_open,
+        width,
+        filter,
+        query,
+    } = view;
+    // Room for the time or the dots at the end of a row.
+    let room = width - 96.0;
+    let with_dots = |item: Element<'a, Message>, entry: &Entry, top: f32| -> Element<'a, Message> {
         // The dots lie over the row's end and open its menu.
         let dots = container(ui::dots(
             !entry.active,
@@ -308,26 +383,139 @@ pub fn view<'a>(
         ))
         .align_right(Length::Fill)
         .padding(Padding {
-            top: 4.0,
+            top,
             right: 4.0,
             ..Padding::ZERO
         });
         iced::widget::stack![item, dots].into()
     };
-    let mut list = column![].spacing(1);
-    for (project, sessions) in by_project(entries) {
-        let name = project.unwrap_or("Sessions").to_owned();
-        list = list.push(
-            container(ui::label(name, ui::SMALL, style.muted)).padding(Padding {
-                top: 10.0,
-                bottom: 4.0,
-                left: 9.0,
-                right: 9.0,
-            }),
-        );
-        for entry in sessions {
-            list = list.push(session(entry));
+    let card = |entry: &Entry| -> Element<'a, Message> {
+        let Some(agent) = &entry.agent else {
+            return Space::new().into();
+        };
+        let (state, color) = badge(agent, style);
+        let name = if entry.active {
+            ui::title(entry.name.clone(), style.text)
+        } else {
+            ui::label(entry.name.clone(), ui::TEXT, style.text)
+        };
+        let first = row![
+            Icon::Agent.view(16.0, color),
+            container(name).clip(true),
+            tag(state, color),
+            Space::new().width(Length::Fill),
+            ui::label(agent.time(), ui::SMALL, style.muted),
+            // Where the dots lie.
+            Space::new().width(22),
+        ]
+        .spacing(8)
+        .align_y(iced::alignment::Vertical::Center);
+        // Quoted: the notice is the program's words, not Woop's.
+        let second = match (&entry.project, &agent.notice) {
+            (Some(project), Some(notice)) => format!("{project} · “{notice}”"),
+            (None, Some(notice)) => format!("“{notice}”"),
+            (Some(project), None) => project.clone(),
+            (None, None) => String::new(),
+        };
+        let mut lines = column![first].spacing(4);
+        if !second.is_empty() {
+            let second = ui::label(ui::cut(&second, room + 40.0), ui::SMALL, style.muted);
+            lines = lines.push(container(second).clip(true));
         }
+        let edge = if agent.attention {
+            Color {
+                a: 0.5,
+                ..style.warning
+            }
+        } else if entry.active {
+            Color {
+                a: 0.5,
+                ..style.accent
+            }
+        } else {
+            style.line
+        };
+        let item = button(lines)
+            .on_press(Message::SelectTab(entry.id))
+            .width(Length::Fill)
+            .padding([9.0, 10.0])
+            .style(move |_theme, status| button::Style {
+                background: Some(iced::Background::Color(
+                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        style.hover
+                    } else {
+                        style.card
+                    },
+                )),
+                text_color: style.text,
+                border: iced::Border {
+                    color: edge,
+                    width: 1.0,
+                    radius: ui::PANEL_RADIUS.into(),
+                },
+                ..button::Style::default()
+            });
+        with_dots(item.into(), entry, 7.0)
+    };
+    let terminal = |entry: &Entry| -> Element<'a, Message> {
+        let name = if entry.active {
+            ui::title(entry.name.clone(), style.text)
+        } else {
+            ui::label(entry.name.clone(), ui::TEXT, style.text)
+        };
+        let color = if entry.active {
+            style.text
+        } else {
+            style.muted
+        };
+        let line = row![
+            dot(dot_color(entry, style)),
+            Icon::Terminal.view(16.0, color),
+            container(name).width(Length::Fill).clip(true),
+            Space::new().width(22),
+        ]
+        .spacing(9)
+        .align_y(iced::alignment::Vertical::Center);
+        let item = button(line)
+            .on_press(Message::SelectTab(entry.id))
+            .width(Length::Fill)
+            .padding([6.0, 9.0])
+            .style(ui::row_style(style, entry.active));
+        with_dots(item.into(), entry, 3.0)
+    };
+    let heading = |name: &str| {
+        container(ui::label(name.to_owned(), ui::SMALL, style.muted)).padding(Padding {
+            top: 10.0,
+            bottom: 4.0,
+            left: 9.0,
+            right: 9.0,
+        })
+    };
+
+    let (listed_agents, listed_terminals) = listed(entries, filter, query.unwrap_or(""));
+    let mut list = column![].spacing(2);
+    if !listed_agents.is_empty() {
+        list = list.push(heading("Agents"));
+        for entry in listed_agents {
+            list = list.push(card(entry));
+        }
+    }
+    if !listed_terminals.is_empty() {
+        list = list.push(heading("Terminals"));
+        for entry in listed_terminals {
+            list = list.push(terminal(entry));
+        }
+    }
+    if entries
+        .iter()
+        .all(|entry| !filter.admits(entry) || !matches(entry, query.unwrap_or("")))
+    {
+        let none = if entries.is_empty() {
+            "No sessions"
+        } else {
+            "No session matches"
+        };
+        list = list.push(container(ui::label(none, ui::SMALL, style.muted)).padding([12.0, 9.0]));
     }
 
     let action = |icon: Icon, name: &str, message: Message, chosen: bool| {
@@ -344,9 +532,18 @@ pub fn view<'a>(
         .padding([6.0, 9.0])
         .style(ui::row_style(style, chosen))
     };
-    let mut bottom = column![].spacing(1);
+    let mut top = column![
+        action(Icon::Plus, "New terminal", Message::NewTabClicked, false),
+        action(
+            Icon::Agent,
+            "New agent",
+            Message::ToggleAgentMenu,
+            menu_open,
+        ),
+    ]
+    .spacing(1);
     if menu_open {
-        // The installed agents, on a card above the button.
+        // The installed agents, on a card under the button.
         let mut menu = column![].spacing(1);
         if agents.is_empty() {
             let none = ui::label("No agents found in PATH", ui::SMALL, style.muted);
@@ -357,34 +554,100 @@ pub fn view<'a>(
             let name = crate::glyphs::drawable_name(&agent.name, ui::font());
             menu = menu.push(action(Icon::Agent, &name, start, false));
         }
-        bottom = bottom.push(
+        top = top.push(
             container(menu)
                 .padding(4)
                 .width(Length::Fill)
-                .style(ui::surface(style.card, style.line, 8.0)),
+                .style(ui::surface(style.card, style.line, ui::RADIUS)),
         );
     }
-    let bottom = bottom
-        .push(action(
-            Icon::Agent,
-            "New agent",
-            Message::ToggleAgentMenu,
-            menu_open,
-        ))
-        .push(action(
-            Icon::Plus,
-            "New terminal",
-            Message::NewTabClicked,
-            false,
-        ));
-    // Only the sessions scroll; the buttons stay in view.
+    // The search: what is typed, with a caret, while it is typed.
+    let searching = query.is_some();
+    let (typed, color) = match query {
+        Some(query) => (format!("{query}\u{2502}"), style.text),
+        None => ("Search sessions".to_owned(), style.muted),
+    };
+    let field = button(
+        row![
+            Icon::Search.view(14.0, style.muted),
+            container(ui::label(ui::cut(&typed, room), ui::TEXT, color))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(9)
+        .align_y(iced::alignment::Vertical::Center),
+    )
+    .on_press(Message::SessionSearchOpen)
+    .width(Length::Fill)
+    .padding([6.0, 9.0])
+    .style(move |_theme, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then_some(iced::Background::Color(style.hover)),
+        text_color: style.text,
+        border: iced::Border {
+            color: if searching {
+                Color {
+                    a: 0.6,
+                    ..style.accent
+                }
+            } else {
+                style.line
+            },
+            width: 1.0,
+            radius: ui::RADIUS.into(),
+        },
+        ..button::Style::default()
+    });
+    let mut chips = row![].spacing(4);
+    for choice in Filter::ALL {
+        let count = entries.iter().filter(|entry| choice.admits(entry)).count();
+        let mut chip = row![].spacing(5).align_y(iced::alignment::Vertical::Center);
+        match choice {
+            Filter::All => {}
+            Filter::Waiting => chip = chip.push(dot(style.warning)),
+            Filter::Working => chip = chip.push(dot(style.accent)),
+        }
+        let chosen = choice == filter;
+        chip = chip
+            .push(ui::label(
+                choice.name(),
+                ui::SMALL,
+                if chosen { style.text } else { style.muted },
+            ))
+            .push(ui::label(count.to_string(), ui::SMALL, style.muted));
+        chips = chips.push(
+            button(chip)
+                .on_press(Message::SidebarFilter(choice))
+                .padding([3.0, 8.0])
+                .style(move |_theme, status| button::Style {
+                    background: if chosen {
+                        Some(iced::Background::Color(style.chosen))
+                    } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        Some(iced::Background::Color(style.hover))
+                    } else {
+                        None
+                    },
+                    text_color: style.text,
+                    border: iced::Border {
+                        color: style.line,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+        );
+    }
+    // Only the sessions scroll; the buttons, the search and the filters stay
+    // in view.
     let content = column![
+        top,
+        field,
+        chips,
         scrollable(list)
             .height(Length::Fill)
             .direction(ui::scroll_down())
             .style(ui::scroll_style(style))
             .on_scroll(|view| Message::SidebarScrolled(view.absolute_offset().y)),
-        bottom
     ]
     .spacing(8);
     // The space between the sidebar and the panel is the edge to drag.
@@ -410,24 +673,76 @@ pub fn view<'a>(
 mod tests {
     use super::*;
 
-    #[test]
-    fn sessions_move_within_their_project() {
-        let entry = |index, project: &str| Entry {
+    /// A terminal, or with `agent` an agent in that state, needing the user
+    /// with `attention`.
+    fn entry(index: usize, agent: Option<(State, bool)>, status: Status) -> Entry {
+        Entry {
             id: index as u64,
             index,
-            name: String::new(),
+            name: format!("session {index}"),
             command: None,
-            project: Some(project.to_owned()),
-            status: Status::Idle,
+            project: Some("woop".to_owned()),
+            status,
             active: false,
-            agent: None,
-        };
-        let entries = [entry(0, "a"), entry(1, "b"), entry(2, "a")];
+            agent: agent.map(|(state, attention)| AgentCard {
+                minutes: 0,
+                state,
+                attention,
+                notice: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn sessions_move_within_their_list() {
+        let agent = Some((State::Working, false));
+        let entries = [
+            entry(0, agent, Status::Idle),
+            entry(1, None, Status::Idle),
+            entry(2, agent, Status::Idle),
+        ];
         assert_eq!(neighbour(&entries, 0, true), Some(2));
         assert_eq!(neighbour(&entries, 2, false), Some(0));
         assert_eq!(neighbour(&entries, 0, false), None);
         assert_eq!(neighbour(&entries, 1, true), None);
         assert_eq!(neighbour(&entries, 9, true), None);
+    }
+
+    #[test]
+    fn agents_come_first_those_that_need_the_user_before_the_others() {
+        let entries = [
+            entry(0, None, Status::Idle),
+            entry(1, Some((State::Working, false)), Status::Idle),
+            entry(2, Some((State::Waiting, true)), Status::Idle),
+            entry(3, None, Status::Running),
+            entry(4, Some((State::Waiting, false)), Status::Idle),
+        ];
+        let indices = |list: Vec<&Entry>| list.iter().map(|e| e.index).collect::<Vec<_>>();
+        let (agents, terminals) = listed(&entries, Filter::All, "");
+        assert_eq!(indices(agents), [2, 1, 4]);
+        assert_eq!(indices(terminals), [0, 3]);
+        let (agents, terminals) = listed(&entries, Filter::Waiting, "");
+        assert_eq!((indices(agents), indices(terminals)), (vec![2, 4], vec![]));
+        let (agents, terminals) = listed(&entries, Filter::Working, "");
+        assert_eq!((indices(agents), indices(terminals)), (vec![1], vec![3]));
+    }
+
+    #[test]
+    fn the_search_finds_every_word_in_any_case() {
+        let mut found = entry(0, Some((State::Waiting, false)), Status::Idle);
+        found.name = "Claude".into();
+        found.command = Some("cargo test".into());
+        if let Some(card) = &mut found.agent {
+            card.notice = Some("Ready for review".into());
+        }
+        assert!(matches(&found, ""));
+        assert!(matches(&found, "  "));
+        assert!(matches(&found, "claude"));
+        assert!(matches(&found, "WOOP cargo"));
+        assert!(matches(&found, "review"));
+        assert!(!matches(&found, "claude api"));
+        let (agents, terminals) = listed(std::slice::from_ref(&found), Filter::All, "nothing");
+        assert!(agents.is_empty() && terminals.is_empty());
     }
 
     #[test]
@@ -438,38 +753,6 @@ mod tests {
         let corner = at(790.0, 590.0, 0.0);
         assert!(corner.x + MENU.0 <= 800.0 && corner.y + MENU.1 <= 600.0);
         assert_eq!(at(200.0, 100.0, 900.0).y, 8.0);
-    }
-
-    #[test]
-    fn sessions_are_grouped_by_project_in_order_of_appearance() {
-        let entry = |index, project: Option<&str>| Entry {
-            id: index as u64,
-            index,
-            name: String::new(),
-            command: None,
-            project: project.map(str::to_owned),
-            status: Status::Idle,
-            active: false,
-            agent: None,
-        };
-        let entries = [
-            entry(0, Some("woop")),
-            entry(1, None),
-            entry(2, Some("api")),
-            entry(3, Some("woop")),
-        ];
-        let groups: Vec<_> = by_project(&entries)
-            .into_iter()
-            .map(|(name, list)| (name, list.iter().map(|e| e.index).collect::<Vec<_>>()))
-            .collect();
-        assert_eq!(
-            groups,
-            [
-                (Some("woop"), vec![0, 3]),
-                (None, vec![1]),
-                (Some("api"), vec![2])
-            ]
-        );
     }
 
     #[test]

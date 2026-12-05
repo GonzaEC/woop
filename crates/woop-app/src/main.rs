@@ -230,6 +230,14 @@ pub enum Message {
     RenameKey(keyboard::Key, Option<String>),
     /// A click outside: keep the name typed.
     RenameDone,
+    /// The sidebar lists only these sessions.
+    SidebarFilter(sidebar::Filter),
+    /// The search of the sidebar was clicked.
+    SessionSearchOpen,
+    /// A key was pressed while the sessions are searched.
+    SessionSearchKey(keyboard::Key, Option<String>),
+    /// A click outside: the search ends.
+    SessionSearchClose,
     /// The sidebar's edge was pressed: its width follows the mouse.
     SidebarGrab,
     /// The mouse moved to this position while the edge is held.
@@ -377,6 +385,10 @@ struct Woop {
     /// The session being renamed, by its tab's id, and the text so far. It
     /// then takes every key.
     renaming: Option<(u64, String)>,
+    /// Which sessions the sidebar lists.
+    sidebar_filter: sidebar::Filter,
+    /// What is typed in the sidebar's search. It then takes every key.
+    session_search: Option<String>,
     window_focused: bool,
     /// What the last run remembered, until it is opened.
     restoring: State,
@@ -473,6 +485,8 @@ impl Woop {
             sidebar_width: sidebar::WIDTH,
             sidebar_grabbed: false,
             renaming: None,
+            sidebar_filter: sidebar::Filter::All,
+            session_search: None,
             window_focused: true,
             restoring: State::default(),
             remembered: (0, 0, true),
@@ -689,6 +703,7 @@ impl Woop {
     fn takes_keys(&self) -> bool {
         self.overlay_open()
             || self.renaming.is_some()
+            || self.session_search.is_some()
             || self.settings.is_some()
             || self.search.is_some()
     }
@@ -929,6 +944,8 @@ impl Woop {
             Some(|text| Message::BlocksKey(key().0, key().1, Some(text)))
         } else if self.renaming.is_some() {
             Some(|text| Message::RenameKey(key().0, Some(text)))
+        } else if self.session_search.is_some() {
+            Some(|text| Message::SessionSearchKey(key().0, Some(text)))
         } else if self.search.is_some() {
             Some(|text| Message::SearchKey(key().0, key().1, Some(text)))
         } else {
@@ -944,6 +961,8 @@ impl Woop {
             iced::Point::new(left + 48.0, 62.0)
         } else if self.renaming.is_some() {
             iced::Point::new(40.0, 120.0)
+        } else if self.session_search.is_some() {
+            iced::Point::new(40.0, 96.0)
         } else {
             iced::Point::new((self.window_size.width - 380.0).max(0.0), 56.0)
         };
@@ -1371,6 +1390,49 @@ impl Woop {
         }
     }
 
+    /// Starts searching the sessions: the sidebar shows, and takes every
+    /// key until the search ends.
+    fn search_sessions(&mut self) {
+        if self.renaming.is_some() || self.asked_paste.is_some() || self.block_list.is_some() {
+            return;
+        }
+        self.sidebar_open = true;
+        self.command_palette = None;
+        self.session_menu = None;
+        self.close_search();
+        self.settings = None;
+        self.session_search.get_or_insert_with(String::new);
+    }
+
+    /// A key pressed while the sessions are searched. Enter shows the first
+    /// session listed; Escape ends the search.
+    fn session_search_key(&mut self, key: &keyboard::Key, text: Option<&str>) -> Task<Message> {
+        let Some(query) = &mut self.session_search else {
+            return Task::none();
+        };
+        match sidebar::edit_name(query, key, text) {
+            sidebar::Edit::Go => Task::none(),
+            sidebar::Edit::Cancel => {
+                self.hold(keyboard::key::Named::Escape);
+                self.session_search = None;
+                self.focus_current()
+            }
+            sidebar::Edit::Done => {
+                self.hold(keyboard::key::Named::Enter);
+                let query = self.session_search.take().unwrap_or_default();
+                let entries = self.sidebar_entries();
+                let (agents, terminals) = sidebar::listed(&entries, self.sidebar_filter, &query);
+                match agents.first().or(terminals.first()) {
+                    Some(entry) => {
+                        let id = entry.id;
+                        self.update(Message::SelectTab(id))
+                    }
+                    None => self.focus_current(),
+                }
+            }
+        }
+    }
+
     /// Keeps the name typed; an empty one gives the session its own back.
     fn rename_done(&mut self) -> Task<Message> {
         if let Some((id, name)) = self.renaming.take()
@@ -1492,6 +1554,8 @@ impl Woop {
             // Sessions may have ended or moved since it was drawn: the one
             // that was clicked, or none.
             Message::SelectTab(id) => {
+                // A session found was chosen.
+                self.session_search = None;
                 if let Some(index) = self.tabs.index_of(id) {
                     self.settings = None;
                     // The close request was for a pane no longer shown.
@@ -1698,6 +1762,15 @@ impl Woop {
             }
             Message::RenameKey(key, text) => return self.rename_key(&key, text.as_deref()),
             Message::RenameDone => return self.rename_done(),
+            Message::SidebarFilter(filter) => self.sidebar_filter = filter,
+            Message::SessionSearchOpen => self.search_sessions(),
+            Message::SessionSearchKey(key, text) => {
+                return self.session_search_key(&key, text.as_deref());
+            }
+            Message::SessionSearchClose => {
+                self.session_search = None;
+                return self.focus_current();
+            }
             Message::SidebarGrab => self.sidebar_grabbed = true,
             Message::SidebarDrag(x) => self.sidebar_width = sidebar::width_at(x),
             Message::SidebarDrop => {
@@ -1836,10 +1909,14 @@ impl Woop {
             row![
                 sidebar::view(
                     &self.sidebar_entries(),
-                    &self.agents,
-                    self.agent_searches,
-                    self.agent_menu_open,
-                    self.sidebar_width,
+                    sidebar::View {
+                        agents: &self.agents,
+                        search: self.agent_searches,
+                        menu_open: self.agent_menu_open,
+                        width: self.sidebar_width,
+                        filter: self.sidebar_filter,
+                        query: self.session_search.as_deref(),
+                    },
                     style,
                 ),
                 panel
@@ -1878,6 +1955,12 @@ impl Woop {
             );
         } else if self.renaming.is_some() {
             layers = layers.push(mouse_area(blank()).on_press(Message::RenameDone));
+        } else if self.session_search.is_some() {
+            // The sidebar stays usable: its filters and the sessions found.
+            layers = layers.push(row![
+                iced::widget::Space::new().width(self.sidebar_width),
+                mouse_area(blank()).on_press(Message::SessionSearchClose)
+            ]);
         }
         if let Some(menu) = &self.session_menu {
             let place = sidebar::menu_place(menu.place, self.sidebar_scrolled, self.window_size);
@@ -1937,6 +2020,9 @@ impl Woop {
         }
         if self.renaming.is_some() {
             subscriptions.push(keyboard::listen().filter_map(rename_key_press));
+        }
+        if self.session_search.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(session_search_key_press));
         }
         // Keys reach the command palette only while it is open; the panes
         // take none meanwhile, so none is captured before it.
@@ -2063,6 +2149,10 @@ impl Woop {
                 if let Some(pane) = self.focused().and_then(|id| self.panes.get_mut(&id)) {
                     pane.jump_to_failed(direction);
                 }
+                Task::none()
+            }
+            Command::SearchSessions => {
+                self.search_sessions();
                 Task::none()
             }
             Command::RenameSession => {
@@ -2877,6 +2967,16 @@ fn rename_key_press(event: keyboard::Event) -> Option<Message> {
     }
 }
 
+fn session_search_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, text, .. } => Some(Message::SessionSearchKey(
+            key,
+            text.map(|text| text.to_string()),
+        )),
+        _ => None,
+    }
+}
+
 /// Whether `action` withdraws a request to close a pane with a running
 /// command. Opening the palette does not, so that "Close pane" can be chosen
 /// in it again to confirm.
@@ -2899,6 +2999,7 @@ fn acts_on_pane(command: Command) -> bool {
         | Command::ReloadConfig
         | Command::NextAttention
         | Command::RenameSession
+        | Command::SearchSessions
         | Command::Settings
         | Command::Search
         | Command::ToggleSidebar => false,
@@ -3231,6 +3332,7 @@ mod tests {
         };
         let open_palette = |woop: &mut Woop| drop(woop.workspace(WorkspaceAction::CommandPalette));
         let rename = |woop: &mut Woop| woop.renaming = Some((2, "name".into()));
+        let search_sessions = |woop: &mut Woop| drop(woop.update(Message::SessionSearchOpen));
         let settings =
             |woop: &mut Woop| woop.settings = Some(settings::Settings::new(&woop.config));
         let menu = |woop: &mut Woop| {
@@ -3274,6 +3376,18 @@ mod tests {
                 Named::Escape,
             ),
             ("menu", &menu, Message::SessionMenuEscape, Named::Escape),
+            (
+                "session search",
+                &search_sessions,
+                Message::SessionSearchKey(key(Named::Enter), None),
+                Named::Enter,
+            ),
+            (
+                "session search",
+                &search_sessions,
+                Message::SessionSearchKey(escape(), None),
+                Named::Escape,
+            ),
         ];
         for (name, open, press, held) in cases {
             let mut woop = agent_beside_a_shell();
@@ -3663,6 +3777,57 @@ mod tests {
         pane.prompt_for_tests(b"B");
         pane.observe_for_tests();
         assert_eq!(pane.rows_above_for_tests(), 0);
+    }
+
+    #[test]
+    fn searching_the_sessions_takes_the_keys_and_shows_the_one_found() {
+        use keyboard::key::Named;
+        let press = |woop: &mut Woop, key: keyboard::Key, text: Option<&str>| {
+            drop(woop.update(Message::SessionSearchKey(key, text.map(str::to_owned))));
+        };
+        let typed = |woop: &mut Woop, text: &str| {
+            for ch in text.chars() {
+                let key = keyboard::Key::Character(ch.to_string().into());
+                press(woop, key, Some(&ch.to_string()));
+            }
+        };
+        let mut woop = agent_beside_a_shell();
+        woop.tabs.get_mut(0).expect("tab").name = Some("agent".into());
+        woop.tabs.get_mut(2).expect("tab").name = Some("server".into());
+        woop.sidebar_open = false;
+        drop(woop.update(Message::SessionSearchOpen));
+        assert!(woop.sidebar_open && woop.takes_keys());
+        assert!(woop.written().is_some(), "an input method writes into it");
+        typed(&mut woop, "AGE\u{1b}");
+        assert_eq!(woop.session_search.as_deref(), Some("AGE"));
+        assert!(woop.panes[&2].written_for_tests().is_empty());
+        // Enter shows the session found, and the keys go back to the panes.
+        assert_eq!(woop.tabs.active(), 1);
+        press(&mut woop, keyboard::Key::Named(Named::Enter), Some("\r"));
+        assert_eq!(woop.tabs.active(), 0);
+        assert!(woop.session_search.is_none() && !woop.takes_keys());
+
+        // Nothing found: Enter changes nothing; Escape ends the search.
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::SessionSearchOpen));
+        typed(&mut woop, "zzz");
+        press(&mut woop, keyboard::Key::Named(Named::Enter), Some("\r"));
+        assert_eq!(woop.tabs.active(), 1);
+        drop(woop.update(Message::SessionSearchOpen));
+        press(&mut woop, keyboard::Key::Named(Named::Escape), None);
+        assert!(woop.session_search.is_none());
+
+        // A session clicked while searching ends the search.
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::SessionSearchOpen));
+        drop(woop.update(Message::SelectTab(0)));
+        assert!(woop.session_search.is_none() && !woop.takes_keys());
+
+        // Not over a question that waits for an answer.
+        let mut woop = agent_beside_a_shell();
+        drop(woop.update(Message::Pane(2, pane::Message::Pasted(Some("a\nb".into())))));
+        drop(woop.update(Message::SessionSearchOpen));
+        assert!(woop.session_search.is_none());
     }
 
     #[test]

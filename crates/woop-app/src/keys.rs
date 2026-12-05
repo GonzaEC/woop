@@ -89,6 +89,7 @@ fn key_action(action: Action) -> KeyAction {
         | Action::PreviousFailed
         | Action::NextFailed
         | Action::Commands
+        | Action::SearchSessions
         | Action::ToggleSidebar => KeyAction::Command(action),
     }
 }

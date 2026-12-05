@@ -64,11 +64,13 @@ pub enum Action {
     Commands,
     /// Move the view to the next command that failed.
     NextFailed,
+    /// Search the sessions in the sidebar.
+    SearchSessions,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::NewTab,
         Self::ClosePane,
         Self::NextTab,
@@ -98,6 +100,7 @@ impl Action {
         Self::PreviousFailed,
         Self::NextFailed,
         Self::Commands,
+        Self::SearchSessions,
     ];
 
     /// The name used in the configuration file.
@@ -132,6 +135,7 @@ impl Action {
             Self::PreviousFailed => "previous-failed",
             Self::NextFailed => "next-failed",
             Self::Commands => "commands",
+            Self::SearchSessions => "search-sessions",
         }
     }
 
