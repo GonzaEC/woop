@@ -30,6 +30,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The window on Windows 11 (ADR 0062): rounded corners and the shadow, no line along the top, square when maximized, snapped to a side, also at 125 and 150 percent; on Windows 10, square corners.
 - The edges of blocks (ADR 0063): running, passed, failed and without a result, in each theme; a long output scrolled so the prompt is above; collapsed blocks, splits and the search over them.
 - The composer (ADR 0064): the accent line and mark with and without the keyboard, in splits; the result of the last command (passed, failed, a shell without the integration); the key hints and a message over them; wrapping, the grey suggestion and the completion list lined up with the text; an input method.
+- The settings in cards (ADR 0065): every section in both themes and a narrow window, the icons at 100 and 200 percent, recording a shortcut, adding and removing an agent, the errors of specifications.
 - The bundled grid typeface (ADR 0059) at 100, 125, 150 and 200 percent on each platform: sharp, evenly spaced, bold in the headers of blocks, and characters it lacks (accents of other scripts, symbols) drawn by the system's fonts. The rounder corners of rows, cards and the editor.
 
 - Opening several remembered sessions: the one that was shown comes first, and the order is kept; closing the window meanwhile. Many panes, whose history gets shorter.

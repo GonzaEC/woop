@@ -325,19 +325,22 @@ pub fn view<'a>(
     style: Style,
 ) -> Element<'a, Message> {
     let sections = [
-        (Section::Appearance, "Appearance"),
-        (Section::Terminal, "Terminal"),
-        (Section::Agents, "Agents"),
-        (Section::Completions, "Completions"),
-        (Section::Shortcuts, "Shortcuts"),
+        (Section::Appearance, Icon::Theme, "Appearance"),
+        (Section::Terminal, Icon::Terminal, "Terminal"),
+        (Section::Agents, Icon::Agent, "Agents"),
+        (Section::Completions, Icon::List, "Completions"),
+        (Section::Shortcuts, Icon::Keyboard, "Shortcuts"),
     ];
-    let links = sections.into_iter().map(|(section, name)| {
+    let links = sections.into_iter().map(|(section, icon, name)| {
         let chosen = settings.section == section;
-        let name = if chosen {
-            ui::title(name, style.text)
+        let (name, color) = if chosen {
+            (ui::title(name, style.text), style.text)
         } else {
-            ui::label(name, ui::TEXT, style.muted)
+            (ui::label(name, ui::TEXT, style.muted), style.muted)
         };
+        let name = row![icon.view(16.0, color), name]
+            .spacing(10)
+            .align_y(alignment::Vertical::Center);
         button(name)
             .on_press(send(Event::Show(section)))
             .width(Length::Fill)
@@ -345,7 +348,7 @@ pub fn view<'a>(
             .style(ui::row_style(style, chosen))
             .into()
     });
-    let links = column(links).spacing(2).width(150);
+    let links = column(links).spacing(2).width(170);
     let content = match settings.section {
         Section::Appearance => appearance(settings, config, style),
         Section::Terminal => terminal(settings, style),
@@ -393,6 +396,45 @@ fn send(event: Event) -> Message {
     Message::Settings(event)
 }
 
+/// Settings that go together (ADR 0065): a small heading, then a card with
+/// a hairline between each of them.
+fn group<'a>(
+    name: Option<&'a str>,
+    rows: Vec<Element<'a, Message>>,
+    style: Style,
+) -> Element<'a, Message> {
+    let mut card = column![];
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            card = card.push(
+                container(Space::new().width(Length::Fill).height(1))
+                    .style(ui::surface(style.line, style.line, 0.0)),
+            );
+        }
+        card = card.push(container(row).padding([10.0, 14.0]).width(Length::Fill));
+    }
+    let card = container(card).width(Length::Fill).style(ui::surface(
+        style.card,
+        style.line,
+        ui::PANEL_RADIUS,
+    ));
+    let mut group = column![].spacing(6);
+    if let Some(name) = name {
+        group = group.push(
+            container(ui::label(name, ui::SMALL, style.muted)).padding(Padding {
+                left: 4.0,
+                ..Padding::ZERO
+            }),
+        );
+    }
+    group.push(card).into()
+}
+
+/// The heading of a section's page.
+fn page_title<'a>(name: &'a str, style: Style) -> Element<'a, Message> {
+    ui::heading(name, style.text)
+}
+
 /// A setting: its name, what it does, and what changes it.
 fn setting<'a>(
     name: &'a str,
@@ -414,14 +456,21 @@ fn setting<'a>(
     .into()
 }
 
-fn field<'a>(hint: &str, value: &str, field: Field, style: Style) -> Element<'a, Message> {
+/// A text field, `width` wide.
+fn field<'a>(
+    hint: &str,
+    value: &str,
+    field: Field,
+    width: impl Into<Length>,
+    style: Style,
+) -> Element<'a, Message> {
     text_input(hint, value)
         .on_input(move |text| send(Event::Typed(field, text)))
         .on_submit(send(Event::Submit(field)))
         .font(ui::font())
         .size(ui::TEXT)
         .padding([6.0, 10.0])
-        .width(Length::Fixed(260.0))
+        .width(width)
         .style(move |_theme, status| {
             let focused = matches!(status, text_input::Status::Focused { .. });
             text_input::Style {
@@ -515,38 +564,55 @@ fn appearance<'a>(
     ]
     .spacing(10)
     .align_y(alignment::Vertical::Center);
-    column![
-        ui::title("Theme", style.text),
-        row(cards).spacing(12).wrap().vertical_spacing(12),
-        setting(
-            "Terminal font",
-            "Leave it empty for JetBrains Mono, which comes with Woop",
-            style,
-            field("Font family", &settings.font, Field::Font, style),
-        ),
-        setting("Font size", "From 6 to 72", style, sizes),
+    let mut behaviour = vec![
         setting(
             "Animations",
             "Short movements when menus open",
             style,
-            toggle(config.animations, Change::Animations, style)
+            toggle(config.animations, Change::Animations, style),
         ),
         setting(
             "Open the last sessions",
             "Terminals, with their folders and splits, when Woop starts",
             style,
-            toggle(config.restore, Change::Restore, style)
+            toggle(config.restore, Change::Restore, style),
         ),
-    ]
-    .push(notify::AVAILABLE.then(|| {
-        setting(
+    ];
+    if notify::AVAILABLE {
+        behaviour.push(setting(
             "Desktop notifications",
             "When an agent needs you and Woop is in the background; Woop must be installed",
             style,
             toggle(config.notifications, Change::Notifications, style),
-        )
-    }))
-    .spacing(18)
+        ));
+    }
+    let theme = column![
+        container(ui::label("Theme", ui::SMALL, style.muted)).padding(Padding {
+            left: 4.0,
+            ..Padding::ZERO
+        }),
+        row(cards).spacing(12).wrap().vertical_spacing(12),
+    ]
+    .spacing(6);
+    column![
+        page_title("Appearance", style),
+        theme,
+        group(
+            Some("Text"),
+            vec![
+                setting(
+                    "Terminal font",
+                    "Leave it empty for JetBrains Mono, which comes with Woop",
+                    style,
+                    field("Font family", &settings.font, Field::Font, 200.0, style),
+                ),
+                setting("Font size", "From 6 to 72", style, sizes),
+            ],
+            style,
+        ),
+        group(Some("Behaviour"), behaviour, style),
+    ]
+    .spacing(20)
     .into()
 }
 
@@ -604,30 +670,39 @@ fn theme_card<'a>(
 
 fn terminal(settings: &Settings, style: Style) -> Element<'_, Message> {
     let control = row![
-        field("Default shell", &settings.shell, Field::Shell, style),
+        field("Default shell", &settings.shell, Field::Shell, 260.0, style),
         small_button("Save", Event::Submit(Field::Shell), style),
     ]
     .spacing(8)
     .align_y(alignment::Vertical::Center);
     column![
-        setting(
-            "Shell",
-            "Program and arguments, for new terminals",
+        page_title("Terminal", style),
+        group(
+            Some("Shell"),
+            vec![setting(
+                "Shell",
+                "Program and arguments, for new terminals",
+                style,
+                control,
+            )],
             style,
-            control
         ),
-        ui::label(
+        container(ui::label(
             "With arguments Woop does not know, the shell starts without its integration.",
             ui::SMALL,
             style.muted
-        ),
+        ))
+        .padding(Padding {
+            left: 4.0,
+            ..Padding::ZERO
+        }),
     ]
     .spacing(12)
     .into()
 }
 
 fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Element<'a, Message> {
-    let mut list = column![ui::title("Agents", style.text)].spacing(10);
+    let mut list = Vec::new();
     for agent in &config.agents {
         let command = command_line(&Shell {
             program: agent.program.clone(),
@@ -646,38 +721,65 @@ fn agents<'a>(settings: &'a Settings, config: &'a Config, style: Style) -> Eleme
             )
         ]
         .spacing(1);
-        list = list.push(
+        list.push(
             row![
                 Icon::Agent.view(16.0, style.muted),
                 container(words).width(Length::Fill).clip(true),
                 small_button("Remove", Event::RemoveAgent(agent.clone()), style),
             ]
             .spacing(12)
-            .align_y(alignment::Vertical::Center),
+            .align_y(alignment::Vertical::Center)
+            .into(),
         );
     }
-    list.push(Space::new().height(8))
-        .push(ui::title("Add an agent", style.text))
-        .push(
-            row![
-                field("Name", &settings.agent_name, Field::AgentName, style),
-                field(
-                    "Command, such as claude --continue",
-                    &settings.agent_command,
-                    Field::AgentCommand,
-                    style
-                ),
-                small_button("Add", Event::Submit(Field::AgentCommand), style),
-            ]
-            .spacing(8)
-            .align_y(alignment::Vertical::Center),
-        )
-        .push(small_button(
+    if list.is_empty() {
+        list.push(ui::label("No agents", ui::TEXT, style.muted));
+    }
+    let add = row![
+        field(
+            "Name",
+            &settings.agent_name,
+            Field::AgentName,
+            Length::FillPortion(2),
+            style,
+        ),
+        field(
+            "Command, such as claude --continue",
+            &settings.agent_command,
+            Field::AgentCommand,
+            Length::FillPortion(3),
+            style
+        ),
+        small_button("Add", Event::Submit(Field::AgentCommand), style),
+    ]
+    .spacing(8)
+    .align_y(alignment::Vertical::Center);
+    let restore = row![
+        container(ui::label(
+            "The agents Woop offers when none are set",
+            ui::TEXT,
+            style.text
+        ))
+        .width(Length::Fill),
+        small_button(
             "Restore the default agents",
             Event::Change(Change::Agents(None)),
             style,
-        ))
-        .into()
+        ),
+    ]
+    .spacing(12)
+    .align_y(alignment::Vertical::Center);
+    column![
+        page_title("Agents", style),
+        group(Some("Agents"), list, style),
+        group(
+            Some("Add an agent"),
+            vec![add.into(), restore.into()],
+            style
+        ),
+    ]
+    .spacing(20)
+    .into()
 }
 
 /// The command specifications (ADR 0024): those in use, and what is wrong
@@ -688,19 +790,26 @@ fn completions<'a>(specs: &'a Specs, style: Style) -> Element<'a, Message> {
     let line = |text: &str, size: f32, color| {
         ui::label(glyphs::drawable_text(text, ui::font()), size, color)
     };
-    let mut page = column![setting(
-        "Your specifications",
-        "TOML files in the completions folder, next to config.toml",
-        style,
-        row![
-            small_button("Copy the folder's path", Event::CopySpecsPath, style),
-            small_button("Read again", Event::ReadSpecs, style),
-        ]
-        .spacing(8),
-    )]
-    .spacing(10);
+    let mut page = column![
+        page_title("Completions", style),
+        group(
+            None,
+            vec![setting(
+                "Your specifications",
+                "TOML files in the completions folder, next to config.toml",
+                style,
+                row![
+                    small_button("Copy the folder's path", Event::CopySpecsPath, style),
+                    small_button("Read again", Event::ReadSpecs, style),
+                ]
+                .spacing(8),
+            )],
+            style,
+        )
+    ]
+    .spacing(20);
     if !specs.errors().is_empty() {
-        page = page.push(ui::title("Files that cannot be used", style.failure));
+        let mut errors = Vec::new();
         for error in specs.errors() {
             // Whole, over as many lines as it takes.
             let letters: Vec<char> = error.chars().collect();
@@ -708,15 +817,17 @@ fn completions<'a>(specs: &'a Specs, style: Style) -> Element<'a, Message> {
                 .chunks(64)
                 .map(|part| glyphs::drawable_text(&part.iter().collect::<String>(), ui::font()));
             let error: String = parts.collect();
-            page = page.push(
+            errors.push(
                 iced::widget::text(error)
                     .font(ui::font())
                     .size(ui::SMALL)
-                    .color(style.failure),
+                    .color(style.failure)
+                    .into(),
             );
         }
+        page = page.push(group(Some("Files that cannot be used"), errors, style));
     }
-    page = page.push(ui::title("Commands", style.text));
+    let mut commands = Vec::new();
     for (command, source) in specs.list() {
         let unused = source == Source::Unused;
         let color = if unused { style.muted } else { style.text };
@@ -730,16 +841,17 @@ fn completions<'a>(specs: &'a Specs, style: Style) -> Element<'a, Message> {
         } else {
             style.muted
         };
-        page = page.push(
+        commands.push(
             row![
                 container(words).width(Length::Fill).clip(true),
                 ui::label(source.label(), ui::SMALL, color),
             ]
             .spacing(16)
-            .align_y(alignment::Vertical::Center),
+            .align_y(alignment::Vertical::Center)
+            .into(),
         );
     }
-    page.into()
+    page.push(group(Some("Commands"), commands, style)).into()
 }
 
 fn shortcuts<'a>(
@@ -776,13 +888,17 @@ fn shortcuts<'a>(
             .into()
     });
     column![
-        ui::title("Shortcuts", style.text),
-        ui::label(
+        page_title("Shortcuts", style),
+        container(ui::label(
             "Click one and press the new keys. Escape leaves it as it was.",
             ui::SMALL,
             style.muted
-        ),
-        column(lines).spacing(6),
+        ))
+        .padding(Padding {
+            left: 4.0,
+            ..Padding::ZERO
+        }),
+        group(None, lines.collect(), style),
     ]
     .spacing(12)
     .into()
