@@ -597,7 +597,7 @@ impl Woop {
             .as_deref()
             .and_then(|family| self.font_name(family))
             .map_or_else(view::default_font, iced::Font::with_name);
-        self.metrics = Metrics::measure(font, config.font.size);
+        self.metrics = Metrics::measure_with(font, config.font.size, config.font.line_height);
         glyphs::forget();
         for pane in self.panes.values_mut() {
             pane.restyle(self.metrics, Arc::clone(&self.bindings));

@@ -607,6 +607,12 @@ fn appearance<'a>(
                     field("Font family", &settings.font, Field::Font, 200.0, style),
                 ),
                 setting("Font size", "From 6 to 72", style, sizes),
+                setting(
+                    "Line height",
+                    "How tall each row is, from compact to airy",
+                    style,
+                    line_heights(config.font.line_height, style),
+                ),
             ],
             style,
         ),
@@ -614,6 +620,32 @@ fn appearance<'a>(
     ]
     .spacing(20)
     .into()
+}
+
+/// Heights of a row the settings offer (ADR 0066); the file accepts any
+/// from 1 to 2.
+const LINE_HEIGHTS: [f32; 3] = [1.2, 1.4, 1.6];
+
+/// The heights of a row to choose from, the one in use marked.
+fn line_heights<'a>(current: f32, style: Style) -> Element<'a, Message> {
+    let choices = LINE_HEIGHTS.map(|height| {
+        let chosen = (height - current).abs() < 0.05;
+        let color = if chosen { style.text } else { style.muted };
+        button(ui::label(format!("{height:.1}"), ui::SMALL, color))
+            .on_press(send(Event::Change(Change::LineHeight(height))))
+            .padding([5.0, 12.0])
+            .style(move |theme, status| button::Style {
+                background: chosen.then_some(Background::Color(style.chosen)),
+                border: Border {
+                    color: if chosen { style.accent } else { style.line },
+                    width: 1.0,
+                    radius: ui::RADIUS.into(),
+                },
+                ..ui::row_style(style, false)(theme, status)
+            })
+            .into()
+    });
+    row(choices).spacing(6).into()
 }
 
 /// A theme as a small window drawn with its own colours.
