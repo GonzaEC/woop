@@ -568,9 +568,9 @@ impl TerminalView<'_> {
             .find(|block| block.rows.contains(&row))
     }
 
-    /// Draws a hairline above each block's prompt, washes the prompt of a
-    /// failed one, and writes its result and duration at the end of the
-    /// prompt's row when it has room (ADR 0035).
+    /// Draws an edge along each block, of the colour of how its command
+    /// ended, and writes its result and duration at the end of the prompt's
+    /// row when it has room (ADR 0063).
     fn draw_blocks(&self, frame: &mut Frame) {
         let hidden = hidden_prompt(
             self.screen,
@@ -580,6 +580,27 @@ impl TerminalView<'_> {
         let style = crate::ui::Style::from(self.palette);
         let mut blocks = self.screen.blocks.iter().peekable();
         while let Some(block) = blocks.next() {
+            // Also for a block whose prompt is above the view.
+            if let Some(edge) = edge(block.state, block.exit_code)
+                && !block.rows.is_empty()
+            {
+                let top = self.origin(block.rows.start, 0).y + 1.0;
+                let bottom = self.origin(block.rows.end, 0).y - EDGE_GAP;
+                if bottom > top {
+                    let color = match edge {
+                        Edge::Running => style.accent,
+                        Edge::Passed => self.palette.success,
+                        Edge::Failed => self.palette.failure,
+                        Edge::Unknown => style.line,
+                    };
+                    // A plain rectangle: no path to build for each block.
+                    frame.fill_rectangle(
+                        Point::new(EDGE_X, top.round()),
+                        Size::new(EDGE_WIDTH, (bottom - top).round()),
+                        color,
+                    );
+                }
+            }
             let Some(row) = block.prompt_row else {
                 continue;
             };
@@ -592,21 +613,6 @@ impl TerminalView<'_> {
             }
             if hidden == Some(row) {
                 continue;
-            }
-            let top = self.origin(block.rows.start, 0).y;
-            if row > 0 {
-                let above = self.screen.row(row - 1);
-                let blank = above.iter().all(|cell| cell.ch == ' ');
-                let gap = if blank {
-                    metrics.cell_height / 2.0
-                } else {
-                    0.0
-                };
-                frame.fill_rectangle(
-                    Point::new(PADDING, (top - gap).round()),
-                    Size::new(frame.width() - 2.0 * PADDING, 1.0),
-                    style.line,
-                );
             }
             let failed = block.exit_code.is_some_and(|code| code != 0);
             let color = match block.state {
@@ -669,23 +675,29 @@ impl TerminalView<'_> {
         }
     }
 
-    /// Washes the prompt row of failed blocks, under the text.
+    /// Washes failed blocks lightly, under the text, from their edge on
+    /// (ADR 0063).
     fn draw_failures(&self, frame: &mut Frame) {
-        let tint = theme::mix(self.palette.background, self.palette.failure, 0.1);
+        let tint = theme::mix(self.palette.background, self.palette.failure, 0.06);
         let mut washed = None;
         for block in &self.screen.blocks {
-            if let Some(row) = block.prompt_row
-                && washed != Some(row)
-                && block.exit_code.is_some_and(|code| code != 0)
+            if edge(block.state, block.exit_code) == Some(Edge::Failed)
+                && !block.rows.is_empty()
+                && washed != Some(block.rows.start)
             {
-                washed = Some(row);
-                let place = Point::new(PADDING - 8.0, self.origin(row, 0).y - 2.0);
-                let size = Size::new(
-                    frame.width() - 2.0 * (PADDING - 8.0),
-                    self.metrics.cell_height + 4.0,
-                );
-                let wash = canvas::Path::rounded_rectangle(place, size, 6.0.into());
-                frame.fill(&wash, tint);
+                washed = Some(block.rows.start);
+                let top = self.origin(block.rows.start, 0).y + 1.0;
+                let bottom = self.origin(block.rows.end, 0).y - EDGE_GAP;
+                if bottom > top {
+                    frame.fill_rectangle(
+                        Point::new(EDGE_X, top.round()),
+                        Size::new(
+                            frame.width() - EDGE_X - PADDING / 2.0,
+                            (bottom - top).round(),
+                        ),
+                        tint,
+                    );
+                }
             }
         }
     }
@@ -1061,6 +1073,39 @@ fn block_rects(ch: char) -> Option<(BlockRects, f32)> {
     }
 }
 
+/// Where a block's edge is drawn, in the padding left of the grid.
+const EDGE_X: f32 = PADDING - 8.0;
+
+/// How wide a block's edge is.
+const EDGE_WIDTH: f32 = 2.0;
+
+/// The space between a block's edge and the next block.
+const EDGE_GAP: f32 = 4.0;
+
+/// What a block's edge says about its command (ADR 0063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// It is running.
+    Running,
+    /// It ended with exit code 0.
+    Passed,
+    /// It ended with another exit code.
+    Failed,
+    /// It ended, and the shell did not say how.
+    Unknown,
+}
+
+/// The edge of a block in `state`: none while its command is typed.
+fn edge(state: BlockState, exit_code: Option<i32>) -> Option<Edge> {
+    match (state, exit_code) {
+        (BlockState::Prompt, _) => None,
+        (BlockState::Running, _) => Some(Edge::Running),
+        (BlockState::Finished, Some(0)) => Some(Edge::Passed),
+        (BlockState::Finished, Some(_)) => Some(Edge::Failed),
+        (BlockState::Finished, None) => Some(Edge::Unknown),
+    }
+}
+
 /// Text shown at the end of a block's prompt row: the exit code when the
 /// command failed, and how long it ran.
 fn block_label(block: &ScreenBlock) -> String {
@@ -1196,6 +1241,17 @@ mod tests {
         let screen = at_prompt("one\r\n\r\n");
         let prompt = hidden_prompt(&screen, true).expect("hidden");
         assert_eq!(used_rows_above(&screen, prompt), 2);
+    }
+
+    #[test]
+    fn a_block_s_edge_says_how_its_command_ended() {
+        use BlockState::{Finished, Prompt, Running};
+        assert_eq!(edge(Prompt, None), None, "still being typed");
+        assert_eq!(edge(Running, None), Some(Edge::Running));
+        assert_eq!(edge(Finished, Some(0)), Some(Edge::Passed));
+        assert_eq!(edge(Finished, Some(1)), Some(Edge::Failed));
+        assert_eq!(edge(Finished, Some(-1)), Some(Edge::Failed));
+        assert_eq!(edge(Finished, None), Some(Edge::Unknown));
     }
 
     #[test]

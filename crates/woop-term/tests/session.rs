@@ -97,6 +97,12 @@ fn notifies_when_output_arrives() {
         .expect("pump");
 
     assert!(found, "screen was:\n{}", session.terminal().screen_text());
+    // The reader queues the output before it notifies: the output can be
+    // read in between.
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while calls.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(calls.load(Ordering::SeqCst) >= 1);
 }
 

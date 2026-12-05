@@ -17,6 +17,8 @@ pub struct Palette {
     pub selection: Color,
     /// Lines between command blocks.
     pub separator: Color,
+    /// Commands that succeeded.
+    pub success: Color,
     /// Commands that failed.
     pub failure: Color,
     /// Notices that need attention: the theme's yellow.
@@ -41,6 +43,7 @@ impl From<&Colors> for Palette {
             cursor: color(colors.cursor),
             selection: color(colors.selection),
             separator: color(colors.separator),
+            success: color(colors.success),
             failure: color(colors.failure),
             warning: color(colors.ansi[3]),
             ansi: colors.ansi.map(color),
