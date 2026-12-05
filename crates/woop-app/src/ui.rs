@@ -456,6 +456,12 @@ pub enum Icon {
     Down,
     /// A directory.
     Folder,
+    /// Colours and type: a square shaded by diagonals.
+    Theme,
+    /// A list of things.
+    List,
+    /// A keyboard.
+    Keyboard,
 }
 
 impl Icon {
@@ -590,6 +596,40 @@ impl Icon {
             ],
             Self::Up => &[&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]],
             Self::Down => &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]],
+            Self::Theme => &[
+                &[
+                    (2.5, 2.5),
+                    (13.5, 2.5),
+                    (13.5, 13.5),
+                    (2.5, 13.5),
+                    (2.5, 2.5),
+                ],
+                &[(2.5, 13.5), (13.5, 2.5)],
+                &[(6.0, 13.5), (13.5, 6.0)],
+                &[(9.5, 13.5), (13.5, 9.5)],
+            ],
+            Self::List => &[
+                &[(6.5, 4.5), (13.5, 4.5)],
+                &[(6.5, 8.0), (13.5, 8.0)],
+                &[(6.5, 11.5), (13.5, 11.5)],
+                &[(3.0, 4.5), (3.2, 4.5)],
+                &[(3.0, 8.0), (3.2, 8.0)],
+                &[(3.0, 11.5), (3.2, 11.5)],
+            ],
+            Self::Keyboard => &[
+                &[
+                    (1.5, 4.0),
+                    (14.5, 4.0),
+                    (14.5, 12.0),
+                    (1.5, 12.0),
+                    (1.5, 4.0),
+                ],
+                &[(4.0, 6.8), (4.2, 6.8)],
+                &[(7.0, 6.8), (7.2, 6.8)],
+                &[(10.0, 6.8), (10.2, 6.8)],
+                &[(12.0, 6.8), (12.2, 6.8)],
+                &[(5.0, 9.5), (11.0, 9.5)],
+            ],
             Self::Folder => &[&[
                 (2.5, 12.5),
                 (2.5, 4.0),
@@ -741,5 +781,19 @@ mod tests {
     #[test]
     fn the_window_has_an_icon() {
         assert!(window_icon().is_some());
+    }
+
+    #[test]
+    fn icons_are_drawn_inside_their_square() {
+        for icon in [Icon::Theme, Icon::List, Icon::Keyboard, Icon::Folder] {
+            assert!(!icon.lines().is_empty(), "{icon:?}");
+            for line in icon.lines() {
+                assert!(!line.is_empty(), "{icon:?}");
+                for &(x, y) in *line {
+                    assert!((0.0..=16.0).contains(&x), "{icon:?}");
+                    assert!((0.0..=16.0).contains(&y), "{icon:?}");
+                }
+            }
+        }
     }
 }
