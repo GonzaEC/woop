@@ -25,6 +25,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending manual tests
 
+- The sidebar of ADR 0060: agent cards and their states, the order when one needs you, the filters and their counts, the search (typing, Enter, Escape, a click on a session, a click elsewhere, an input method), the menu's dots on a card, and a narrow sidebar.
 - The bundled grid typeface (ADR 0059) at 100, 125, 150 and 200 percent on each platform: sharp, evenly spaced, bold in the headers of blocks, and characters it lacks (accents of other scripts, symbols) drawn by the system's fonts. The rounder corners of rows, cards and the editor.
 
 - Opening several remembered sessions: the one that was shown comes first, and the order is kept; closing the window meanwhile. Many panes, whose history gets shorter.
