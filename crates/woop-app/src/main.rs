@@ -55,7 +55,7 @@ use tabs::{Removed, SessionKind, Tab, Tabs};
 use theme::Palette;
 use view::Metrics;
 use woop_config::Config;
-use woop_config::state::{Layout, State};
+use woop_config::state::{Archived, Layout, State};
 
 const INITIAL_SIZE: TerminalSize = TerminalSize {
     rows: 30,
@@ -238,6 +238,12 @@ pub enum Message {
     SessionSearchKey(keyboard::Key, Option<String>),
     /// A click outside: the search ends.
     SessionSearchClose,
+    /// The list of archived sessions was opened or closed.
+    ToggleArchived,
+    /// An archived session was chosen: it opens again.
+    RestoreArchived(usize),
+    /// An archived session is forgotten.
+    ForgetArchived(usize),
     /// The sidebar's edge was pressed: its width follows the mouse.
     SidebarGrab,
     /// The mouse moved to this position while the edge is held.
@@ -275,8 +281,9 @@ struct SessionMenu {
     tab: u64,
     /// Where its dots are.
     place: iced::Point,
-    /// Closing was chosen while something runs: it has to be chosen again.
-    confirm: bool,
+    /// Closing or archiving was chosen while something runs: it has to be
+    /// chosen again.
+    confirm: Option<sidebar::SessionAction>,
 }
 
 /// Which panes print now, to share among them the time that is not for the
@@ -389,6 +396,10 @@ struct Woop {
     sidebar_filter: sidebar::Filter,
     /// What is typed in the sidebar's search. It then takes every key.
     session_search: Option<String>,
+    /// The sessions the user archived, the latest first (ADR 0061).
+    archived: Vec<Archived>,
+    /// The list of archived sessions is open.
+    archived_open: bool,
     window_focused: bool,
     /// What the last run remembered, until it is opened.
     restoring: State,
@@ -487,6 +498,8 @@ impl Woop {
             renaming: None,
             sidebar_filter: sidebar::Filter::All,
             session_search: None,
+            archived: Vec::new(),
+            archived_open: false,
             window_focused: true,
             restoring: State::default(),
             remembered: (0, 0, true),
@@ -520,7 +533,7 @@ impl Woop {
             agent_error: None,
         };
         woop.reload_config();
-        let state = saved_state();
+        let mut state = saved_state();
         if let Some((width, shown)) = state.sidebar {
             woop.sidebar_width = width;
             woop.sidebar_open = shown;
@@ -529,6 +542,8 @@ impl Woop {
             woop.window_size = iced::Size::new(width, height);
             woop.normal_size = woop.window_size;
         }
+        // Archived by the user: kept whether or not sessions are restored.
+        woop.archived = std::mem::take(&mut state.archived);
         if woop.config.restore {
             woop.restoring = state;
         }
@@ -1051,6 +1066,7 @@ impl Woop {
             sidebar: Some((self.sidebar_width, self.sidebar_open)),
             ..State::default()
         };
+        state.archived = self.archived.clone();
         if !self.config.restore {
             return state;
         }
@@ -1344,22 +1360,104 @@ impl Woop {
                 }
                 self.focus_current()
             }
-            A::Close => {
+            A::Close | A::Archive => {
                 let panes: Vec<PaneId> = self.tabs[index].panes().collect();
                 let running = panes
                     .iter()
                     .filter_map(|id| self.panes.get(id))
                     .any(|pane| pane.is_running() || pane.activity().is_some());
-                if running && !menu.confirm {
+                if running && menu.confirm != Some(action) {
                     self.session_menu = Some(SessionMenu {
-                        confirm: true,
+                        confirm: Some(action),
                         ..menu
                     });
                     return Task::none();
                 }
+                if action == A::Archive {
+                    self.archive(index);
+                }
                 Task::batch(panes.into_iter().map(|id| self.close_pane(id)))
             }
         }
+    }
+
+    /// Keeps what session `index` was, to open it again later (ADR 0061):
+    /// its name, its directory and its agent, never what it ran or printed.
+    fn archive(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let pane = tab.focused().and_then(|id| self.panes.get(&id));
+        let (agent, directory) = match &tab.kind {
+            SessionKind::Agent { name, path, .. } => (Some(name.clone()), path.clone()),
+            SessionKind::Terminal => (None, pane.and_then(Pane::current_directory)),
+        };
+        let name = tab
+            .name
+            .clone()
+            .or_else(|| agent.clone())
+            .or_else(|| pane.and_then(Pane::directory_name).map(str::to_owned))
+            .unwrap_or_else(|| "Terminal".to_owned());
+        let when = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        self.archived.insert(
+            0,
+            Archived {
+                name,
+                directory,
+                agent,
+                when,
+            },
+        );
+        self.archived.truncate(woop_config::state::MAX_ARCHIVED);
+    }
+
+    /// Opens archived session `index` again, in its directory if it is
+    /// still there. An agent that is no longer installed is reported, and
+    /// the session stays archived.
+    fn restore_archived(&mut self, index: usize) -> Task<Message> {
+        let Some(session) = self.archived.get(index).cloned() else {
+            return Task::none();
+        };
+        let directory = session
+            .directory
+            .clone()
+            .filter(|directory| still_there(vec![directory.clone()]).contains(directory));
+        let before = self.tabs.len();
+        let task = match &session.agent {
+            Some(agent) => {
+                let Some(at) = self.agents.iter().position(|known| known.name == *agent) else {
+                    self.agent_error = Some(format!("{agent} is not installed"));
+                    return Task::none();
+                };
+                self.new_agent_in(at, directory)
+            }
+            None => match self.spawn_pane_in(directory) {
+                Some((id, read)) => {
+                    self.tabs.push(Tab::new(id, SessionKind::Terminal));
+                    Task::batch([read, self.focus_current()])
+                }
+                None => Task::none(),
+            },
+        };
+        if self.tabs.len() > before {
+            // A name Woop chose is chosen again; one the user gave is kept.
+            let folder = session
+                .directory
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map(|name| name.to_string_lossy());
+            let chosen = session.agent.as_deref() == Some(session.name.as_str())
+                || session.name == "Terminal"
+                || folder.as_deref() == Some(session.name.as_str());
+            if !chosen && let Some(tab) = self.tabs.shown_mut() {
+                tab.name = Some(session.name);
+            }
+            self.archived.remove(index);
+            self.remember();
+        }
+        task
     }
 
     /// Starts renaming the session of tab `index`.
@@ -1736,7 +1834,7 @@ impl Woop {
                     self.session_menu = Some(SessionMenu {
                         tab: id,
                         place,
-                        confirm: false,
+                        confirm: None,
                     });
                 }
             }
@@ -1770,6 +1868,14 @@ impl Woop {
             Message::SessionSearchClose => {
                 self.session_search = None;
                 return self.focus_current();
+            }
+            Message::ToggleArchived => self.archived_open = !self.archived_open,
+            Message::RestoreArchived(index) => return self.restore_archived(index),
+            Message::ForgetArchived(index) => {
+                if index < self.archived.len() {
+                    self.archived.remove(index);
+                    self.remember();
+                }
             }
             Message::SidebarGrab => self.sidebar_grabbed = true,
             Message::SidebarDrag(x) => self.sidebar_width = sidebar::width_at(x),
@@ -1916,6 +2022,8 @@ impl Woop {
                         width: self.sidebar_width,
                         filter: self.sidebar_filter,
                         query: self.session_search.as_deref(),
+                        archived: &self.archived,
+                        archived_open: self.archived_open,
                     },
                     style,
                 ),
@@ -2396,6 +2504,7 @@ impl Woop {
                             name,
                             started,
                             directory,
+                            ..
                         },
                         Some(activity),
                     ) => (
@@ -2671,6 +2780,20 @@ impl Woop {
     /// 0031), in the focused pane's directory. An agent that cannot start
     /// is reported; no shell is started in its place.
     fn new_agent(&mut self, index: usize) -> Task<Message> {
+        let directory = self
+            .focused()
+            .and_then(|focused| self.panes.get(&focused))
+            .and_then(Pane::current_directory);
+        self.new_agent_in(index, directory)
+    }
+
+    /// Opens a session running agent `index` of the installed ones in
+    /// `directory`, or Woop's own if there is none.
+    fn new_agent_in(
+        &mut self,
+        index: usize,
+        directory: Option<std::path::PathBuf>,
+    ) -> Task<Message> {
         self.agent_menu_open = false;
         let Some(agent) = self.agents.get(index).cloned() else {
             return Task::none();
@@ -2682,7 +2805,6 @@ impl Woop {
         self.next_id += 1;
         let focused = self.focused().and_then(|focused| self.panes.get(&focused));
         let size = focused.map_or(INITIAL_SIZE, Pane::size);
-        let directory = focused.and_then(Pane::current_directory);
         let notify = move || {
             let _ = output.unbounded_send(id);
         };
@@ -2725,6 +2847,7 @@ impl Woop {
                 .as_deref()
                 .and_then(|directory| directory.file_name())
                 .map(|name| name.to_string_lossy().into_owned()),
+            path: directory,
         };
         self.tabs.push(Tab::new(id, kind));
         self.focus_current()
@@ -3339,7 +3462,7 @@ mod tests {
             woop.session_menu = Some(SessionMenu {
                 tab: 2,
                 place: iced::Point::ORIGIN,
-                confirm: false,
+                confirm: None,
             });
         };
         let escape = || key(Named::Escape);
@@ -4166,6 +4289,7 @@ mod tests {
             name: "agent".to_owned(),
             started: std::time::Instant::now(),
             directory: None,
+            path: None,
         };
         let remembered = |kinds: &[bool], active: usize| {
             let mut woop = Woop::new();
@@ -4370,12 +4494,105 @@ mod tests {
     }
 
     #[test]
+    fn an_archived_session_keeps_what_it_was_and_opens_again() {
+        let mut woop = agent_beside_a_shell();
+        let here = std::env::temp_dir();
+        let encoded: String = here
+            .to_string_lossy()
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
+        let pane = woop.panes.get_mut(&2).expect("pane");
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        pane.prompt_for_tests(format!("A;cwd={encoded}").as_bytes());
+        let directory = pane.current_directory();
+        assert!(directory.is_some(), "the shell said where it is");
+        woop.tabs.get_mut(2).expect("tab").name = Some("server".to_owned());
+        let archive = |woop: &mut Woop, tab| {
+            woop.session_menu = Some(SessionMenu {
+                tab,
+                place: iced::Point::ORIGIN,
+                confirm: None,
+            });
+            drop(woop.update(Message::SessionAction(sidebar::SessionAction::Archive)));
+        };
+        // Something may run in the other one: it asks first.
+        archive(&mut woop, 0);
+        assert!(woop.archived.is_empty());
+        assert!(woop.tabs.index_of(0).is_some());
+        drop(woop.update(Message::SessionMenuClose));
+        archive(&mut woop, 2);
+        assert!(woop.tabs.index_of(2).is_none(), "it was closed");
+        let kept = Archived {
+            name: "server".to_owned(),
+            directory,
+            agent: None,
+            when: woop.archived[0].when,
+        };
+        assert_eq!(woop.archived, std::slice::from_ref(&kept));
+        assert!(woop.archived[0].when > 0);
+        assert_eq!(woop.state().archived, [kept]);
+        // Opened again: shown, with its name, and no longer archived.
+        let (sender, _) = mpsc::unbounded();
+        woop.output = Some(sender);
+        let before = woop.tabs.len();
+        drop(woop.update(Message::RestoreArchived(0)));
+        assert_eq!(woop.tabs.len(), before + 1);
+        assert_eq!(
+            woop.tabs.shown().and_then(|tab| tab.name.as_deref()),
+            Some("server")
+        );
+        assert!(woop.archived.is_empty());
+        // A name Woop chose is not fixed: it is chosen again.
+        woop.archived.push(Archived {
+            name: "Terminal".to_owned(),
+            directory: None,
+            agent: None,
+            when: 0,
+        });
+        drop(woop.update(Message::RestoreArchived(0)));
+        assert_eq!(woop.tabs.shown().map(|tab| tab.name.is_none()), Some(true));
+        // An agent that is not installed stays archived, and is reported.
+        woop.archived.push(Archived {
+            name: "ghost".to_owned(),
+            directory: None,
+            agent: Some("ghost".to_owned()),
+            when: 0,
+        });
+        drop(woop.update(Message::RestoreArchived(0)));
+        assert_eq!(woop.archived.len(), 1);
+        assert!(woop.agent_error.is_some());
+        drop(woop.update(Message::ForgetArchived(5)));
+        assert_eq!(woop.archived.len(), 1);
+        drop(woop.update(Message::ForgetArchived(0)));
+        assert!(woop.archived.is_empty());
+    }
+
+    #[test]
+    fn archived_sessions_are_bounded_the_latest_first() {
+        let mut woop = agent_beside_a_shell();
+        for name in 0..woop_config::state::MAX_ARCHIVED + 5 {
+            woop.tabs.get_mut(2).expect("tab").name = Some(name.to_string());
+            woop.archive(1);
+        }
+        assert_eq!(woop.archived.len(), woop_config::state::MAX_ARCHIVED);
+        let last = woop_config::state::MAX_ARCHIVED + 4;
+        assert_eq!(woop.archived[0].name, last.to_string());
+    }
+
+    #[test]
     fn a_menu_whose_session_ended_keeps_the_keys_until_it_is_closed() {
         let mut woop = agent_beside_a_shell();
         woop.session_menu = Some(SessionMenu {
             tab: 99,
             place: iced::Point::ORIGIN,
-            confirm: false,
+            confirm: None,
         });
         drop(woop.update(Message::Frame));
         assert!(woop.takes_keys());

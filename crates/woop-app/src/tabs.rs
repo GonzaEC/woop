@@ -34,6 +34,8 @@ pub enum SessionKind {
         started: std::time::Instant,
         /// The directory it started in, as shown.
         directory: Option<String>,
+        /// The whole path of that directory, to archive it.
+        path: Option<std::path::PathBuf>,
     },
 }
 

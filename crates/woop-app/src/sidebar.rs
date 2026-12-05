@@ -144,12 +144,14 @@ pub enum SessionAction {
     MoveUp,
     /// Move it after the next session of its project.
     MoveDown,
+    /// End it, and keep what it was, to open it again (ADR 0061).
+    Archive,
     /// End it.
     Close,
 }
 
 /// Width and height of the menu, for it to stay within the window.
-const MENU: (f32, f32) = (210.0, 272.0);
+const MENU: (f32, f32) = (210.0, 304.0);
 
 /// Where the menu of a session goes, for dots at `place` in a window of
 /// `size`, with the list scrolled by `scrolled`.
@@ -162,8 +164,8 @@ pub fn menu_place(place: iced::Point, scrolled: f32, size: iced::Size) -> iced::
 }
 
 /// The menu of a session. With `confirm`, something still runs in it, and
-/// closing it has to be chosen again.
-pub fn menu<'a>(style: Style, confirm: bool) -> Element<'a, Message> {
+/// what was chosen, closing or archiving, has to be chosen again.
+pub fn menu<'a>(style: Style, confirm: Option<SessionAction>) -> Element<'a, Message> {
     let item = |name: &str, action: SessionAction, color: Color| {
         button(ui::label(name.to_owned(), ui::TEXT, color))
             .on_press(Message::SessionAction(action))
@@ -172,10 +174,15 @@ pub fn menu<'a>(style: Style, confirm: bool) -> Element<'a, Message> {
             .style(ui::row_style(style, false))
     };
     let line = || container(Space::new().width(Length::Fill).height(1)).style(ui::fill(style.line));
-    let close = if confirm {
+    let close = if confirm == Some(SessionAction::Close) {
         "Still running: close anyway"
     } else {
         "Close session"
+    };
+    let archive = if confirm == Some(SessionAction::Archive) {
+        "Still running: archive anyway"
+    } else {
+        "Archive"
     };
     use SessionAction as A;
     let items = column![
@@ -188,6 +195,7 @@ pub fn menu<'a>(style: Style, confirm: bool) -> Element<'a, Message> {
         item("Move up", A::MoveUp, style.text),
         item("Move down", A::MoveDown, style.text),
         line(),
+        item(archive, A::Archive, style.text),
         item(close, A::Close, style.failure),
     ]
     .spacing(2);
@@ -357,6 +365,21 @@ pub struct View<'v> {
     pub filter: Filter,
     /// What is typed in its search, while it is being typed.
     pub query: Option<&'v str>,
+    /// The archived sessions, the latest first (ADR 0061).
+    pub archived: &'v [woop_config::state::Archived],
+    /// Their list is open.
+    pub archived_open: bool,
+}
+
+/// How long ago `when` was, from `now`, both in seconds since 1970: by
+/// days, which is all an archived session needs.
+pub fn ago(when: u64, now: u64) -> String {
+    const DAY: u64 = 24 * 60 * 60;
+    match now.saturating_sub(when) / DAY {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        days => format!("{days} days ago"),
+    }
 }
 
 /// Builds the sidebar for `entries` (ADR 0060): the buttons that open
@@ -370,6 +393,8 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
         width,
         filter,
         query,
+        archived,
+        archived_open,
     } = view;
     // Room for the time or the dots at the end of a row.
     let room = width - 96.0;
@@ -639,7 +664,7 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
     }
     // Only the sessions scroll; the buttons, the search and the filters stay
     // in view.
-    let content = column![
+    let mut content = column![
         top,
         field,
         chips,
@@ -650,6 +675,9 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
             .on_scroll(|view| Message::SidebarScrolled(view.absolute_offset().y)),
     ]
     .spacing(8);
+    if !archived.is_empty() {
+        content = content.push(archived_list(archived, archived_open, room, style));
+    }
     // The space between the sidebar and the panel is the edge to drag.
     let edge = mouse_area(Space::new().width(8).height(Length::Fill))
         .interaction(iced::mouse::Interaction::ResizingHorizontally)
@@ -667,6 +695,107 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
         edge
     ]
     .into()
+}
+
+/// The archived sessions at the bottom of the sidebar: a button that shows
+/// how many there are, and, open, a row for each that opens it again, with
+/// a button that forgets it.
+fn archived_list<'a>(
+    archived: &[woop_config::state::Archived],
+    open: bool,
+    room: f32,
+    style: Style,
+) -> Element<'a, Message> {
+    let font = ui::font();
+    let toggle = button(
+        row![
+            Icon::Fold.view(14.0, style.muted),
+            container(ui::label(
+                format!("Archived ({})", archived.len()),
+                ui::SMALL,
+                style.muted
+            ))
+            .width(Length::Fill),
+        ]
+        .spacing(9)
+        .align_y(iced::alignment::Vertical::Center),
+    )
+    .on_press(Message::ToggleArchived)
+    .width(Length::Fill)
+    .padding([6.0, 9.0])
+    .style(ui::row_style(style, open));
+    let mut section = column![toggle].spacing(2);
+    if open {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let mut rows = column![].spacing(1);
+        for (index, session) in archived.iter().enumerate() {
+            // The state file can be edited by hand: drawn as text only.
+            let name = crate::glyphs::drawable_name(&session.name, font);
+            let folder = session
+                .directory
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map(|folder| crate::glyphs::drawable_name(&folder.to_string_lossy(), font));
+            let what = match (&session.agent, folder) {
+                (Some(agent), Some(folder)) => {
+                    format!("{} · {folder}", crate::glyphs::drawable_name(agent, font))
+                }
+                (Some(agent), None) => crate::glyphs::drawable_name(agent, font),
+                (None, Some(folder)) => folder,
+                (None, None) => "Terminal".to_owned(),
+            };
+            let icon = if session.agent.is_some() {
+                Icon::Agent
+            } else {
+                Icon::Terminal
+            };
+            let lines = column![
+                ui::label(ui::cut(&name, room), ui::TEXT, style.text),
+                ui::label(
+                    ui::cut(&format!("{what} · {}", ago(session.when, now)), room),
+                    ui::SMALL,
+                    style.muted
+                ),
+            ]
+            .spacing(1);
+            let restore = button(
+                row![
+                    icon.view(16.0, style.muted),
+                    container(lines).width(Length::Fill).clip(true)
+                ]
+                .spacing(9)
+                .align_y(iced::alignment::Vertical::Center),
+            )
+            .on_press(Message::RestoreArchived(index))
+            .width(Length::Fill)
+            .padding([5.0, 9.0])
+            .style(ui::row_style(style, false));
+            rows = rows.push(
+                row![
+                    restore,
+                    ui::icon_button(Icon::Close, "Forget", style, Message::ForgetArchived(index)),
+                ]
+                .spacing(2)
+                .align_y(iced::alignment::Vertical::Center),
+            );
+        }
+        section = section.push(
+            container(
+                scrollable(rows)
+                    .direction(ui::scroll_down())
+                    .style(ui::scroll_style(style)),
+            )
+            .max_height(220),
+        );
+    }
+    container(section)
+        .padding(Padding {
+            top: 6.0,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 #[cfg(test)]
@@ -725,6 +854,18 @@ mod tests {
         assert_eq!((indices(agents), indices(terminals)), (vec![2, 4], vec![]));
         let (agents, terminals) = listed(&entries, Filter::Working, "");
         assert_eq!((indices(agents), indices(terminals)), (vec![1], vec![3]));
+    }
+
+    #[test]
+    fn archived_sessions_say_how_many_days_ago() {
+        const DAY: u64 = 24 * 60 * 60;
+        let now = 100 * DAY + 5;
+        assert_eq!(ago(now, now), "today");
+        assert_eq!(ago(now - DAY + 1, now), "today");
+        assert_eq!(ago(now - DAY, now), "yesterday");
+        assert_eq!(ago(now - 9 * DAY, now), "9 days ago");
+        // A clock set back.
+        assert_eq!(ago(now + DAY, now), "today");
     }
 
     #[test]

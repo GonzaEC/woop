@@ -22,7 +22,7 @@ args = ["-NoLogo"]
 
 [interface]
 animations = true          # short movements when menus open
-restore = true             # open the terminals of the last run
+restore = true             # open the terminals of the last run (archived sessions are kept either way)
 notifications = false      # Windows: say on the desktop when an agent needs you
 
 [colors]
