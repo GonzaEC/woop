@@ -73,7 +73,19 @@ fn platform_window() -> iced::window::settings::PlatformSpecific {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// On Windows 11, rounded corners and the system's shadow for the window,
+/// which draws its own frame (ADR 0062). Earlier versions keep square
+/// corners.
+#[cfg(windows)]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific {
+        corner_preference: iced::window::settings::platform::CornerPreference::Round,
+        undecorated_shadow: true,
+        ..Default::default()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn platform_window() -> iced::window::settings::PlatformSpecific {
     iced::window::settings::PlatformSpecific::default()
 }
@@ -3366,6 +3378,15 @@ fn output_listener() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_window_has_round_corners_and_a_shadow_on_windows() {
+        use iced::window::settings::platform::CornerPreference;
+        let settings = platform_window();
+        assert_eq!(settings.corner_preference, CornerPreference::Round);
+        assert!(settings.undecorated_shadow);
+    }
 
     fn some_pane(id: PaneId) -> Pane {
         let program = if cfg!(windows) { "cmd.exe" } else { "sh" };

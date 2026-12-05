@@ -80,3 +80,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0059](0059-a-typeface-for-the-grid.md) | Bundle a typeface for the grid | Accepted |
 | [0060](0060-agents-first-in-the-sidebar.md) | List agents first in the sidebar, with filters and a search | Accepted |
 | [0061](0061-archive-sessions.md) | Archive sessions, keeping only what they were | Accepted |
+| [0062](0062-rounded-window-corners.md) | Round the window's corners on Windows 11 | Accepted |
