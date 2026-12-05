@@ -41,14 +41,16 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Measures the cell size of `font` at `font_size`.
+    /// Measures the cell size of `font` at `font_size`, once the bundled
+    /// typefaces are known to the text engine.
     pub fn measure(font: Font, font_size: f32) -> Self {
+        crate::ui::load_fonts();
         const SAMPLE: &str = "MMMMMMMMMMMMMMMMMMMM";
         let paragraph = Paragraph::with_text(text::Text {
             content: SAMPLE,
             bounds: Size::INFINITE,
             size: Pixels(font_size),
-            line_height: text::LineHeight::Relative(1.35),
+            line_height: text::LineHeight::Relative(LINE_HEIGHT),
             font,
             align_x: text::Alignment::Left,
             align_y: Vertical::Top,
@@ -79,15 +81,13 @@ impl Metrics {
     }
 }
 
-/// Font for the terminal grid on the current platform.
+/// Height of a row of the grid, relative to the font size.
+pub const LINE_HEIGHT: f32 = 1.4;
+
+/// Font for the terminal grid: the bundled one, the same on every platform
+/// (ADR 0059).
 pub fn default_font() -> Font {
-    if cfg!(windows) {
-        Font::with_name("Consolas")
-    } else if cfg!(target_os = "macos") {
-        Font::with_name("Menlo")
-    } else {
-        Font::MONOSPACE
-    }
+    Font::with_name(crate::ui::MONO_FAMILY)
 }
 
 /// Canvas program that renders the terminal.

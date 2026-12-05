@@ -25,6 +25,8 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 
 ## Pending manual tests
 
+- The bundled grid typeface (ADR 0059) at 100, 125, 150 and 200 percent on each platform: sharp, evenly spaced, bold in the headers of blocks, and characters it lacks (accents of other scripts, symbols) drawn by the system's fonts. The rounder corners of rows, cards and the editor.
+
 - Opening several remembered sessions: the one that was shown comes first, and the order is kept; closing the window meanwhile. Many panes, whose history gets shorter.
 - An input method in the search, the palette, the list of commands and when renaming; a match over two rows; selecting a collapsed block; the rows above a prompt in the editor; a notice during a drag.
 - The completion list with Tab, Shift+Tab and Enter; a long wrapped line in the editor, with Up and Down; the notice of a shortcut that never runs; the fields of the settings while the file is changed by hand.

@@ -520,7 +520,7 @@ fn appearance<'a>(
         row(cards).spacing(12).wrap().vertical_spacing(12),
         setting(
             "Terminal font",
-            "Leave it empty for the system's monospace font",
+            "Leave it empty for JetBrains Mono, which comes with Woop",
             style,
             field("Font family", &settings.font, Field::Font, style),
         ),
@@ -595,7 +595,7 @@ fn theme_card<'a>(
             border: Border {
                 color: if chosen { style.accent } else { style.panel },
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: ui::PANEL_RADIUS.into(),
             },
             ..ui::row_style(style, false)(theme, status)
         })

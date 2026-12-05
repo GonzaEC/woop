@@ -30,6 +30,7 @@ done
 iconutil -c icns -o "$app/Contents/Resources/woop.icns" "$icons"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE.txt"
 cp "$root/crates/woop-app/fonts/Inter-LICENSE.txt" "$app/Contents/Resources/"
+cp "$root/crates/woop-app/fonts/JetBrainsMono-LICENSE.txt" "$app/Contents/Resources/"
 
 # Apple silicon runs nothing unsigned; without an identity, this signature
 # only proves that the bundle is whole.
