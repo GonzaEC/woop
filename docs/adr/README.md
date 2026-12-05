@@ -81,3 +81,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0060](0060-agents-first-in-the-sidebar.md) | List agents first in the sidebar, with filters and a search | Accepted |
 | [0061](0061-archive-sessions.md) | Archive sessions, keeping only what they were | Accepted |
 | [0062](0062-rounded-window-corners.md) | Round the window's corners on Windows 11 | Accepted |
+| [0063](0063-blocks-with-a-status-edge.md) | Mark each block with an edge of its status | Accepted |

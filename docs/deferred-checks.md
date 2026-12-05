@@ -28,6 +28,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The sidebar of ADR 0060: agent cards and their states, the order when one needs you, the filters and their counts, the search (typing, Enter, Escape, a click on a session, a click elsewhere, an input method), the menu's dots on a card, and a narrow sidebar.
 - Archived sessions (ADR 0061): archiving from the menu, also while something runs; the list at the bottom of the sidebar, opening one again (a deleted folder, an agent no longer installed) and forgetting one; after restarting, also with remembering sessions off.
 - The window on Windows 11 (ADR 0062): rounded corners and the shadow, no line along the top, square when maximized, snapped to a side, also at 125 and 150 percent; on Windows 10, square corners.
+- The edges of blocks (ADR 0063): running, passed, failed and without a result, in each theme; a long output scrolled so the prompt is above; collapsed blocks, splits and the search over them.
 - The bundled grid typeface (ADR 0059) at 100, 125, 150 and 200 percent on each platform: sharp, evenly spaced, bold in the headers of blocks, and characters it lacks (accents of other scripts, symbols) drawn by the system's fonts. The rounder corners of rows, cards and the editor.
 
 - Opening several remembered sessions: the one that was shown comes first, and the order is kept; closing the window meanwhile. Many panes, whose history gets shorter.
