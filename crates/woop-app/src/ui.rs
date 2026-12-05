@@ -16,13 +16,19 @@ pub const TEXT: f32 = 13.0;
 pub const SMALL: f32 = 11.5;
 
 /// Corner radius of rows and buttons.
-pub const RADIUS: f32 = 6.0;
+pub const RADIUS: f32 = 8.0;
 
 /// Corner radius of panels and cards.
-pub const PANEL_RADIUS: f32 = 10.0;
+pub const PANEL_RADIUS: f32 = 12.0;
 
-/// The typeface bundled with Woop (`fonts/README.md`).
+/// The interface's typeface, bundled with Woop (`fonts/README.md`).
 pub const INTER: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+
+/// The grid's typeface, bundled with Woop (`fonts/README.md`).
+pub const JETBRAINS_MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono.ttf");
+
+/// The family name of `JETBRAINS_MONO`.
+pub const MONO_FAMILY: &str = "JetBrains Mono";
 
 /// The interface's typeface.
 pub const fn font() -> Font {
@@ -37,24 +43,36 @@ pub const fn strong() -> Font {
     }
 }
 
-/// Offers the bundled typeface to the text engine, before the window opens.
-/// The file holds every weight, but is listed with its regular one only, and
-/// any other would be drawn with another typeface: it is listed once more
-/// with the weight of what stands out, which the engine then draws from the
-/// same file.
+/// Offers the bundled typefaces to the text engine, before the window opens.
+/// Each file holds every weight, but is listed with its regular one only,
+/// and any other would be drawn with another typeface: each is listed once
+/// more with the weight its text stands out with (semibold in the
+/// interface, bold in the grid), which the engine then draws from the same
+/// file. Only the first call does it.
 pub fn load_fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(load_fonts_now);
+}
+
+/// What `load_fonts` does once.
+fn load_fonts_now() {
     use iced::advanced::graphics::text::{cosmic_text::fontdb, font_system};
     let Ok(mut fonts) = font_system().write() else {
         return;
     };
     let database = fonts.raw().db_mut();
-    let faces = database.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(INTER)));
-    for id in faces {
-        let Some(mut face) = database.face(id).cloned() else {
-            continue;
-        };
-        face.weight = fontdb::Weight::SEMIBOLD;
-        database.push_face_info(face);
+    for (file, weight) in [
+        (INTER, fontdb::Weight::SEMIBOLD),
+        (JETBRAINS_MONO, fontdb::Weight::BOLD),
+    ] {
+        let faces = database.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(file)));
+        for id in faces {
+            let Some(mut face) = database.face(id).cloned() else {
+                continue;
+            };
+            face.weight = weight;
+            database.push_face_info(face);
+        }
     }
 }
 
@@ -640,8 +658,14 @@ mod tests {
     }
 
     /// How much ink "Hamburg" takes in `font`, and whether every glyph is of
-    /// the bundled typeface.
+    /// the bundled interface typeface.
     fn ink(font: Font) -> (u64, bool) {
+        ink_of(font, "Inter Variable")
+    }
+
+    /// How much ink "Hamburg" takes in `font`, and whether every glyph is of
+    /// the family `family`.
+    fn ink_of(font: Font, family: &str) -> (u64, bool) {
         use iced::advanced::graphics::text::{cosmic_text, font_system, to_attributes};
         let mut fonts = font_system().write().expect("fonts");
         let fonts = fonts.raw();
@@ -663,10 +687,7 @@ mod tests {
         let mut inter = true;
         for glyph in glyphs {
             let face = fonts.db().face(glyph.font_id).expect("a face");
-            inter &= face
-                .families
-                .iter()
-                .any(|(name, _)| name == "Inter Variable");
+            inter &= face.families.iter().any(|(name, _)| name == family);
             let key = glyph.physical((0.0, 0.0), 1.0).cache_key;
             let image = swash.get_image_uncached(fonts, key).expect("an image");
             total += image
@@ -686,6 +707,21 @@ mod tests {
         let (strong, inter) = ink(strong());
         assert!(inter, "the strong weight is another typeface");
         assert!(strong * 10 > regular * 11, "{strong} against {regular}");
+    }
+
+    #[test]
+    fn the_grid_is_drawn_with_the_bundled_monospace_on_every_platform() {
+        load_fonts();
+        let font = crate::view::default_font();
+        let (regular, mono) = ink_of(font, MONO_FAMILY);
+        assert!(mono, "the grid's regular weight is another typeface");
+        let bold = Font {
+            weight: iced::font::Weight::Bold,
+            ..font
+        };
+        let (bold, mono) = ink_of(bold, MONO_FAMILY);
+        assert!(mono, "the grid's bold weight is another typeface");
+        assert!(bold * 10 > regular * 11, "{bold} against {regular}");
     }
 
     #[test]

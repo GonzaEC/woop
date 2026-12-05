@@ -13,8 +13,8 @@ Every setting is optional. A complete example:
 
 ```toml
 [font]
-family = "Cascadia Mono"   # default: Consolas on Windows, Menlo on macOS, the system monospace font elsewhere
-size = 14                  # 6 to 72
+family = "Cascadia Mono"   # default: JetBrains Mono, which comes with Woop
+size = 13                  # 6 to 72; default: 13
 
 [shell]
 program = "pwsh.exe"       # default: your usual shell

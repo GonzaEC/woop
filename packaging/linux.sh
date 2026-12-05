@@ -18,6 +18,7 @@ install -m 644 "$root/packaging/woop.desktop" "$dir/woop.desktop"
 install -m 755 "$root/packaging/linux-install.sh" "$dir/install.sh"
 install -m 644 "$root/LICENSE" "$dir/LICENSE.txt"
 install -m 644 "$root/crates/woop-app/fonts/Inter-LICENSE.txt" "$dir/Inter-LICENSE.txt"
+install -m 644 "$root/crates/woop-app/fonts/JetBrainsMono-LICENSE.txt" "$dir/JetBrainsMono-LICENSE.txt"
 mkdir -p "$out"
 archive="$(cd "$out" && pwd)/$name.tar.gz"
 # Owned by root, as numbers, so that unpacking as root gives no one else

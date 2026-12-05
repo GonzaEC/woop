@@ -197,7 +197,7 @@ pub fn completion_list<'a>(
             border: Border {
                 color: border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: ui::RADIUS.into(),
             },
             ..container::Style::default()
         })

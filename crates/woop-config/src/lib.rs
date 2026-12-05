@@ -35,7 +35,7 @@ const MAX_ARGS: usize = 64;
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
 
 /// Font size used when the file sets none.
-pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 
 /// Longest error message kept, so a strange file cannot produce a huge one.
 const MAX_ERROR_CHARS: usize = 600;

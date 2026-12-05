@@ -24,7 +24,7 @@ if ((Test-Path $identity) -and (Get-ItemProperty $identity).IconUri -eq (Join-Pa
     Remove-Item -Path $identity -Recurse -Confirm:$false
 }
 
-foreach ($name in 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'uninstall.ps1') {
+foreach ($name in 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'JetBrainsMono-LICENSE.txt', 'uninstall.ps1') {
     $file = Join-Path $folder $name
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -Confirm:$false }
 }

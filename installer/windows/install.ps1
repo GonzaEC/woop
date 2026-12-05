@@ -26,7 +26,7 @@ if ($packaged -and [System.IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') -eq
 
 # Never over a folder that holds something else.
 $marker = Join-Path $Destination 'woop.exe'
-$own = 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'uninstall.ps1'
+$own = 'woop.exe', 'woop.ico', 'LICENSE.txt', 'Inter-LICENSE.txt', 'JetBrainsMono-LICENSE.txt', 'uninstall.ps1'
 $foreign = if (Test-Path -LiteralPath $Destination) { Get-ChildItem -LiteralPath $Destination -Force } else { @() }
 $foreign = $foreign | Where-Object { $_.Name -notin $own }
 if ($foreign) {
@@ -67,11 +67,12 @@ if ($packaged) {
         Pop-Location
     }
     $files = [ordered]@{
-        'woop.exe'          = $built
-        'woop.ico'          = Join-Path $root 'crates\woop-app\icons\woop.ico'
-        'LICENSE.txt'       = Join-Path $root 'LICENSE'
-        'Inter-LICENSE.txt' = Join-Path $root 'crates\woop-app\fonts\Inter-LICENSE.txt'
-        'uninstall.ps1'     = Join-Path $PSScriptRoot 'uninstall.ps1'
+        'woop.exe'                  = $built
+        'woop.ico'                  = Join-Path $root 'crates\woop-app\icons\woop.ico'
+        'LICENSE.txt'               = Join-Path $root 'LICENSE'
+        'Inter-LICENSE.txt'         = Join-Path $root 'crates\woop-app\fonts\Inter-LICENSE.txt'
+        'JetBrainsMono-LICENSE.txt' = Join-Path $root 'crates\woop-app\fonts\JetBrainsMono-LICENSE.txt'
+        'uninstall.ps1'             = Join-Path $PSScriptRoot 'uninstall.ps1'
     }
     $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
 }

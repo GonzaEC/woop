@@ -13,13 +13,14 @@ $name = "woop-$Version-windows-x86_64"
 $staging = Join-Path ([System.IO.Path]::GetTempPath()) "woop-package-$PID\$name"
 New-Item -ItemType Directory -Force $staging | Out-Null
 $files = [ordered]@{
-    'woop.exe'          = $Program
-    'woop.ico'          = Join-Path $root 'crates\woop-app\icons\woop.ico'
-    'LICENSE.txt'       = Join-Path $root 'LICENSE'
-    'Inter-LICENSE.txt' = Join-Path $root 'crates\woop-app\fonts\Inter-LICENSE.txt'
-    'install.ps1'       = Join-Path $root 'installer\windows\install.ps1'
-    'uninstall.ps1'     = Join-Path $root 'installer\windows\uninstall.ps1'
-    'README.txt'        = Join-Path $PSScriptRoot 'windows-readme.txt'
+    'woop.exe'                  = $Program
+    'woop.ico'                  = Join-Path $root 'crates\woop-app\icons\woop.ico'
+    'LICENSE.txt'               = Join-Path $root 'LICENSE'
+    'Inter-LICENSE.txt'         = Join-Path $root 'crates\woop-app\fonts\Inter-LICENSE.txt'
+    'JetBrainsMono-LICENSE.txt' = Join-Path $root 'crates\woop-app\fonts\JetBrainsMono-LICENSE.txt'
+    'install.ps1'               = Join-Path $root 'installer\windows\install.ps1'
+    'uninstall.ps1'             = Join-Path $root 'installer\windows\uninstall.ps1'
+    'README.txt'                = Join-Path $PSScriptRoot 'windows-readme.txt'
 }
 foreach ($file in $files.Keys) {
     Copy-Item -LiteralPath $files[$file] -Destination (Join-Path $staging $file)
