@@ -1,6 +1,6 @@
 //! What Woop remembers from one run to the next (ADR 0039): the sessions,
-//! their directories and splits, and the window. No command, output or
-//! history is kept.
+//! their directories and splits, the window, and the sessions the user
+//! archived (ADR 0061). No command, output or history is kept.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,9 @@ const MAX_PANES: usize = 48;
 /// Longest name of a session, in characters.
 const MAX_NAME: usize = 64;
 
+/// Most sessions kept archived; the oldest go first.
+pub const MAX_ARCHIVED: usize = 32;
+
 /// What is remembered.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
@@ -29,6 +32,35 @@ pub struct State {
     pub tabs: Vec<Tab>,
     /// The session that was shown.
     pub active: usize,
+    /// The sessions the user archived, the latest first.
+    pub archived: Vec<Archived>,
+}
+
+/// A session the user archived, to open again later: what it was, not
+/// what it did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Archived {
+    /// Its name, as it was shown.
+    pub name: String,
+    /// The directory it was in.
+    pub directory: Option<PathBuf>,
+    /// The name of the agent it ran, from the agents Woop knows; a shell
+    /// if none.
+    pub agent: Option<String>,
+    /// When it was archived, in seconds since 1970.
+    pub when: u64,
+}
+
+/// A name as it may be kept and shown: without control characters or
+/// changes of direction, and bounded.
+fn clean_name(name: &str) -> Option<String> {
+    let hidden = |ch: char| ch.is_control() || crate::is_direction_override(ch);
+    let name: String = name
+        .chars()
+        .filter(|&ch| !hidden(ch))
+        .take(MAX_NAME)
+        .collect();
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// A session.
@@ -141,6 +173,23 @@ fn write(state: &State) -> String {
         tabs.push(table);
     }
     document.insert("tabs", value(tabs));
+    let mut archived = Array::new();
+    for session in state.archived.iter().take(MAX_ARCHIVED) {
+        let Some(name) = clean_name(&session.name) else {
+            continue;
+        };
+        let mut table = InlineTable::new();
+        table.insert("name", name.into());
+        if let Some(directory) = session.directory.as_deref().and_then(keepable) {
+            table.insert("directory", directory.into());
+        }
+        if let Some(agent) = session.agent.as_deref().and_then(clean_name) {
+            table.insert("agent", agent.into());
+        }
+        table.insert("when", i64::try_from(session.when).unwrap_or(0).into());
+        archived.push(table);
+    }
+    document.insert("archived", value(archived));
     document.to_string()
 }
 
@@ -185,6 +234,17 @@ struct RawState {
     sidebar_shown: Option<bool>,
     #[serde(default)]
     tabs: Vec<RawTab>,
+    #[serde(default)]
+    archived: Vec<RawArchived>,
+}
+
+#[derive(Deserialize)]
+struct RawArchived {
+    name: String,
+    directory: Option<String>,
+    agent: Option<String>,
+    #[serde(default)]
+    when: u64,
 }
 
 #[derive(Deserialize)]
@@ -217,16 +277,25 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
         if nodes.next().is_some() {
             return Err(invalid("a broken layout".into()));
         }
-        let hidden = |ch: char| ch.is_control() || crate::is_direction_override(ch);
-        let name = tab
-            .name
-            .map(|name| {
-                let shown = name.chars().filter(|&ch| !hidden(ch));
-                shown.take(MAX_NAME).collect::<String>()
-            })
-            .filter(|name| !name.trim().is_empty());
+        let name = tab.name.as_deref().and_then(clean_name);
         tabs.push(Tab { name, layout });
     }
+    let archived = raw
+        .archived
+        .into_iter()
+        .take(MAX_ARCHIVED)
+        .filter_map(|session| {
+            Some(Archived {
+                name: clean_name(&session.name)?,
+                directory: session
+                    .directory
+                    .map(PathBuf::from)
+                    .filter(|directory| keepable(directory).is_some()),
+                agent: session.agent.as_deref().and_then(clean_name),
+                when: session.when,
+            })
+        })
+        .collect();
     let within =
         |value: f32, least: f32, most: f32| value.is_finite().then(|| value.clamp(least, most));
     let window = raw
@@ -248,6 +317,7 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
         sidebar,
         tabs,
         active,
+        archived,
     })
 }
 
@@ -307,7 +377,67 @@ mod tests {
                 },
             ],
             active: 1,
+            archived: vec![
+                Archived {
+                    name: "claude".into(),
+                    directory: Some(folder("api")),
+                    agent: Some("Claude Code".into()),
+                    when: 1_764_900_000,
+                },
+                Archived {
+                    name: "my \"shell\"".into(),
+                    directory: None,
+                    agent: None,
+                    when: 0,
+                },
+            ],
         }
+    }
+
+    #[test]
+    fn archived_sessions_are_bounded_and_clean() {
+        let many = "{ name = \"x\", when = 1 },".repeat(1_000);
+        let state = parse(&format!("archived = [{many}]")).expect("valid");
+        assert_eq!(state.archived.len(), MAX_ARCHIVED);
+        let text = "archived = [\
+            { name = \"a\\u001b\\u202eb\", agent = \"c\\u0007d\", directory = \"//host/share\" },\
+            { name = \"\\u001b\" },\
+            { name = \"e\", agent = \"\\u0007\" }]";
+        let state = parse(text).expect("valid");
+        assert_eq!(
+            state.archived,
+            [
+                Archived {
+                    name: "ab".into(),
+                    directory: None,
+                    agent: Some("cd".into()),
+                    when: 0,
+                },
+                Archived {
+                    name: "e".into(),
+                    directory: None,
+                    agent: None,
+                    when: 0,
+                }
+            ]
+        );
+        assert!(
+            parse("archived = [{ when = 5 }]").is_err(),
+            "a name is needed"
+        );
+        // Nothing but what is described is written.
+        let mut odd = State::default();
+        odd.archived.push(Archived {
+            name: "\u{1b}]52;c;x\u{7}".into(),
+            directory: Some("\\\\host\\share".into()),
+            agent: None,
+            when: 3,
+        });
+        let written = write(&odd);
+        assert!(
+            !written.contains('\u{1b}') && !written.contains("host"),
+            "{written}"
+        );
     }
 
     #[test]
