@@ -17,6 +17,8 @@ pub enum Change {
     FontFamily(Option<String>),
     /// The font size.
     FontSize(f32),
+    /// The height of a row, relative to the font size.
+    LineHeight(f32),
     /// The shell.
     Shell(Option<Shell>),
     /// Whether the interface moves.
@@ -63,6 +65,11 @@ pub fn apply(text: &str, change: &Change) -> Result<String, ConfigError> {
                 value(size)
             };
             set(root, "font", "size", Some(item));
+        }
+        Change::LineHeight(height) => {
+            // To a tenth: 1.4, not 1.4000000953674316.
+            let height = f64::from((height * 10.0).round()) / 10.0;
+            set(root, "font", "line_height", Some(value(height)));
         }
         Change::Shell(None) => {
             root.remove("shell");
@@ -336,6 +343,7 @@ mod tests {
             Change::Theme("light".into()),
             Change::FontFamily(Some("Fira \"x\" Code".into())),
             Change::FontSize(13.5),
+            Change::LineHeight(1.6),
             Change::Shell(Some(shell.clone())),
             Change::Animations(false),
             Change::Restore(false),
@@ -352,6 +360,7 @@ mod tests {
         assert_eq!(config.theme, "light");
         assert_eq!(config.font.family.as_deref(), Some("Fira \"x\" Code"));
         assert_eq!(config.font.size, 13.5);
+        assert_eq!(config.font.line_height, 1.6);
         assert_eq!(config.shell, Some(shell));
         assert!(!config.animations && !config.restore && config.notifications);
         assert!(config.keys.contains(&(Action::NewTab, Some(chord))));
@@ -362,6 +371,7 @@ mod tests {
             Change::Theme("dark".into()),
             Change::FontFamily(None),
             Change::FontSize(crate::DEFAULT_FONT_SIZE),
+            Change::LineHeight(crate::DEFAULT_LINE_HEIGHT),
             Change::Shell(None),
             Change::Animations(true),
             Change::Restore(true),
@@ -409,6 +419,8 @@ mod tests {
         let refused = [
             Change::Theme("neon".into()),
             Change::FontSize(500.0),
+            Change::LineHeight(3.0),
+            Change::LineHeight(f32::NAN),
             Change::FontFamily(Some("x\u{7}".into())),
             Change::FontFamily(Some(" ".into())),
         ];

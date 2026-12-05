@@ -46,7 +46,9 @@ pub struct Colors {
 }
 
 /// Names of the built-in themes, the first being the default.
-pub const THEMES: [&str; 5] = ["dark", "ink", "dusk", "light", "paper"];
+pub const THEMES: [&str; 11] = [
+    "dark", "ink", "dusk", "forest", "mist", "ember", "midnight", "light", "paper", "frost", "sage",
+];
 
 impl Colors {
     /// The default dark theme: a neutral graphite (ADR 0035).
@@ -211,6 +213,192 @@ impl Colors {
         }
     }
 
+    /// A deep green-black theme with a moss accent.
+    const fn forest() -> Self {
+        Self {
+            foreground: Rgb::hex(0xd5ded6),
+            background: Rgb::hex(0x0f1512),
+            cursor: Rgb::hex(0x8fd18a),
+            selection: Rgb::hex(0x24392c),
+            separator: Rgb::hex(0x1f2a23),
+            success: Rgb::hex(0x7fc8a9),
+            failure: Rgb::hex(0xef8a7f),
+            ansi: [
+                Rgb::hex(0x1a221d),
+                Rgb::hex(0xef8a7f),
+                Rgb::hex(0x8fd18a),
+                Rgb::hex(0xe8c46a),
+                Rgb::hex(0x7fb0d8),
+                Rgb::hex(0xc6a3d6),
+                Rgb::hex(0x7fc8a9),
+                Rgb::hex(0xc3cdc4),
+                Rgb::hex(0x6a7a6f),
+                Rgb::hex(0xf5a59c),
+                Rgb::hex(0xa9dfa5),
+                Rgb::hex(0xf0d48c),
+                Rgb::hex(0x9cc4e4),
+                Rgb::hex(0xd8bce4),
+                Rgb::hex(0x9cd8be),
+                Rgb::hex(0xeef3ee),
+            ],
+        }
+    }
+
+    /// A cool slate theme with a lavender accent.
+    const fn mist() -> Self {
+        Self {
+            foreground: Rgb::hex(0xd6dbe6),
+            background: Rgb::hex(0x151a22),
+            cursor: Rgb::hex(0xa3b3ff),
+            selection: Rgb::hex(0x2c3550),
+            separator: Rgb::hex(0x252c38),
+            success: Rgb::hex(0x8ccf9f),
+            failure: Rgb::hex(0xf28f8f),
+            ansi: [
+                Rgb::hex(0x1e2430),
+                Rgb::hex(0xf28f8f),
+                Rgb::hex(0x8ccf9f),
+                Rgb::hex(0xe9c97a),
+                Rgb::hex(0x8fb4f0),
+                Rgb::hex(0xc4a8f5),
+                Rgb::hex(0x82cfd6),
+                Rgb::hex(0xc4cad6),
+                Rgb::hex(0x6b7587),
+                Rgb::hex(0xf7aaaa),
+                Rgb::hex(0xa8dfb7),
+                Rgb::hex(0xf2d898),
+                Rgb::hex(0xaac8f7),
+                Rgb::hex(0xd6c2fa),
+                Rgb::hex(0xa0dde2),
+                Rgb::hex(0xeef1f6),
+            ],
+        }
+    }
+
+    /// A warm charcoal theme with an amber accent.
+    const fn ember() -> Self {
+        Self {
+            foreground: Rgb::hex(0xe4ddd3),
+            background: Rgb::hex(0x141210),
+            cursor: Rgb::hex(0xf0a040),
+            selection: Rgb::hex(0x3d3024),
+            separator: Rgb::hex(0x2a2520),
+            success: Rgb::hex(0x9ccf74),
+            failure: Rgb::hex(0xf07a6a),
+            ansi: [
+                Rgb::hex(0x1f1b18),
+                Rgb::hex(0xf07a6a),
+                Rgb::hex(0x9ccf74),
+                Rgb::hex(0xf0c070),
+                Rgb::hex(0x8ab4e0),
+                Rgb::hex(0xd8a0c8),
+                Rgb::hex(0x7cc8b8),
+                Rgb::hex(0xd2c9bd),
+                Rgb::hex(0x75695e),
+                Rgb::hex(0xf79888),
+                Rgb::hex(0xb5de94),
+                Rgb::hex(0xf6d192),
+                Rgb::hex(0xa8c8ea),
+                Rgb::hex(0xe5bcd9),
+                Rgb::hex(0x9cd8cb),
+                Rgb::hex(0xf6f1ea),
+            ],
+        }
+    }
+
+    /// Pure black, for the most contrast.
+    const fn midnight() -> Self {
+        Self {
+            foreground: Rgb::hex(0xf2f2f2),
+            background: Rgb::hex(0x000000),
+            cursor: Rgb::hex(0x4fe3ff),
+            selection: Rgb::hex(0x203a48),
+            separator: Rgb::hex(0x262626),
+            success: Rgb::hex(0x5af08a),
+            failure: Rgb::hex(0xff6b78),
+            ansi: [
+                Rgb::hex(0x1a1a1a),
+                Rgb::hex(0xff6b78),
+                Rgb::hex(0x5af08a),
+                Rgb::hex(0xffd84f),
+                Rgb::hex(0x6cb4ff),
+                Rgb::hex(0xe09cff),
+                Rgb::hex(0x4fe3ff),
+                Rgb::hex(0xdcdcdc),
+                Rgb::hex(0x8a8a8a),
+                Rgb::hex(0xff8f99),
+                Rgb::hex(0x86f5a8),
+                Rgb::hex(0xffe384),
+                Rgb::hex(0x98caff),
+                Rgb::hex(0xebbcff),
+                Rgb::hex(0x86ecff),
+                Rgb::hex(0xffffff),
+            ],
+        }
+    }
+
+    /// A cool light theme with a blue accent.
+    const fn frost() -> Self {
+        Self {
+            foreground: Rgb::hex(0x1f2630),
+            background: Rgb::hex(0xf5f7fa),
+            cursor: Rgb::hex(0x1f5bbf),
+            selection: Rgb::hex(0xd6e3f7),
+            separator: Rgb::hex(0xdfe4eb),
+            success: Rgb::hex(0x1f7a3a),
+            failure: Rgb::hex(0xa82a22),
+            ansi: [
+                Rgb::hex(0x1f2630),
+                Rgb::hex(0xb8322a),
+                Rgb::hex(0x1f7a3a),
+                Rgb::hex(0x7d5a00),
+                Rgb::hex(0x2a62c4),
+                Rgb::hex(0x7a43b6),
+                Rgb::hex(0x16707a),
+                Rgb::hex(0x6b7685),
+                Rgb::hex(0x56606e),
+                Rgb::hex(0x9a241d),
+                Rgb::hex(0x16612d),
+                Rgb::hex(0x634700),
+                Rgb::hex(0x1f4e9e),
+                Rgb::hex(0x613392),
+                Rgb::hex(0x0f5961),
+                Rgb::hex(0x8a95a5),
+            ],
+        }
+    }
+
+    /// A soft light theme with a hint of green.
+    const fn sage() -> Self {
+        Self {
+            foreground: Rgb::hex(0x283026),
+            background: Rgb::hex(0xf2f4ef),
+            cursor: Rgb::hex(0x3b6a2a),
+            selection: Rgb::hex(0xdce6d2),
+            separator: Rgb::hex(0xdde2d6),
+            success: Rgb::hex(0x3a6f2a),
+            failure: Rgb::hex(0xab352a),
+            ansi: [
+                Rgb::hex(0x283026),
+                Rgb::hex(0xab352a),
+                Rgb::hex(0x3a6f2a),
+                Rgb::hex(0x765800),
+                Rgb::hex(0x2f5e8c),
+                Rgb::hex(0x7a4573),
+                Rgb::hex(0x1d6b5e),
+                Rgb::hex(0x6e7768),
+                Rgb::hex(0x5a6356),
+                Rgb::hex(0x8e2a20),
+                Rgb::hex(0x2e5a20),
+                Rgb::hex(0x5c4400),
+                Rgb::hex(0x234a70),
+                Rgb::hex(0x60365a),
+                Rgb::hex(0x14564b),
+                Rgb::hex(0x8b9584),
+            ],
+        }
+    }
+
     fn named(name: &str) -> Option<Self> {
         match name {
             "dark" => Some(Self::dark()),
@@ -218,6 +406,12 @@ impl Colors {
             "ink" => Some(Self::ink()),
             "dusk" => Some(Self::dusk()),
             "paper" => Some(Self::paper()),
+            "forest" => Some(Self::forest()),
+            "mist" => Some(Self::mist()),
+            "ember" => Some(Self::ember()),
+            "midnight" => Some(Self::midnight()),
+            "frost" => Some(Self::frost()),
+            "sage" => Some(Self::sage()),
             _ => None,
         }
     }

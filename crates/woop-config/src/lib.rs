@@ -34,6 +34,12 @@ const MAX_ARGS: usize = 64;
 /// Sizes of the font that are accepted.
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
 
+/// Heights of a row accepted, relative to the font size.
+pub const LINE_HEIGHTS: std::ops::RangeInclusive<f32> = 1.0..=2.0;
+
+/// Height of a row when the file sets none (ADR 0059).
+pub const DEFAULT_LINE_HEIGHT: f32 = 1.4;
+
 /// Font size used when the file sets none.
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 
@@ -88,6 +94,8 @@ pub struct Font {
     pub family: Option<String>,
     /// The size in points.
     pub size: f32,
+    /// The height of a row, relative to the size.
+    pub line_height: f32,
 }
 
 impl Default for Font {
@@ -95,6 +103,7 @@ impl Default for Font {
         Self {
             family: None,
             size: DEFAULT_FONT_SIZE,
+            line_height: DEFAULT_LINE_HEIGHT,
         }
     }
 }
@@ -310,6 +319,17 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
             }
             config.font.size = size;
         }
+        if let Some(height) = font.line_height {
+            let height = height.value();
+            if !LINE_HEIGHTS.contains(&height) {
+                return Err(invalid(format!(
+                    "font.line_height must be between {} and {}, not {height}",
+                    LINE_HEIGHTS.start(),
+                    LINE_HEIGHTS.end()
+                )));
+            }
+            config.font.line_height = height;
+        }
     }
 
     if let Some(shell) = raw.shell {
@@ -455,6 +475,7 @@ struct RawConfig {
 struct RawFont {
     family: Option<String>,
     size: Option<Number>,
+    line_height: Option<Number>,
 }
 
 /// A number written with or without a fraction (`14` or `13.5`).
@@ -640,6 +661,18 @@ mod tests {
     #[test]
     fn whole_font_sizes_are_accepted() {
         assert_eq!(parse("[font]\nsize = 16").expect("valid").font.size, 16.0);
+    }
+
+    #[test]
+    fn the_height_of_a_row_can_be_chosen_within_bounds() {
+        let height = |text: &str| parse(text).expect("valid").font.line_height;
+        assert_eq!(height(""), DEFAULT_LINE_HEIGHT);
+        assert_eq!(height("[font]\nline_height = 1.6"), 1.6);
+        assert_eq!(height("[font]\nline_height = 2"), 2.0);
+        let error = |text: &str| parse(text).expect_err(text).to_string();
+        assert!(error("[font]\nline_height = 0.5").contains("between 1 and 2"));
+        assert!(error("[font]\nline_height = nan").contains("line_height"));
+        assert!(error("[font]\nline_height = inf").contains("line_height"));
     }
 
     #[test]

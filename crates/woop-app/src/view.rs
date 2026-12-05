@@ -41,16 +41,23 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Measures the cell size of `font` at `font_size`, once the bundled
-    /// typefaces are known to the text engine.
+    /// Measures the cell size of `font` at `font_size`, with rows of the
+    /// default height.
     pub fn measure(font: Font, font_size: f32) -> Self {
+        Self::measure_with(font, font_size, woop_config::DEFAULT_LINE_HEIGHT)
+    }
+
+    /// Measures the cell size of `font` at `font_size`, with rows
+    /// `line_height` times as high as the font, once the bundled typefaces
+    /// are known to the text engine.
+    pub fn measure_with(font: Font, font_size: f32, line_height: f32) -> Self {
         crate::ui::load_fonts();
         const SAMPLE: &str = "MMMMMMMMMMMMMMMMMMMM";
         let paragraph = Paragraph::with_text(text::Text {
             content: SAMPLE,
             bounds: Size::INFINITE,
             size: Pixels(font_size),
-            line_height: text::LineHeight::Relative(LINE_HEIGHT),
+            line_height: text::LineHeight::Relative(line_height),
             font,
             align_x: text::Alignment::Left,
             align_y: Vertical::Top,
@@ -80,9 +87,6 @@ impl Metrics {
         )
     }
 }
-
-/// Height of a row of the grid, relative to the font size.
-pub const LINE_HEIGHT: f32 = 1.4;
 
 /// Font for the terminal grid: the bundled one, the same on every platform
 /// (ADR 0059).

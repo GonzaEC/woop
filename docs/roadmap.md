@@ -121,8 +121,10 @@ Accepted as they are, with the reason:
   - [x] Packages for Windows, macOS and Linux built in CI from a tag, with checksums and provenance, in a draft release published by hand ([ADR 0058](adr/0058-packages-from-ci.md)).
   - [ ] Signed installers.
 - [ ] **14. Visual polish.** After the first release, the interface is refined, each part starting from drawn designs the user chooses from. Every change keeps the contrast checked by the tests and the drawing within its time budget.
-  - [ ] Blocks: the state of each command at a glance, its time and exit code shown quietly, collapsing that moves, lighter separators.
-  - [ ] Command editor: the cursor, where the focus is, and how suggestions are offered.
-  - [ ] Sessions sidebar: icons for each kind of session, the state of agents that work or wait, groups by project.
-  - [ ] Themes and type: more themes, optional ligatures, spacing of lines and letters.
-  - [ ] Details: short transitions for panels and menus, one shape for every card, the cursor of the grid, a first welcome.
+  - [x] Type and shape: a bundled monospace, rows of 1.4, rounder corners ([ADR 0059](adr/0059-a-typeface-for-the-grid.md)), and rounded window corners on Windows 11 ([ADR 0062](adr/0062-rounded-window-corners.md)).
+  - [x] Blocks: the state of each command at a glance, an edge of its status, with its time and exit code shown quietly ([ADR 0063](adr/0063-blocks-with-a-status-edge.md)).
+  - [x] Command editor: where the focus is, the last command's result and what the keys do ([ADR 0064](adr/0064-a-composer-for-the-command-editor.md)).
+  - [x] Sessions sidebar: agents first with their state, filters and a search ([ADR 0060](adr/0060-agents-first-in-the-sidebar.md)), and archived sessions ([ADR 0061](adr/0061-archive-sessions.md)).
+  - [x] Settings grouped in cards ([ADR 0065](adr/0065-settings-in-grouped-cards.md)).
+  - [x] Themes and type: six more themes and the height of rows ([ADR 0066](adr/0066-more-themes-and-the-height-of-rows.md)). Ligatures and the spacing of letters were left out: they would change how the grid is drawn.
+  - [ ] Details: one shape for every card, the cursor of the grid, a first welcome. Transitions stay as they are, only for the palette and menus, by choice.

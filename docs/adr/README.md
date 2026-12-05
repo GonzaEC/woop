@@ -84,3 +84,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0063](0063-blocks-with-a-status-edge.md) | Mark each block with an edge of its status | Accepted |
 | [0064](0064-a-composer-for-the-command-editor.md) | Polish the command editor into a composer | Accepted |
 | [0065](0065-settings-in-grouped-cards.md) | Group the settings in cards | Accepted |
+| [0066](0066-more-themes-and-the-height-of-rows.md) | Six more themes, and the height of rows as a setting | Accepted |

@@ -15,6 +15,7 @@ Every setting is optional. A complete example:
 [font]
 family = "Cascadia Mono"   # default: JetBrains Mono, which comes with Woop
 size = 13                  # 6 to 72; default: 13
+line_height = 1.4          # height of a row, 1 to 2; default: 1.4
 
 [shell]
 program = "pwsh.exe"       # default: your usual shell
@@ -26,7 +27,8 @@ restore = true             # open the terminals of the last run (archived sessio
 notifications = false      # Windows: say on the desktop when an agent needs you
 
 [colors]
-theme = "dark"             # "dark" (default), "ink", "dusk", "light" or "paper"
+theme = "dark"             # dark: "dark" (default), "ink", "dusk", "forest", "mist",
+                           # "ember", "midnight"; light: "light", "paper", "frost", "sage"
 # Any of these replace the theme's colour, written as #rrggbb.
 foreground = "#d9dadd"
 background = "#1d1f22"
