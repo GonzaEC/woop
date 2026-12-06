@@ -49,13 +49,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 
 ### 6. Low findings of the milestone 14 audit
 
-- [ ] Move up and Move down in a session's menu swap with the next session in order, which may be hidden by a filter or listed elsewhere when sessions that need the user come first.
-- [ ] Archiving a session with split panes keeps only the focused pane's folder; the session comes back as one pane. Say it in the documentation, or keep the splits.
-- [ ] A name Woop chose can be kept as the user's when an archived session opens again (a drive's root, a folder that is gone): keep whether the user gave the name.
-- [ ] An archived agent opened before the search for installed agents ends is reported as not installed.
-- [ ] Enter in an empty search of sessions shows the first session listed; it could only close the search.
-- [ ] A theme picked in the welcome that cannot be saved is only reported on the error output; show it in the card.
-- [ ] The label of the last command's result in the editor is found and written again on each redraw of its pane: keep it until a block ends.
+- [x] Done: moving a session follows the list as shown, archived sessions remember whether the user named them and wait for the agents to be found, Enter in an empty search only ends it, the welcome says when a theme was not saved, the editor's label of the last command is kept, and an archived session keeps one folder by choice ([ADR 0069](adr/0069-low-findings-of-the-milestone-14-audit.md)).
 
 ### Known limits
 

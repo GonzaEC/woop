@@ -207,21 +207,34 @@ pub fn menu<'a>(style: Style, confirm: Option<SessionAction>) -> Element<'a, Mes
 }
 
 /// The tab that takes the place of tab `index` when its session moves by
-/// one within its list: agents and terminals are listed apart.
-pub fn neighbour(entries: &[Entry], index: usize, down: bool) -> Option<usize> {
-    let agent = entries
-        .iter()
-        .find(|entry| entry.index == index)?
-        .agent
-        .is_some();
-    let mut same = entries
-        .iter()
-        .filter(|entry| entry.agent.is_some() == agent);
-    if down {
-        same.find(|entry| entry.index > index).map(|e| e.index)
-    } else {
-        same.rfind(|entry| entry.index < index).map(|e| e.index)
+/// one within its list, as the sidebar shows it with `filter` and `query`:
+/// agents and terminals are listed apart, and agents that need the user
+/// stay first. None when no session listed next to it can trade places.
+pub fn neighbour(
+    entries: &[Entry],
+    filter: Filter,
+    query: &str,
+    index: usize,
+    down: bool,
+) -> Option<usize> {
+    let (agents, terminals) = listed(entries, filter, query);
+    let asks = |entry: &Entry| entry.agent.as_ref().is_some_and(|card| card.attention);
+    for list in [agents, terminals] {
+        let Some(at) = list.iter().position(|entry| entry.index == index) else {
+            continue;
+        };
+        let other = if down {
+            list.get(at + 1)
+        } else {
+            at.checked_sub(1).and_then(|before| list.get(before))
+        };
+        // Those that need the user are listed first whatever their place:
+        // trading places with one of them would show no change.
+        return other
+            .filter(|other| asks(other) == asks(list[at]))
+            .map(|other| other.index);
     }
+    None
 }
 
 /// Which sessions the sidebar lists.
@@ -825,11 +838,35 @@ mod tests {
             entry(1, None, Status::Idle),
             entry(2, agent, Status::Idle),
         ];
-        assert_eq!(neighbour(&entries, 0, true), Some(2));
-        assert_eq!(neighbour(&entries, 2, false), Some(0));
-        assert_eq!(neighbour(&entries, 0, false), None);
-        assert_eq!(neighbour(&entries, 1, true), None);
-        assert_eq!(neighbour(&entries, 9, true), None);
+        let next = |index, down| neighbour(&entries, Filter::All, "", index, down);
+        assert_eq!(next(0, true), Some(2));
+        assert_eq!(next(2, false), Some(0));
+        assert_eq!(next(0, false), None);
+        assert_eq!(next(1, true), None);
+        assert_eq!(next(9, true), None);
+    }
+
+    #[test]
+    fn sessions_move_past_what_the_list_shows_not_what_it_hides() {
+        let working = Some((State::Working, false));
+        let waiting = Some((State::Waiting, false));
+        let asks = Some((State::Waiting, true));
+        let entries = [
+            entry(0, working, Status::Idle),
+            entry(1, waiting, Status::Idle),
+            entry(2, working, Status::Idle),
+            entry(3, asks, Status::Idle),
+        ];
+        // Filtered, the session hidden between two is passed over.
+        assert_eq!(neighbour(&entries, Filter::Working, "", 0, true), Some(2));
+        // Searched, only what is found counts.
+        let named = |index, down| neighbour(&entries, Filter::All, "session 2", index, down);
+        assert_eq!(named(2, false), None);
+        // One that needs the user is listed first: trading places with it,
+        // or it with another, would show nothing.
+        assert_eq!(neighbour(&entries, Filter::All, "", 3, true), None);
+        assert_eq!(neighbour(&entries, Filter::All, "", 0, false), None);
+        assert_eq!(neighbour(&entries, Filter::All, "", 0, true), Some(1));
     }
 
     #[test]

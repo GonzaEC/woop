@@ -31,11 +31,13 @@ pub fn closes(key: &keyboard::Key) -> bool {
 }
 
 /// The card. `chosen` is the theme in effect, `shortcut` opens the
-/// palette, `pick` is sent with the name of a theme, and `start` closes it.
+/// palette, `error` says why the last theme picked was not saved, `pick` is
+/// sent with the name of a theme, and `start` closes it.
 pub fn view<'a, M: Clone + 'a>(
     style: Style,
     chosen: &str,
     shortcut: Option<String>,
+    error: Option<&str>,
     pick: impl Fn(&'static str) -> M,
     start: M,
 ) -> Element<'a, M> {
@@ -83,7 +85,17 @@ pub fn view<'a, M: Clone + 'a>(
         Space::new().height(16),
         swatches,
         Space::new().height(8),
-        ui::label(name, ui::SMALL, style.muted),
+        match error {
+            Some(error) => ui::label(
+                ui::cut(
+                    &format!("The theme was not saved: {error}"),
+                    WIDTH - 2.0 * PADDING
+                ),
+                ui::SMALL,
+                style.failure
+            ),
+            None => ui::label(name, ui::SMALL, style.muted),
+        },
         Space::new().height(18),
         footer,
     ];

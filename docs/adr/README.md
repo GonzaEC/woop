@@ -87,3 +87,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0066](0066-more-themes-and-the-height-of-rows.md) | Six more themes, and the height of rows as a setting | Accepted |
 | [0067](0067-one-shape-a-steady-cursor-and-a-first-welcome.md) | One shape for every card, a steady cursor and a first welcome | Accepted |
 | [0068](0068-fixes-from-the-milestone-14-audit.md) | Fixes from the milestone 14 audit | Accepted |
+| [0069](0069-low-findings-of-the-milestone-14-audit.md) | Low findings of the milestone 14 audit | Accepted |

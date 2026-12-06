@@ -51,6 +51,9 @@ pub struct Archived {
     pub agent: Option<String>,
     /// When it was archived, in seconds since 1970.
     pub when: u64,
+    /// The user gave it its name: it keeps it when it opens again. A name
+    /// Woop chose is chosen again.
+    pub named: bool,
 }
 
 /// A name as it may be kept and shown: without control characters or
@@ -189,6 +192,7 @@ fn write(state: &State) -> String {
             table.insert("agent", agent.into());
         }
         table.insert("when", i64::try_from(session.when).unwrap_or(0).into());
+        table.insert("named", session.named.into());
         archived.push(table);
     }
     document.insert("archived", value(archived));
@@ -251,6 +255,8 @@ struct RawArchived {
     directory: Option<String>,
     agent: Option<String>,
     when: Option<i64>,
+    /// Missing from files written before it was kept.
+    named: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -298,16 +304,31 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
         .filter_map(|session| {
             // One entry that cannot be read is left out, not the whole file.
             let session: RawArchived = session.try_into().ok()?;
+            let name = clean_name(&session.name)?;
+            let directory = session
+                .directory
+                .map(PathBuf::from)
+                .filter(|directory| keepable(directory).is_some());
+            let agent = session.agent.as_deref().and_then(clean_name);
+            // Before it was kept, a name was the user's if Woop would not
+            // have chosen it: an agent's, a folder's, or "Terminal".
+            let named = session.named.unwrap_or_else(|| {
+                let folder = directory
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|folder| folder.to_string_lossy());
+                agent.as_deref() != Some(name.as_str())
+                    && name != "Terminal"
+                    && folder.as_deref() != Some(name.as_str())
+            });
             Some(Archived {
-                name: clean_name(&session.name)?,
-                directory: session
-                    .directory
-                    .map(PathBuf::from)
-                    .filter(|directory| keepable(directory).is_some()),
-                agent: session.agent.as_deref().and_then(clean_name),
+                name,
+                directory,
+                agent,
                 when: session
                     .when
                     .map_or(0, |when| u64::try_from(when).unwrap_or(0)),
+                named,
             })
         })
         .collect();
@@ -399,16 +420,47 @@ mod tests {
                     directory: Some(folder("api")),
                     agent: Some("Claude Code".into()),
                     when: 1_764_900_000,
+                    named: true,
                 },
                 Archived {
                     name: "my \"shell\"".into(),
                     directory: None,
                     agent: None,
                     when: 0,
+                    named: true,
                 },
             ],
             welcomed: true,
         }
+    }
+
+    #[test]
+    fn whether_the_user_named_an_archived_session_is_kept() {
+        let folder = if cfg!(windows) {
+            "C:/work/api"
+        } else {
+            "/work/api"
+        };
+        // Written before it was kept: a name Woop would have chosen is not
+        // the user's.
+        let text = format!(
+            "archived = [\
+            {{ name = \"api\", directory = \"{folder}\" }}, \
+            {{ name = \"Terminal\" }}, \
+            {{ name = \"Claude Code\", agent = \"Claude Code\" }}, \
+            {{ name = \"mine\", directory = \"{folder}\" }}]"
+        );
+        let named: Vec<bool> = parse(&text)
+            .expect("valid")
+            .archived
+            .iter()
+            .map(|session| session.named)
+            .collect();
+        assert_eq!(named, [false, false, false, true]);
+        // Written now, it is kept as it is, even for the name of a folder.
+        let text =
+            format!("archived = [{{ name = \"api\", directory = \"{folder}\", named = true }}]");
+        assert!(parse(&text).expect("valid").archived[0].named);
     }
 
     #[test]
@@ -429,12 +481,14 @@ mod tests {
                     directory: None,
                     agent: Some("cd".into()),
                     when: 0,
+                    named: true,
                 },
                 Archived {
                     name: "e".into(),
                     directory: None,
                     agent: None,
                     when: 0,
+                    named: true,
                 }
             ]
         );
@@ -458,6 +512,7 @@ mod tests {
             directory: Some("\\\\host\\share".into()),
             agent: None,
             when: 3,
+            named: false,
         });
         let written = write(&odd);
         assert!(
