@@ -269,6 +269,10 @@ impl Filter {
 /// `query` is in its name, project, last command or agent's notice, with
 /// any case.
 pub fn matches(entry: &Entry, query: &str) -> bool {
+    // Nothing searched: every session, without building any text.
+    if query.trim().is_empty() {
+        return true;
+    }
     let words: String = [
         Some(entry.name.as_str()),
         entry.project.as_deref(),
@@ -716,7 +720,7 @@ fn archived_list<'a>(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let mut rows = column![].spacing(1);
-        for (index, session) in archived.iter().enumerate() {
+        for session in archived {
             // The state file can be edited by hand: drawn as text only.
             let name = crate::glyphs::drawable_name(&session.name, font);
             let folder = session
@@ -754,14 +758,19 @@ fn archived_list<'a>(
                 .spacing(9)
                 .align_y(iced::alignment::Vertical::Center),
             )
-            .on_press(Message::RestoreArchived(index))
+            .on_press(Message::RestoreArchived(session.clone()))
             .width(Length::Fill)
             .padding([5.0, 9.0])
             .style(ui::row_style(style, false));
             rows = rows.push(
                 row![
                     restore,
-                    ui::icon_button(Icon::Close, "Forget", style, Message::ForgetArchived(index)),
+                    ui::icon_button(
+                        Icon::Close,
+                        "Forget",
+                        style,
+                        Message::ForgetArchived(session.clone())
+                    ),
                 ]
                 .spacing(2)
                 .align_y(iced::alignment::Vertical::Center),

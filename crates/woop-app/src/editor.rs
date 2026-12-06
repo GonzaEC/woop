@@ -274,13 +274,46 @@ impl Room {
     /// does not say it, so the text engine is asked as it does. A line that
     /// surely fits is not laid out.
     fn row_starts(self, line: &str) -> Vec<usize> {
-        use iced::advanced::graphics::text::{self as graphics, cosmic_text};
         let cells: usize = line.chars().map(completion::cells).sum();
         // A tab takes several cells.
         let plain = line.bytes().all(|byte| matches!(byte, b' '..=b'~'));
         if plain && cells as f32 * self.metrics.cell_width < self.width {
             return vec![0];
         }
+        // Laying a long line out is the costly part, and the same line is
+        // asked about more than once for one key: the last few are kept.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            line.hash(&mut hasher);
+            (
+                hasher.finish(),
+                line.len(),
+                self.width.to_bits(),
+                self.metrics.font_size.to_bits(),
+                self.metrics.cell_height.to_bits(),
+            )
+        };
+        if let Some(starts) = LAID_OUT.with_borrow(|kept| {
+            kept.iter()
+                .find(|(kept, _)| *kept == key)
+                .map(|(_, starts)| starts.clone())
+        }) {
+            return starts;
+        }
+        let starts = self.lay_out(line);
+        LAID_OUT.with_borrow_mut(|kept| {
+            if kept.len() == LAID_OUT_KEPT {
+                kept.remove(0);
+            }
+            kept.push((key, starts.clone()));
+        });
+        starts
+    }
+
+    /// The byte each row of `line` starts at, from the text engine.
+    fn lay_out(self, line: &str) -> Vec<usize> {
+        use iced::advanced::graphics::text::{self as graphics, cosmic_text};
         let Ok(mut fonts) = graphics::font_system().write() else {
             return vec![0];
         };
@@ -311,6 +344,18 @@ impl Room {
             .collect();
         if starts.is_empty() { vec![0] } else { starts }
     }
+}
+
+/// How many laid-out lines are kept: the lines the panel shows, and one.
+const LAID_OUT_KEPT: usize = MAX_LINES + 1;
+
+/// A line, as its hash, length, width and font, and where its rows start.
+type LaidOut = ((u64, usize, u32, u32, u32), Vec<usize>);
+
+thread_local! {
+    /// The lines laid out last (`Room::row_starts`).
+    static LAID_OUT: std::cell::RefCell<Vec<LaidOut>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Rows of text the panel needs for `content`, within its limits.
@@ -717,6 +762,14 @@ mod tests {
         };
         assert_eq!(room.row_starts("abcde"), [0]);
         assert_eq!(room.row_starts("abcdefghijkl"), [0, 5, 10]);
+        // Asked again, and in another width: what was kept answers only for
+        // the same line in the same room.
+        assert_eq!(room.row_starts("abcdefghijkl"), [0, 5, 10]);
+        let wider = Room {
+            width: 6.5 * metrics.cell_width,
+            metrics,
+        };
+        assert_eq!(wider.row_starts("abcdefghijkl"), [0, 6]);
         assert_eq!(room.row_starts("ab cdefg"), [0, 3]);
         assert_eq!(room.row_starts(""), [0]);
         let keys = KeyContext {

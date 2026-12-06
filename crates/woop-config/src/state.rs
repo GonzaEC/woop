@@ -240,9 +240,9 @@ struct RawState {
     #[serde(default)]
     tabs: Vec<RawTab>,
     #[serde(default)]
-    archived: Vec<RawArchived>,
-    #[serde(default)]
-    welcomed: bool,
+    archived: Vec<toml::Value>,
+    /// Missing from files written before the welcome existed (ADR 0067).
+    welcomed: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -250,8 +250,7 @@ struct RawArchived {
     name: String,
     directory: Option<String>,
     agent: Option<String>,
-    #[serde(default)]
-    when: u64,
+    when: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -271,6 +270,11 @@ struct RawNode {
 /// Parses and validates the file's text.
 pub fn parse(text: &str) -> Result<State, ConfigError> {
     let raw: RawState = toml::from_str(text).map_err(|error| invalid(error.to_string()))?;
+    // A file written before the welcome existed, by a Woop that was used:
+    // its user does not need welcoming.
+    let welcomed = raw
+        .welcomed
+        .unwrap_or(!raw.tabs.is_empty() || raw.window.is_some());
     let mut panes = 0;
     let mut tabs = Vec::new();
     for tab in raw.tabs.into_iter().take(MAX_TABS) {
@@ -292,6 +296,8 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
         .into_iter()
         .take(MAX_ARCHIVED)
         .filter_map(|session| {
+            // One entry that cannot be read is left out, not the whole file.
+            let session: RawArchived = session.try_into().ok()?;
             Some(Archived {
                 name: clean_name(&session.name)?,
                 directory: session
@@ -299,7 +305,9 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
                     .map(PathBuf::from)
                     .filter(|directory| keepable(directory).is_some()),
                 agent: session.agent.as_deref().and_then(clean_name),
-                when: session.when,
+                when: session
+                    .when
+                    .map_or(0, |when| u64::try_from(when).unwrap_or(0)),
             })
         })
         .collect();
@@ -325,7 +333,7 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
         tabs,
         active,
         archived,
-        welcomed: raw.welcomed,
+        welcomed,
     })
 }
 
@@ -430,10 +438,19 @@ mod tests {
                 }
             ]
         );
-        assert!(
-            parse("archived = [{ when = 5 }]").is_err(),
-            "a name is needed"
-        );
+        // An entry that cannot be read is left out, and only it: the rest
+        // of what is remembered stays.
+        let text = "tabs = [{ layout = [{}] }]\n\
+            archived = [{ when = 5 }, { name = \"a\", when = -1 }, \
+            { name = 7 }, { name = \"b\", when = 9 }]";
+        let state = parse(text).expect("valid");
+        assert_eq!(state.tabs.len(), 1);
+        let kept: Vec<_> = state
+            .archived
+            .iter()
+            .map(|session| (session.name.as_str(), session.when))
+            .collect();
+        assert_eq!(kept, [("a", 0), ("b", 9)]);
         // Nothing but what is described is written.
         let mut odd = State::default();
         odd.archived.push(Archived {
@@ -453,6 +470,16 @@ mod tests {
     fn what_is_remembered_reads_back() {
         assert_eq!(parse(&write(&state())).expect("valid"), state());
         assert_eq!(parse("").expect("valid"), State::default());
+        // The welcome is for a first start: a file from a Woop that was used
+        // before the welcome existed means it was not one.
+        let older = "window = [800.0, 600.0]";
+        assert!(parse(older).expect("valid").welcomed);
+        assert!(
+            !parse(&format!("{older}\nwelcomed = false"))
+                .expect("valid")
+                .welcomed
+        );
+        assert!(!parse("").expect("valid").welcomed);
     }
 
     #[test]
