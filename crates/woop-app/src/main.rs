@@ -259,10 +259,14 @@ pub enum Message {
     SessionSearchClose,
     /// The list of archived sessions was opened or closed.
     ToggleArchived,
-    /// An archived session was chosen: it opens again.
-    RestoreArchived(usize),
+    /// An archived session was chosen: it opens again. Carried whole, so
+    /// that a click meant for one never acts on another that took its place.
+    RestoreArchived(Archived),
+    /// The folder of an archived session was looked for: it opens there,
+    /// or in the home folder if it is gone.
+    ArchivedChecked(Archived, Option<std::path::PathBuf>),
     /// An archived session is forgotten.
-    ForgetArchived(usize),
+    ForgetArchived(Archived),
     /// The sidebar's edge was pressed: its width follows the mouse.
     SidebarGrab,
     /// The mouse moved to this position while the edge is held.
@@ -1457,17 +1461,17 @@ impl Woop {
         self.archived.truncate(woop_config::state::MAX_ARCHIVED);
     }
 
-    /// Opens archived session `index` again, in its directory if it is
-    /// still there. An agent that is no longer installed is reported, and
-    /// the session stays archived.
-    fn restore_archived(&mut self, index: usize) -> Task<Message> {
+    /// Opens archived session `index` again, in `directory`: its own, found
+    /// still there, or none. An agent that is no longer installed is
+    /// reported, and the session stays archived.
+    fn restore_archived(
+        &mut self,
+        index: usize,
+        directory: Option<std::path::PathBuf>,
+    ) -> Task<Message> {
         let Some(session) = self.archived.get(index).cloned() else {
             return Task::none();
         };
-        let directory = session
-            .directory
-            .clone()
-            .filter(|directory| still_there(vec![directory.clone()]).contains(directory));
         let before = self.tabs.len();
         let task = match &session.agent {
             Some(agent) => {
@@ -1770,6 +1774,7 @@ impl Woop {
             Message::PasteCancel => return self.close_paste(false),
             Message::NewTabClicked => {
                 self.settings = None;
+                self.session_search = None;
                 return self.new_tab();
             }
             // An older search that finished late is dropped.
@@ -1780,18 +1785,22 @@ impl Woop {
             Message::NewAgent(search, _) if search != self.agent_searches => {}
             Message::NewAgent(_, index) => {
                 self.settings = None;
+                self.session_search = None;
                 return self.new_agent(index);
             }
             Message::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
             Message::OpenPalette => {
                 self.close_search();
                 self.settings = None;
+                self.session_search = None;
                 if !self.takes_keys() {
                     return self.workspace(WorkspaceAction::CommandPalette);
                 }
             }
             Message::SidebarClicked => {
                 self.sidebar_open = !self.sidebar_open;
+                // The search lives in the sidebar: it ends when the sidebar goes.
+                self.session_search = None;
                 return self.focus_current();
             }
             Message::WindowDrag => {
@@ -1930,9 +1939,39 @@ impl Woop {
                 return self.focus_current();
             }
             Message::ToggleArchived => self.archived_open = !self.archived_open,
-            Message::RestoreArchived(index) => return self.restore_archived(index),
-            Message::ForgetArchived(index) => {
-                if index < self.archived.len() {
+            Message::RestoreArchived(session) => {
+                self.session_search = None;
+                return match session.directory.clone() {
+                    // Whether its folder is still there is asked off the
+                    // window's thread: a drive may take a while to answer.
+                    Some(directory) => Task::perform(
+                        async move {
+                            let (sender, receiver) = iced::futures::channel::oneshot::channel();
+                            let started = std::thread::Builder::new()
+                                .name("woop-archived".to_owned())
+                                .spawn(move || {
+                                    let there = still_there(vec![directory.clone()])
+                                        .contains(&directory)
+                                        .then_some(directory);
+                                    let _ = sender.send(there);
+                                });
+                            match started {
+                                Ok(_) => receiver.await.unwrap_or_default(),
+                                Err(_) => None,
+                            }
+                        },
+                        move |there| Message::ArchivedChecked(session.clone(), there),
+                    ),
+                    None => self.update(Message::ArchivedChecked(session, None)),
+                };
+            }
+            Message::ArchivedChecked(session, directory) => {
+                if let Some(index) = self.archived.iter().position(|kept| *kept == session) {
+                    return self.restore_archived(index, directory);
+                }
+            }
+            Message::ForgetArchived(session) => {
+                if let Some(index) = self.archived.iter().position(|kept| *kept == session) {
                     self.archived.remove(index);
                     self.remember();
                 }
@@ -2321,6 +2360,7 @@ impl Woop {
             },
             Command::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
+                self.session_search = None;
                 Task::none()
             }
             Command::NextAttention => self.next_attention(),
@@ -4079,6 +4119,40 @@ mod tests {
         drop(woop.update(Message::SelectTab(0)));
         assert!(woop.session_search.is_none() && !woop.takes_keys());
 
+        // Hiding the sidebar, or opening a session from it, ends the search:
+        // no key may go into a search that is not shown, or away from the
+        // session just opened.
+        let (sender, _) = mpsc::unbounded();
+        type End<'a> = (&'a str, &'a dyn Fn(&mut Woop));
+        let ends: [End<'_>; 4] = [
+            ("sidebar button", &|woop| {
+                drop(woop.update(Message::SidebarClicked))
+            }),
+            ("sidebar shortcut", &|woop| {
+                drop(woop.run_command(Command::ToggleSidebar))
+            }),
+            ("new terminal", &|woop| {
+                drop(woop.update(Message::NewTabClicked))
+            }),
+            ("archived", &|woop| {
+                woop.archived.push(Archived {
+                    name: "old".into(),
+                    directory: None,
+                    agent: None,
+                    when: 0,
+                });
+                drop(woop.update(Message::RestoreArchived(woop.archived[0].clone())));
+            }),
+        ];
+        for (name, end) in ends {
+            let mut woop = agent_beside_a_shell();
+            woop.output = Some(sender.clone());
+            drop(woop.update(Message::SessionSearchOpen));
+            end(&mut woop);
+            assert!(woop.session_search.is_none(), "{name}");
+            assert!(!woop.takes_keys(), "{name}");
+        }
+
         // Not over a question that waits for an answer.
         let mut woop = agent_beside_a_shell();
         drop(woop.update(Message::Pane(2, pane::Message::Pasted(Some("a\nb".into())))));
@@ -4675,7 +4749,13 @@ mod tests {
         let (sender, _) = mpsc::unbounded();
         woop.output = Some(sender);
         let before = woop.tabs.len();
-        drop(woop.update(Message::RestoreArchived(0)));
+        // Its folder is looked for off the window's thread: nothing opens
+        // until the answer comes.
+        let session = woop.archived[0].clone();
+        drop(woop.update(Message::RestoreArchived(session.clone())));
+        assert_eq!(woop.tabs.len(), before);
+        let folder = session.directory.clone();
+        drop(woop.update(Message::ArchivedChecked(session, folder)));
         assert_eq!(woop.tabs.len(), before + 1);
         assert_eq!(
             woop.tabs.shown().and_then(|tab| tab.name.as_deref()),
@@ -4689,7 +4769,7 @@ mod tests {
             agent: None,
             when: 0,
         });
-        drop(woop.update(Message::RestoreArchived(0)));
+        drop(woop.update(Message::RestoreArchived(woop.archived[0].clone())));
         assert_eq!(woop.tabs.shown().map(|tab| tab.name.is_none()), Some(true));
         // An agent that is not installed stays archived, and is reported.
         woop.archived.push(Archived {
@@ -4698,12 +4778,20 @@ mod tests {
             agent: Some("ghost".to_owned()),
             when: 0,
         });
-        drop(woop.update(Message::RestoreArchived(0)));
+        drop(woop.update(Message::RestoreArchived(woop.archived[0].clone())));
         assert_eq!(woop.archived.len(), 1);
         assert!(woop.agent_error.is_some());
-        drop(woop.update(Message::ForgetArchived(5)));
-        assert_eq!(woop.archived.len(), 1);
-        drop(woop.update(Message::ForgetArchived(0)));
+        // A click meant for a session that is no longer in the list acts on
+        // none, even on one that took its place.
+        let ghost = woop.archived[0].clone();
+        let gone = Archived {
+            name: "gone".to_owned(),
+            ..ghost.clone()
+        };
+        drop(woop.update(Message::ForgetArchived(gone.clone())));
+        drop(woop.update(Message::RestoreArchived(gone)));
+        assert_eq!(woop.archived, std::slice::from_ref(&ghost));
+        drop(woop.update(Message::ForgetArchived(ghost)));
         assert!(woop.archived.is_empty());
     }
 

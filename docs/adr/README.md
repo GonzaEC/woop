@@ -86,3 +86,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0065](0065-settings-in-grouped-cards.md) | Group the settings in cards | Accepted |
 | [0066](0066-more-themes-and-the-height-of-rows.md) | Six more themes, and the height of rows as a setting | Accepted |
 | [0067](0067-one-shape-a-steady-cursor-and-a-first-welcome.md) | One shape for every card, a steady cursor and a first welcome | Accepted |
+| [0068](0068-fixes-from-the-milestone-14-audit.md) | Fixes from the milestone 14 audit | Accepted |

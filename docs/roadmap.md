@@ -47,6 +47,16 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 - [ ] Signed installers (*decide*: signing costs money).
 - [ ] Publish 0.1.0: the tag `v0.1.0` on `main`, then the draft release, its packages and its notes looked over, and published by hand.
 
+### 6. Low findings of the milestone 14 audit
+
+- [ ] Move up and Move down in a session's menu swap with the next session in order, which may be hidden by a filter or listed elsewhere when sessions that need the user come first.
+- [ ] Archiving a session with split panes keeps only the focused pane's folder; the session comes back as one pane. Say it in the documentation, or keep the splits.
+- [ ] A name Woop chose can be kept as the user's when an archived session opens again (a drive's root, a folder that is gone): keep whether the user gave the name.
+- [ ] An archived agent opened before the search for installed agents ends is reported as not installed.
+- [ ] Enter in an empty search of sessions shows the first session listed; it could only close the search.
+- [ ] A theme picked in the welcome that cannot be saved is only reported on the error output; show it in the card.
+- [ ] The label of the last command's result in the editor is found and written again on each redraw of its pane: keep it until a block ends.
+
 ### Known limits
 
 Accepted as they are, with the reason:
@@ -128,4 +138,4 @@ Accepted as they are, with the reason:
   - [x] Settings grouped in cards ([ADR 0065](adr/0065-settings-in-grouped-cards.md)).
   - [x] Themes and type: six more themes and the height of rows ([ADR 0066](adr/0066-more-themes-and-the-height-of-rows.md)). Ligatures and the spacing of letters were left out: they would change how the grid is drawn.
   - [x] Details: two radii for every corner, a steady cursor drawn hollow where typing does not go, and a welcome on the first start ([ADR 0067](adr/0067-one-shape-a-steady-cursor-and-a-first-welcome.md)). Transitions stay as they are, only for the palette and menus, by choice.
-  - [ ] The audit of the milestone, before it is marked done.
+  - [ ] Milestone audit: security, performance and general reviews, long robustness runs. Fixed: the search of sessions ends when the sidebar goes or a session opens from it, an archived session's folder is looked for off the window's thread, long lines in the editor are laid out once per change, archived sessions are chosen by what they are, an unreadable archived entry is left out alone, and a Woop used before the welcome does not welcome again ([ADR 0068](adr/0068-fixes-from-the-milestone-14-audit.md)). Low findings are listed under "Left before the first release".
