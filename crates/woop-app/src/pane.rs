@@ -135,6 +135,9 @@ impl Message {
     }
 }
 
+/// The last block of a pane, by its number and state, if there is one.
+type LastBlock = Option<(u64, woop_term::BlockState)>;
+
 /// A shell session and everything shown for it.
 pub struct Pane {
     id: PaneId,
@@ -191,6 +194,9 @@ pub struct Pane {
     history_lines: usize,
     /// The shift and focus the cached drawing was made with.
     drawn: std::cell::Cell<Option<(usize, bool, bool)>>,
+    /// The last block when the label of the last command's end was made,
+    /// and that label: made again only when a block starts or ends.
+    ended: std::cell::RefCell<Option<(LastBlock, Option<editor::Ended>)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
     glyphs: Glyphs,
     /// What is searched in the pane.
@@ -291,6 +297,7 @@ impl Pane {
             width: 0.0,
             history_lines: 10_000,
             drawn: std::cell::Cell::new(None),
+            ended: std::cell::RefCell::new(None),
             glyphs: Glyphs::default(),
             search: None,
             suggestion: None,
@@ -401,18 +408,26 @@ impl Pane {
     }
 
     /// How the last command that finished ended, for the editor's footer
-    /// (ADR 0064): only with the integration, which reports it.
-    fn last_ended(&self) -> Option<editor::Ended> {
+    /// (ADR 0064): only with the integration, which reports it. Made again
+    /// only when the last block changes.
+    pub fn last_ended(&self) -> Option<editor::Ended> {
         if !self.integration {
             return None;
         }
-        let last = self
-            .session
-            .terminal()
-            .blocks()
+        let terminal = self.session.terminal();
+        let blocks = terminal.blocks();
+        let key = blocks.last().map(|block| (block.id(), block.state()));
+        if let Some((kept, ended)) = self.ended.borrow().as_ref()
+            && *kept == key
+        {
+            return ended.clone();
+        }
+        let ended = blocks
             .iter()
-            .rfind(|block| block.state() == woop_term::BlockState::Finished)?;
-        editor::ended(last.exit_code(), last.duration())
+            .rfind(|block| block.state() == woop_term::BlockState::Finished)
+            .and_then(|last| editor::ended(last.exit_code(), last.duration()));
+        *self.ended.borrow_mut() = Some((key, ended.clone()));
+        ended
     }
 
     /// Follows what the program is doing, for a session that runs an agent.

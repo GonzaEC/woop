@@ -409,6 +409,8 @@ struct Woop {
     /// The welcome of the first start is shown (ADR 0067). It then takes
     /// every key.
     welcome: bool,
+    /// Why the last theme picked in the welcome was not saved.
+    welcome_error: Option<String>,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
     /// Width of the sidebar, in logical pixels.
@@ -483,6 +485,10 @@ struct Woop {
     agents: Vec<woop_config::Agent>,
     /// Counts searches for installed agents, so that only the latest applies.
     agent_searches: u64,
+    /// The first search for installed agents has answered.
+    agents_found: bool,
+    /// An archived agent opened before that answer, and its folder.
+    waiting_archived: Option<(Archived, Option<std::path::PathBuf>)>,
     /// The sidebar lists the agents to start.
     agent_menu_open: bool,
     /// Why the last agent could not start.
@@ -518,6 +524,7 @@ impl Woop {
             block_list: None,
             asked_paste: None,
             welcome: false,
+            welcome_error: None,
             palette_target: None,
             sidebar_open: true,
             sidebar_width: sidebar::WIDTH,
@@ -556,6 +563,8 @@ impl Woop {
             notified: None,
             agents: Vec::new(),
             agent_searches: 0,
+            agents_found: false,
+            waiting_archived: None,
             agent_menu_open: false,
             agent_error: None,
         };
@@ -1403,7 +1412,10 @@ impl Woop {
             }
             A::MoveUp | A::MoveDown => {
                 let entries = self.sidebar_entries();
-                if let Some(other) = sidebar::neighbour(&entries, index, action == A::MoveDown) {
+                let query = self.session_search.clone().unwrap_or_default();
+                let down = action == A::MoveDown;
+                let filter = self.sidebar_filter;
+                if let Some(other) = sidebar::neighbour(&entries, filter, &query, index, down) {
                     self.tabs.swap(index, other);
                 }
                 self.focus_current()
@@ -1440,6 +1452,7 @@ impl Woop {
             SessionKind::Agent { name, path, .. } => (Some(name.clone()), path.clone()),
             SessionKind::Terminal => (None, pane.and_then(Pane::current_directory)),
         };
+        let named = tab.name.is_some();
         let name = tab
             .name
             .clone()
@@ -1456,6 +1469,7 @@ impl Woop {
                 directory,
                 agent,
                 when,
+                named,
             },
         );
         self.archived.truncate(woop_config::state::MAX_ARCHIVED);
@@ -1476,6 +1490,11 @@ impl Woop {
         let task = match &session.agent {
             Some(agent) => {
                 let Some(at) = self.agents.iter().position(|known| known.name == *agent) else {
+                    // Not known yet: asked again once the agents are found.
+                    if !self.agents_found {
+                        self.waiting_archived = Some((session, directory));
+                        return Task::none();
+                    }
                     self.agent_error = Some(format!("{agent} is not installed"));
                     return Task::none();
                 };
@@ -1491,15 +1510,9 @@ impl Woop {
         };
         if self.tabs.len() > before {
             // A name Woop chose is chosen again; one the user gave is kept.
-            let folder = session
-                .directory
-                .as_deref()
-                .and_then(std::path::Path::file_name)
-                .map(|name| name.to_string_lossy());
-            let chosen = session.agent.as_deref() == Some(session.name.as_str())
-                || session.name == "Terminal"
-                || folder.as_deref() == Some(session.name.as_str());
-            if !chosen && let Some(tab) = self.tabs.shown_mut() {
+            if session.named
+                && let Some(tab) = self.tabs.shown_mut()
+            {
                 tab.name = Some(session.name);
             }
             self.archived.remove(index);
@@ -1566,6 +1579,10 @@ impl Woop {
             sidebar::Edit::Done => {
                 self.hold(keyboard::key::Named::Enter);
                 let query = self.session_search.take().unwrap_or_default();
+                // Nothing searched: Enter only ends the search.
+                if query.trim().is_empty() {
+                    return self.focus_current();
+                }
                 let entries = self.sidebar_entries();
                 let (agents, terminals) = sidebar::listed(&entries, self.sidebar_filter, &query);
                 match agents.first().or(terminals.first()) {
@@ -1779,7 +1796,13 @@ impl Woop {
             }
             // An older search that finished late is dropped.
             Message::AgentsFound(search, _) if search != self.agent_searches => {}
-            Message::AgentsFound(_, found) => self.agents = found,
+            Message::AgentsFound(_, found) => {
+                self.agents = found;
+                self.agents_found = true;
+                if let Some((session, directory)) = self.waiting_archived.take() {
+                    return self.update(Message::ArchivedChecked(session, directory));
+                }
+            }
             // A choice from a list that a newer search replaced is dropped:
             // the same place may now hold another agent.
             Message::NewAgent(search, _) if search != self.agent_searches => {}
@@ -1874,9 +1897,7 @@ impl Woop {
             Message::WelcomeTheme(name) => {
                 // Saved as the settings save it; the window follows the file.
                 let change = woop_config::edit::Change::Theme(name.to_owned());
-                if let Err(error) = self.save_setting(&change) {
-                    eprintln!("woop: the theme was not saved: {error}");
-                }
+                self.welcome_error = self.save_setting(&change).err();
             }
             Message::WelcomeClose => return self.close_welcome(),
             Message::WelcomeKey(key) => {
@@ -2210,6 +2231,7 @@ impl Woop {
                 style,
                 &self.config.theme,
                 shortcut,
+                self.welcome_error.as_deref(),
                 Message::WelcomeTheme,
                 Message::WelcomeClose,
             );
@@ -3518,6 +3540,34 @@ mod tests {
         )
     }
 
+    #[test]
+    fn the_end_of_the_last_command_follows_each_block() {
+        let mut pane = some_pane(9);
+        pane.shell_for_tests(shell_integration::Shell::Bash);
+        assert_eq!(pane.last_ended(), None, "nothing ran yet");
+        // A command is typed and runs; it ends with `code` if given.
+        let run = |pane: &mut Pane, code: Option<i32>| {
+            for mark in ["A", "B"] {
+                pane.prompt_for_tests(mark.as_bytes());
+            }
+            pane.advance_for_tests(b"ls");
+            pane.prompt_for_tests(b"C");
+            if let Some(code) = code {
+                pane.prompt_for_tests(format!("D;{code}").as_bytes());
+            }
+        };
+        run(&mut pane, Some(0));
+        assert!(pane.last_ended().is_some_and(|ended| ended.passed));
+        // Asked again with nothing new: the same.
+        assert!(pane.last_ended().is_some_and(|ended| ended.passed));
+        // Another runs: the last that ended is still shown; then it fails.
+        run(&mut pane, None);
+        assert!(pane.last_ended().is_some_and(|ended| ended.passed));
+        pane.prompt_for_tests(b"D;2");
+        let ended = pane.last_ended().expect("ended");
+        assert!(!ended.passed && ended.label.contains("Exit 2"), "{ended:?}");
+    }
+
     /// A window whose first tab runs an agent in pane 0, split with a shell
     /// in pane 1, which has the focus; its second tab is shown.
     fn agent_beside_a_shell() -> Woop {
@@ -3597,6 +3647,12 @@ mod tests {
             ),
             "keys go nowhere while it is shown"
         );
+        // A theme that cannot be saved (tests have no configuration file)
+        // says so in the card, and the theme stays as it was.
+        let before = woop.config.theme.clone();
+        drop(woop.update(Message::WelcomeTheme("ember")));
+        assert!(woop.welcome_error.is_some());
+        assert_eq!(woop.config.theme, before);
         drop(woop.update(Message::WelcomeClose));
         assert!(!woop.welcome && !woop.takes_keys());
         assert!(woop.state().welcomed, "seen once is enough");
@@ -4112,6 +4168,13 @@ mod tests {
         drop(woop.update(Message::SessionSearchOpen));
         press(&mut woop, keyboard::Key::Named(Named::Escape), None);
         assert!(woop.session_search.is_none());
+        // Nothing searched: Enter ends the search and shows what was shown,
+        // even with an agent listed first.
+        drop(woop.update(Message::SessionSearchOpen));
+        typed(&mut woop, "  ");
+        press(&mut woop, keyboard::Key::Named(Named::Enter), Some("\r"));
+        assert!(woop.session_search.is_none());
+        assert_eq!(woop.tabs.active(), 1);
 
         // A session clicked while searching ends the search.
         let mut woop = agent_beside_a_shell();
@@ -4140,6 +4203,7 @@ mod tests {
                     directory: None,
                     agent: None,
                     when: 0,
+                    named: false,
                 });
                 drop(woop.update(Message::RestoreArchived(woop.archived[0].clone())));
             }),
@@ -4741,6 +4805,7 @@ mod tests {
             directory,
             agent: None,
             when: woop.archived[0].when,
+            named: true,
         };
         assert_eq!(woop.archived, std::slice::from_ref(&kept));
         assert!(woop.archived[0].when > 0);
@@ -4768,6 +4833,7 @@ mod tests {
             directory: None,
             agent: None,
             when: 0,
+            named: false,
         });
         drop(woop.update(Message::RestoreArchived(woop.archived[0].clone())));
         assert_eq!(woop.tabs.shown().map(|tab| tab.name.is_none()), Some(true));
@@ -4777,8 +4843,15 @@ mod tests {
             directory: None,
             agent: Some("ghost".to_owned()),
             when: 0,
+            named: false,
         });
+        // Before the installed agents are known, it waits for them.
         drop(woop.update(Message::RestoreArchived(woop.archived[0].clone())));
+        assert_eq!(woop.archived.len(), 1);
+        assert!(woop.agent_error.is_none() && woop.waiting_archived.is_some());
+        let search = woop.agent_searches;
+        drop(woop.update(Message::AgentsFound(search, Vec::new())));
+        assert!(woop.waiting_archived.is_none());
         assert_eq!(woop.archived.len(), 1);
         assert!(woop.agent_error.is_some());
         // A click meant for a session that is no longer in the list acts on
