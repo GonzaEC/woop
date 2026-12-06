@@ -680,7 +680,7 @@ fn theme_card<'a>(
         })
         .width(Length::Fixed(150.0))
         .height(Length::Fixed(88.0))
-        .style(ui::surface(its.chrome, its.line, 7.0));
+        .style(ui::surface(its.chrome, its.line, ui::RADIUS));
     let mut title: String = name.to_owned();
     if let Some(first) = title.get_mut(..1) {
         first.make_ascii_uppercase();

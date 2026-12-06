@@ -106,6 +106,9 @@ pub struct TerminalView<'a> {
     pub keys: keys::KeyContext,
     /// This pane has the keyboard focus; other panes ignore key presses.
     pub takes_keys: bool,
+    /// The pane takes the keys and the window has the focus: the cursor
+    /// is drawn solid. Otherwise a block cursor is drawn hollow (ADR 0067).
+    pub cursor_lit: bool,
     /// Cached geometry, cleared whenever the screen changes.
     pub cache: &'a canvas::Cache,
     /// Rows the screen is drawn lower by, so that its last used row sits
@@ -721,7 +724,8 @@ impl TerminalView<'_> {
         let thickness = (self.metrics.font_size / 7.0).max(2.0).round();
         let color = self.palette.cursor;
 
-        match cursor.shape {
+        let shape = drawn_shape(cursor.shape, self.cursor_lit);
+        match shape {
             CursorShape::Block => {
                 frame.fill_rectangle(origin, Size::new(width, height), color);
                 if !cell.ch.is_whitespace() {
@@ -757,6 +761,16 @@ impl TerminalView<'_> {
             ),
             CursorShape::Beam => frame.fill_rectangle(origin, Size::new(thickness, height), color),
         }
+    }
+}
+
+/// The shape the cursor is drawn with: the one the program asked for, but
+/// a block only as its outline while the pane takes no keys or the window
+/// has no focus (ADR 0067), so that the cursor says where typing goes.
+fn drawn_shape(shape: CursorShape, lit: bool) -> CursorShape {
+    match shape {
+        CursorShape::Block if !lit => CursorShape::HollowBlock,
+        shape => shape,
     }
 }
 
@@ -823,7 +837,7 @@ impl TerminalView<'_> {
             let width = name.len() as f32 * crate::ui::SMALL * 0.56 + 16.0;
             let left = Point::new(place.x - width - 4.0, place.y);
             let back = Size::new(width, place.height);
-            let back = canvas::Path::rounded_rectangle(left, back, 5.0.into());
+            let back = canvas::Path::rounded_rectangle(left, back, crate::ui::RADIUS.into());
             frame.fill(&back, theme::mix(style.panel, style.text, 0.06));
             frame.fill_text(canvas::Text {
                 content: name.to_owned(),
@@ -837,7 +851,11 @@ impl TerminalView<'_> {
                 ..canvas::Text::default()
             });
         }
-        let card = canvas::Path::rounded_rectangle(place.position(), place.size(), 5.0.into());
+        let card = canvas::Path::rounded_rectangle(
+            place.position(),
+            place.size(),
+            crate::ui::RADIUS.into(),
+        );
         frame.fill(&card, theme::mix(style.panel, style.text, 0.06));
         for (index, icon) in TOOLS.into_iter().enumerate() {
             let left = place.x + index as f32 * TOOL_WIDTH;
@@ -975,7 +993,7 @@ pub fn strip<'a>(
         .width(iced::Length::Fill)
         .padding([7.0, PADDING])
         .clip(true)
-        .style(ui::surface(style.card, style.line, 8.0));
+        .style(ui::surface(style.card, style.line, ui::RADIUS));
     iced::widget::mouse_area(line)
         .interaction(mouse::Interaction::Pointer)
         .on_press(Message::StripClicked)
@@ -1338,6 +1356,7 @@ mod tests {
                 editor_active: false,
             },
             takes_keys: true,
+            cursor_lit: true,
             cache: &cache,
             shift: 0,
             glyphs: &crate::glyphs::Glyphs::default(),
@@ -1410,6 +1429,7 @@ mod tests {
                 bindings: std::sync::Arc::default(),
             },
             takes_keys: true,
+            cursor_lit: true,
             cache: &cache,
             shift: 0,
             glyphs: &glyphs,
@@ -1437,6 +1457,29 @@ mod tests {
         let mut hovered = None;
         drop(tools.update(&mut hovered, &moved, bounds, cursor));
         assert!(hovered.is_none());
+    }
+
+    #[test]
+    fn a_block_cursor_is_hollow_where_typing_does_not_go() {
+        let all = [
+            CursorShape::Block,
+            CursorShape::HollowBlock,
+            CursorShape::Underline,
+            CursorShape::Beam,
+        ];
+        for shape in all {
+            assert_eq!(drawn_shape(shape, true), shape, "lit, as asked");
+        }
+        assert_eq!(
+            drawn_shape(CursorShape::Block, false),
+            CursorShape::HollowBlock
+        );
+        // A beam or a line asked for by a program stays what it is.
+        assert_eq!(drawn_shape(CursorShape::Beam, false), CursorShape::Beam);
+        assert_eq!(
+            drawn_shape(CursorShape::Underline, false),
+            CursorShape::Underline
+        );
     }
 
     #[test]
@@ -1507,6 +1550,7 @@ mod tests {
                 editor_active: false,
             },
             takes_keys: true,
+            cursor_lit: true,
             cache: &cache,
             shift: 10,
             glyphs: &crate::glyphs::Glyphs::default(),

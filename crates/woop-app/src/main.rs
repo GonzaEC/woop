@@ -32,6 +32,7 @@ mod theme;
 mod titlebar;
 mod ui;
 mod view;
+mod welcome;
 
 #[cfg(test)]
 mod robustness;
@@ -226,6 +227,12 @@ pub enum Message {
     Frame,
     /// The window got or lost the focus.
     WindowFocused(bool),
+    /// A theme was picked in the welcome of the first start.
+    WelcomeTheme(&'static str),
+    /// The welcome of the first start is closed.
+    WelcomeClose,
+    /// A key pressed while the welcome is shown.
+    WelcomeKey(keyboard::Key),
     /// The dots of a tab's session, at this place, were clicked.
     SessionMenu(u64, iced::Point),
     /// A click outside the session's menu.
@@ -395,6 +402,9 @@ struct Woop {
     /// What was pasted and would run, while the user is asked (ADR 0049). It
     /// then takes every key.
     asked_paste: Option<paste::Ask>,
+    /// The welcome of the first start is shown (ADR 0067). It then takes
+    /// every key.
+    welcome: bool,
     /// The sessions sidebar is shown (ADR 0030).
     sidebar_open: bool,
     /// Width of the sidebar, in logical pixels.
@@ -503,6 +513,7 @@ impl Woop {
             command_palette: None,
             block_list: None,
             asked_paste: None,
+            welcome: false,
             palette_target: None,
             sidebar_open: true,
             sidebar_width: sidebar::WIDTH,
@@ -556,6 +567,7 @@ impl Woop {
         }
         // Archived by the user: kept whether or not sessions are restored.
         woop.archived = std::mem::take(&mut state.archived);
+        woop.welcome = !state.welcomed && !cfg!(test);
         if woop.config.restore {
             woop.restoring = state;
         }
@@ -1038,9 +1050,11 @@ impl Woop {
         ]
         .spacing(6)
         .align_y(iced::alignment::Vertical::Center);
-        let card = container(bar)
-            .padding([4.0, 10.0])
-            .style(ui::surface(style.card, style.line, 8.0));
+        let card = container(bar).padding([4.0, 10.0]).style(ui::surface(
+            style.card,
+            style.line,
+            ui::PANEL_RADIUS,
+        ));
         container(iced::widget::opaque(card))
             .width(Length::Fill)
             .align_x(iced::alignment::Horizontal::Right)
@@ -1079,6 +1093,7 @@ impl Woop {
             ..State::default()
         };
         state.archived = self.archived.clone();
+        state.welcomed = !self.welcome;
         if !self.config.restore {
             return state;
         }
@@ -1304,12 +1319,7 @@ impl Woop {
                 None => Task::none(),
             },
             settings::Outcome::Save(change) => {
-                let result = match config_path() {
-                    Some(path) => {
-                        woop_config::edit::save(&path, &change).map_err(|error| error.to_string())
-                    }
-                    None => Err("There is no configuration directory to save it in".to_owned()),
-                };
+                let result = self.save_setting(&change);
                 let saved = result.is_ok();
                 if let Some(settings) = &mut self.settings {
                     settings.saved(result);
@@ -1317,10 +1327,31 @@ impl Woop {
                 if !saved {
                     return Task::none();
                 }
-                self.reload_config();
                 self.find_agents()
             }
         }
+    }
+
+    /// Writes `change` into the configuration file, and reads it again.
+    fn save_setting(&mut self, change: &woop_config::edit::Change) -> Result<(), String> {
+        match config_path() {
+            Some(path) => {
+                woop_config::edit::save(&path, change).map_err(|error| error.to_string())?;
+            }
+            None => return Err("There is no configuration directory to save it in".to_owned()),
+        }
+        self.reload_config();
+        Ok(())
+    }
+
+    /// Closes the welcome of the first start, and remembers that it was
+    /// seen.
+    fn close_welcome(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.welcome) {
+            return Task::none();
+        }
+        self.remember();
+        self.focus_current()
     }
 
     /// How far what opened last has come in, from 0 to 1.
@@ -1339,6 +1370,7 @@ impl Woop {
             || self.block_list.is_some()
             || self.session_menu.is_some()
             || self.asked_paste.is_some()
+            || self.welcome
     }
 
     /// What was chosen in a session's menu.
@@ -1830,6 +1862,22 @@ impl Woop {
                     ask.seen(now);
                 }
             }
+            Message::WelcomeTheme(name) => {
+                // Saved as the settings save it; the window follows the file.
+                let change = woop_config::edit::Change::Theme(name.to_owned());
+                if let Err(error) = self.save_setting(&change) {
+                    eprintln!("woop: the theme was not saved: {error}");
+                }
+            }
+            Message::WelcomeClose => return self.close_welcome(),
+            Message::WelcomeKey(key) => {
+                if welcome::closes(&key) {
+                    if let keyboard::Key::Named(named) = key {
+                        self.hold(named);
+                    }
+                    return self.close_welcome();
+                }
+            }
             Message::WindowFocused(focused) => {
                 self.window_focused = focused;
                 if let Some(ask) = &mut self.asked_paste {
@@ -1925,7 +1973,7 @@ impl Woop {
             let focused = handle == tab.focus;
             let content = match self.panes.get(&id) {
                 Some(pane) => pane
-                    .view(palette, focused && !self.takes_keys())
+                    .view(palette, focused && !self.takes_keys(), self.window_focused)
                     .map(move |m| Message::Pane(id, m)),
                 None => text("").into(),
             };
@@ -2112,6 +2160,22 @@ impl Woop {
             let panel = ask.view(self.metrics.font, there, height, style);
             layers = layers.push(self.over_window(panel, Message::PasteCancel));
         }
+        if self.welcome {
+            let style = ui::Style::from(&self.palette);
+            let shortcut = palette::shortcut(
+                Command::CommandPalette,
+                keys::Shortcuts::platform(),
+                &self.bindings,
+            );
+            let card = welcome::view(
+                style,
+                &self.config.theme,
+                shortcut,
+                Message::WelcomeTheme,
+                Message::WelcomeClose,
+            );
+            layers = layers.push(self.over_window(card, Message::WelcomeClose));
+        }
         layers.into()
     }
 
@@ -2154,6 +2218,9 @@ impl Woop {
         }
         if self.asked_paste.is_some() {
             subscriptions.push(keyboard::listen().filter_map(paste_key_press));
+        }
+        if self.welcome {
+            subscriptions.push(keyboard::listen().filter_map(welcome_key_press));
         }
         // Only while the shown panes have symbols to shape.
         if self
@@ -3065,6 +3132,14 @@ fn menu_key_press(event: keyboard::Event) -> Option<Message> {
     }
 }
 
+/// A key press while the welcome of the first start is shown.
+fn welcome_key_press(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed { key, .. } => Some(Message::WelcomeKey(key)),
+        _ => None,
+    }
+}
+
 /// A key press while the search is open.
 fn search_key_press(event: keyboard::Event) -> Option<Message> {
     match event {
@@ -3464,6 +3539,30 @@ mod tests {
     }
 
     #[test]
+    fn the_first_welcome_takes_the_keys_until_it_is_closed_and_is_remembered() {
+        let mut woop = agent_beside_a_shell();
+        assert!(!woop.welcome, "tests start without it");
+        assert!(woop.state().welcomed);
+        woop.welcome = true;
+        assert!(woop.takes_keys() && !woop.state().welcomed);
+        // Typing does not close it, nor reach a shell.
+        drop(woop.update(Message::WelcomeKey(keyboard::Key::Character("a".into()))));
+        assert!(woop.welcome);
+        assert!(
+            !accepts(
+                woop.focused(),
+                woop.takes_keys(),
+                2,
+                &pane::Message::Key(KeyAction::Input(b"a".to_vec()))
+            ),
+            "keys go nowhere while it is shown"
+        );
+        drop(woop.update(Message::WelcomeClose));
+        assert!(!woop.welcome && !woop.takes_keys());
+        assert!(woop.state().welcomed, "seen once is enough");
+    }
+
+    #[test]
     fn a_held_key_that_closed_a_panel_reaches_nothing_after_it() {
         use keyboard::key::Named;
         let none = keyboard::Modifiers::empty();
@@ -3486,6 +3585,7 @@ mod tests {
                 confirm: None,
             });
         };
+        let welcome = |woop: &mut Woop| woop.welcome = true;
         let escape = || key(Named::Escape);
         type Open<'a> = &'a dyn Fn(&mut Woop);
         let cases: Vec<(&str, Open<'_>, Message, Named)> = vec![
@@ -3520,6 +3620,18 @@ mod tests {
                 Named::Escape,
             ),
             ("menu", &menu, Message::SessionMenuEscape, Named::Escape),
+            (
+                "welcome",
+                &welcome,
+                Message::WelcomeKey(key(Named::Enter)),
+                Named::Enter,
+            ),
+            (
+                "welcome",
+                &welcome,
+                Message::WelcomeKey(escape()),
+                Named::Escape,
+            ),
             (
                 "session search",
                 &search_sessions,

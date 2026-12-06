@@ -34,6 +34,8 @@ pub struct State {
     pub active: usize,
     /// The sessions the user archived, the latest first.
     pub archived: Vec<Archived>,
+    /// The user has seen the welcome of the first start (ADR 0067).
+    pub welcomed: bool,
 }
 
 /// A session the user archived, to open again later: what it was, not
@@ -190,6 +192,9 @@ fn write(state: &State) -> String {
         archived.push(table);
     }
     document.insert("archived", value(archived));
+    if state.welcomed {
+        document.insert("welcomed", value(true));
+    }
     document.to_string()
 }
 
@@ -236,6 +241,8 @@ struct RawState {
     tabs: Vec<RawTab>,
     #[serde(default)]
     archived: Vec<RawArchived>,
+    #[serde(default)]
+    welcomed: bool,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +325,7 @@ pub fn parse(text: &str) -> Result<State, ConfigError> {
         tabs,
         active,
         archived,
+        welcomed: raw.welcomed,
     })
 }
 
@@ -391,6 +399,7 @@ mod tests {
                     when: 0,
                 },
             ],
+            welcomed: true,
         }
     }
 

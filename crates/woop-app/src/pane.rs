@@ -190,7 +190,7 @@ pub struct Pane {
     /// Lines of scrollback it keeps.
     history_lines: usize,
     /// The shift and focus the cached drawing was made with.
-    drawn: std::cell::Cell<Option<(usize, bool)>>,
+    drawn: std::cell::Cell<Option<(usize, bool, bool)>>,
     /// The symbols of the snapshot shaped with fallback fonts (ADR 0034).
     glyphs: Glyphs,
     /// What is searched in the pane.
@@ -751,7 +751,12 @@ impl Pane {
     }
 
     /// Draws the pane. Only the `focused` pane takes keys.
-    pub fn view<'a>(&'a self, palette: &'a Palette, focused: bool) -> Element<'a, Message> {
+    pub fn view<'a>(
+        &'a self,
+        palette: &'a Palette,
+        focused: bool,
+        window_focused: bool,
+    ) -> Element<'a, Message> {
         let keys = self.key_context();
         // The output sits just above the editor while the screen is not
         // full, and makes room for an open completion card (ADR 0026, 0029).
@@ -769,10 +774,12 @@ impl Pane {
         let shift =
             crate::view::grid_shift(self.screen.rows, used, self.panel_visible(), card_rows);
         // The cached drawing depends on the shift and on the focus (the
-        // waiting prompt's bar colour); draw again when either changes.
-        if self.drawn.get() != Some((shift, focused)) {
+        // waiting prompt's bar colour, the cursor); draw again when one
+        // changes.
+        let lit = focused && window_focused;
+        if self.drawn.get() != Some((shift, focused, lit)) {
             self.cache.clear();
-            self.drawn.set(Some((shift, focused)));
+            self.drawn.set(Some((shift, focused, lit)));
         }
         let grid = || TerminalView {
             screen: &self.screen,
@@ -780,6 +787,7 @@ impl Pane {
             metrics: self.metrics,
             keys: keys.clone(),
             takes_keys: focused,
+            cursor_lit: lit,
             cache: &self.cache,
             shift,
             glyphs: &self.glyphs,
