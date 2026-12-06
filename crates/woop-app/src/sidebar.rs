@@ -202,7 +202,7 @@ pub fn menu<'a>(style: Style, confirm: Option<SessionAction>) -> Element<'a, Mes
     container(items)
         .width(Length::Fixed(MENU.0))
         .padding(5)
-        .style(ui::surface(style.card, style.line, 8.0))
+        .style(ui::surface(style.card, style.line, ui::PANEL_RADIUS))
         .into()
 }
 
@@ -329,7 +329,7 @@ fn tag<'a>(text: &'a str, color: Color) -> Element<'a, Message> {
         .style(move |_| container::Style {
             background: Some(iced::Background::Color(Color { a: 0.14, ..color })),
             border: iced::Border {
-                radius: 6.0.into(),
+                radius: ui::RADIUS.into(),
                 ..iced::Border::default()
             },
             ..container::Style::default()
@@ -642,7 +642,7 @@ pub fn view<'a>(entries: &[Entry], view: View<'_>, style: Style) -> Element<'a, 
                     border: iced::Border {
                         color: style.line,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: ui::RADIUS.into(),
                     },
                     ..button::Style::default()
                 }),

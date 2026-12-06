@@ -127,4 +127,5 @@ Accepted as they are, with the reason:
   - [x] Sessions sidebar: agents first with their state, filters and a search ([ADR 0060](adr/0060-agents-first-in-the-sidebar.md)), and archived sessions ([ADR 0061](adr/0061-archive-sessions.md)).
   - [x] Settings grouped in cards ([ADR 0065](adr/0065-settings-in-grouped-cards.md)).
   - [x] Themes and type: six more themes and the height of rows ([ADR 0066](adr/0066-more-themes-and-the-height-of-rows.md)). Ligatures and the spacing of letters were left out: they would change how the grid is drawn.
-  - [ ] Details: one shape for every card, the cursor of the grid, a first welcome. Transitions stay as they are, only for the palette and menus, by choice.
+  - [x] Details: two radii for every corner, a steady cursor drawn hollow where typing does not go, and a welcome on the first start ([ADR 0067](adr/0067-one-shape-a-steady-cursor-and-a-first-welcome.md)). Transitions stay as they are, only for the palette and menus, by choice.
+  - [ ] The audit of the milestone, before it is marked done.

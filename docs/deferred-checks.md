@@ -32,6 +32,7 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - The composer (ADR 0064): the accent line and mark with and without the keyboard, in splits; the result of the last command (passed, failed, a shell without the integration); the key hints and a message over them; wrapping, the grey suggestion and the completion list lined up with the text; an input method.
 - The settings in cards (ADR 0065): every section in both themes and a narrow window, the icons at 100 and 200 percent, recording a shortcut, adding and removing an agent, the errors of specifications.
 - The six themes of ADR 0066 in the window, the settings and the editor, with real programs (git, a test run, an editor); the height of a row at 1.2, 1.4 and 1.6, changed while a program runs.
+- The details of ADR 0067: the corners of every panel, menu and control; the cursor in a pane that takes the keys, in another pane, with a menu open and with the window in the background; the welcome on a first start (with no `state.toml`), picking themes there, closing it each way, and that it does not come back.
 - The bundled grid typeface (ADR 0059) at 100, 125, 150 and 200 percent on each platform: sharp, evenly spaced, bold in the headers of blocks, and characters it lacks (accents of other scripts, symbols) drawn by the system's fonts. The rounder corners of rows, cards and the editor.
 
 - Opening several remembered sessions: the one that was shown comes first, and the order is kept; closing the window meanwhile. Many panes, whose history gets shorter.

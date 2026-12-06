@@ -15,10 +15,13 @@ pub const TEXT: f32 = 13.0;
 /// Secondary text: details, hints, shortcuts.
 pub const SMALL: f32 = 11.5;
 
-/// Corner radius of rows and buttons.
+/// Corner radius of what sits in a surface or in the flow: rows, buttons,
+/// fields, chips, tags and strips (ADR 0067).
 pub const RADIUS: f32 = 8.0;
 
-/// Corner radius of panels and cards.
+/// Corner radius of surfaces: panels, cards, menus, the palette and
+/// whatever floats over the window (ADR 0067). Only marks smaller than a
+/// line of text (keycaps, dots, the scroller) are rounder or squarer.
 pub const PANEL_RADIUS: f32 = 12.0;
 
 /// The interface's typeface, bundled with Woop (`fonts/README.md`).
