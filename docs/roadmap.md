@@ -45,7 +45,7 @@ Every feature planned for the first release is done (milestones 0 to 11). What i
 - [x] Contrast of every text in each theme, checked by a test.
 - [x] Packages for each platform built in CI, with checksums and provenance, in a draft release published by hand ([ADR 0058](adr/0058-packages-from-ci.md)).
 - [ ] Signed installers (*decide*: signing costs money).
-- [ ] Publish 0.1.0: the tag `v0.1.0` on `main`, then the draft release, its packages and its notes looked over, and published by hand.
+- [ ] Publish 0.2.0: the tag `v0.2.0` on `main`, with milestone 14, then the draft release, its packages and its notes looked over, and published by hand. The draft of 0.1.0 is left unpublished.
 
 ### 6. Low findings of the milestone 14 audit
 

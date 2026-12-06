@@ -4210,11 +4210,11 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 
 [[package]]
 name = "woop-ai"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "woop-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iced",
  "proptest",
@@ -4226,7 +4226,7 @@ dependencies = [
 
 [[package]]
 name = "woop-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "serde",
@@ -4237,7 +4237,7 @@ dependencies = [
 
 [[package]]
 name = "woop-pty"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "portable-pty",
  "thiserror 2.0.21",
@@ -4245,7 +4245,7 @@ dependencies = [
 
 [[package]]
 name = "woop-term"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "proptest",
