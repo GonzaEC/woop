@@ -4,8 +4,8 @@
 #   pwsh packaging/windows-setup.ps1 -Version 0.2.0 -Program target/release/woop.exe -Out dist
 #
 # The compiler is the one installed in its usual folder (it comes with the
-# Windows runners of GitHub), taken by its full path and only with a valid
-# signature; -Compiler names another one.
+# Windows runners of GitHub), taken by its full path and only when signed by
+# its publisher and at least 6.3; -Compiler names another one.
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Program,
@@ -19,7 +19,18 @@ $signature = Get-AuthenticodeSignature -LiteralPath $Compiler
 if ($signature.Status -ne 'Valid') {
     throw "The signature of $Compiler is not valid: $($signature.Status)."
 }
-Write-Output "Inno Setup: $Compiler, signed by $($signature.SignerCertificate.Subject)"
+# Signed by the publisher of Inno Setup, not merely by anyone.
+$publisher = 'O=Pyrsys B.V.'
+if (($signature.SignerCertificate.Subject -split ', ') -notcontains $publisher) {
+    throw "$Compiler is not signed by the publisher of Inno Setup ($publisher)."
+}
+$found = [version](Get-Item -LiteralPath $Compiler).VersionInfo.FileVersion
+# 6.3 at least: older setups load libraries from their own folder, where a
+# download could have left one, and know no x64compatible.
+if ($found -lt [version]'6.3' -or $found -ge [version]'7.0') {
+    throw "Inno Setup $found is not 6.3 or a later 6."
+}
+Write-Output "Inno Setup $found`: $Compiler, signed by $($signature.SignerCertificate.Subject)"
 
 $script = Join-Path $PSScriptRoot 'woop.iss'
 $Program = (Resolve-Path -LiteralPath $Program).Path

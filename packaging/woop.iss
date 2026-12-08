@@ -1,8 +1,11 @@
-; The setup program for Windows (ADR 0070): a wizard that installs Woop for
+﻿; The setup program for Windows (ADR 0070): a wizard that installs Woop for
 ; the current user, with no administrator, and an uninstaller in the list of
 ; installed programs. Built by packaging/windows-setup.ps1:
 ;
 ;   pwsh packaging/windows-setup.ps1 -Version 0.2.0 -Program target/release/woop.exe -Out dist
+;
+; Saved as UTF-8 with a byte order mark, which Inno Setup needs to read the
+; Spanish text.
 
 #ifndef Version
   #error Pass the version: /DVersion=0.2.0
@@ -75,8 +78,9 @@ Name: "{userdesktop}\Woop"; Filename: "{app}\woop.exe"; WorkingDir: "{%USERPROFI
 
 [Registry]
 ; The identity under which the system shows Woop's notifications, as the
-; installation script registers it.
-Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Woop.Terminal"; ValueType: string; ValueName: "DisplayName"; ValueData: "Woop"; Flags: uninsdeletekey
+; installation script registers it. Removed on uninstall only if still Woop's
+; (see CurUninstallStepChanged).
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Woop.Terminal"; ValueType: string; ValueName: "DisplayName"; ValueData: "Woop"
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Woop.Terminal"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\woop.ico"
 ; The entry of the installation script, when it installed into this folder,
 ; so that the list of installed programs shows Woop once.
@@ -85,13 +89,102 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\Woop"; 
 [Run]
 Filename: "{app}\woop.exe"; Description: "{cm:LaunchProgram,Woop}"; WorkingDir: "{%USERPROFILE}"; Flags: nowait postinstall skipifsilent
 
+[CustomMessages]
+english.ForeignFolder=%1 holds files that are not of Woop, such as %2. Choose an empty folder or the folder of Woop.
+spanish.ForeignFolder=%1 contiene archivos que no son de Woop, como %2. Elija una carpeta vacía o la carpeta de Woop.
+
 [Code]
+const
+  ScriptEntry = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Woop';
+  Identity = 'Software\Classes\AppUserModelId\Woop.Terminal';
+
+// Whether two folders are the same, whatever their case and last backslash.
+function SameFolder(A, B: String): Boolean;
+begin
+  Result := CompareText(RemoveBackslashUnlessRoot(A), RemoveBackslashUnlessRoot(B)) = 0;
+end;
+
 // Whether the installation script installed Woop into the chosen folder.
 function ScriptInstalledHere(): Boolean;
 var
   Location: String;
 begin
-  Result := RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Woop',
-    'InstallLocation', Location)
-    and (CompareText(RemoveBackslashUnlessRoot(Location), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0);
+  Result := RegQueryStringValue(HKCU, ScriptEntry, 'InstallLocation', Location)
+    and SameFolder(Location, ExpandConstant('{app}'));
+end;
+
+// Whether a file is one that Woop, its setup or its script puts in the folder.
+function IsOwn(Name: String): Boolean;
+var
+  Extension: String;
+begin
+  Name := Lowercase(Name);
+  Extension := ExtractFileExt(Name);
+  Result := (Name = 'woop.exe') or (Name = 'woop.ico') or (Name = 'license.txt')
+    or (Name = 'inter-license.txt') or (Name = 'jetbrainsmono-license.txt') or (Name = 'uninstall.ps1')
+    or ((Copy(Name, 1, 5) = 'unins') and ((Extension = '.exe') or (Extension = '.dat') or (Extension = '.msg')));
+end;
+
+// The first file in the folder that is not Woop's, or '' if there is none.
+// Never over a folder that holds something else: its files would be
+// overwritten, and removed with Woop.
+function ForeignFile(Folder: String): String;
+var
+  Found: TFindRec;
+  More: Boolean;
+begin
+  Result := '';
+  if FindFirst(AddBackslash(Folder) + '*', Found) then
+  begin
+    try
+      More := True;
+      while More and (Result = '') do
+      begin
+        if (Found.Name <> '.') and (Found.Name <> '..') and not IsOwn(Found.Name) then
+          Result := Found.Name;
+        More := FindNext(Found);
+      end;
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Foreign: String;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then
+  begin
+    Foreign := ForeignFile(WizardDirValue());
+    if Foreign <> '' then
+    begin
+      MsgBox(FmtMessage(CustomMessage('ForeignFolder'), [WizardDirValue(), Foreign]), mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+end;
+
+// Again before installing, for installations without the wizard.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Foreign: String;
+begin
+  Result := '';
+  Foreign := ForeignFile(ExpandConstant('{app}'));
+  if Foreign <> '' then
+    Result := FmtMessage(CustomMessage('ForeignFolder'), [ExpandConstant('{app}'), Foreign]);
+end;
+
+// The identity of notifications goes with Woop, unless another installation
+// has taken it since.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Icon: String;
+begin
+  if (CurUninstallStep = usPostUninstall)
+    and RegQueryStringValue(HKCU, Identity, 'IconUri', Icon)
+    and (CompareText(Icon, ExpandConstant('{app}\woop.ico')) = 0) then
+    RegDeleteKeyIncludingSubkeys(HKCU, Identity);
 end;
