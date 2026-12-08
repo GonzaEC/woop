@@ -7,10 +7,12 @@
 [![CI](https://github.com/GonzaEC/woop/actions/workflows/ci.yml/badge.svg)](https://github.com/GonzaEC/woop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+<img src="docs/images/blocks-dark.png" alt="Woop with the sessions sidebar, three commands as blocks (one failed, marked in red with its exit code) and the command editor below" width="880">
+
 </div>
 
 > [!NOTE]
-> Woop has the features planned for its first release, which is not out yet. Windows is where it is developed; macOS and Linux pass the same automated tests, but have hardly been tried by hand. The [roadmap](docs/roadmap.md) lists what is left.
+> Woop is close to its first release, 0.2.0. Windows is where it is developed; macOS and Linux pass the same automated tests, but have hardly been tried by hand. The [roadmap](docs/roadmap.md) lists what is left.
 
 ## Why Woop
 
@@ -33,6 +35,27 @@
 **A palette and settings.** Reach every action from the keyboard with Ctrl+Shift+P (Cmd+Shift+P on macOS). Themes, fonts, shell, agents and shortcuts change from a view in the window, and are kept in a plain TOML file you can also edit by hand.
 
 **Care with what runs.** Pasted text loses its control characters, and Woop asks before pasting lines that would run at once. Programs cannot touch the clipboard, nor forge blocks. Programs are started by their full path, never from the current folder.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td><img src="docs/images/blocks-light.png" alt="The same session in the light Frost theme"></td>
+    <td><img src="docs/images/palette.png" alt="The command palette, listing actions with their shortcuts"></td>
+  </tr>
+  <tr>
+    <td align="center">Eleven built-in themes, dark and light</td>
+    <td align="center">Every action from the palette</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/settings-themes.png" alt="The settings, with the gallery of themes"></td>
+    <td><img src="docs/images/welcome.png" alt="The welcome of the first start, offering the themes"></td>
+  </tr>
+  <tr>
+    <td align="center">Settings in the window, kept in a TOML file</td>
+    <td align="center">A short welcome on the first start</td>
+  </tr>
+</table>
 
 ## Shells
 
