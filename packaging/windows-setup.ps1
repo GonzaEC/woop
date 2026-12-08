@@ -24,13 +24,8 @@ $publisher = 'O=Pyrsys B.V.'
 if (($signature.SignerCertificate.Subject -split ', ') -notcontains $publisher) {
     throw "$Compiler is not signed by the publisher of Inno Setup ($publisher)."
 }
-$found = [version](Get-Item -LiteralPath $Compiler).VersionInfo.FileVersion
-# 6.3 at least: older setups load libraries from their own folder, where a
-# download could have left one, and know no x64compatible.
-if ($found -lt [version]'6.3' -or $found -ge [version]'7.0') {
-    throw "Inno Setup $found is not 6.3 or a later 6."
-}
-Write-Output "Inno Setup $found`: $Compiler, signed by $($signature.SignerCertificate.Subject)"
+# Its version is checked by woop.iss itself.
+Write-Output "Inno Setup: $Compiler, signed by $($signature.SignerCertificate.Subject)"
 
 $script = Join-Path $PSScriptRoot 'woop.iss'
 $Program = (Resolve-Path -LiteralPath $Program).Path

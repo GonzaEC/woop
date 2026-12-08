@@ -17,6 +17,13 @@
   #error Pass where the setup goes: /DOutputDir=dist
 #endif
 
+; Inno Setup 6.3 at least: older setups load libraries from their own folder,
+; where a download could have left one, and know no x64compatible. The
+; compiler's file says no version; the preprocessor does.
+#if Ver < EncodeVer(6, 3, 0) || Ver >= EncodeVer(7, 0, 0)
+  #error Inno Setup 6.3 or a later 6 is needed
+#endif
+
 #define Root AddBackslash(SourcePath) + ".."
 
 [Setup]
