@@ -88,3 +88,4 @@ Start from [the template](template.md) and add the record to the index below in 
 | [0067](0067-one-shape-a-steady-cursor-and-a-first-welcome.md) | One shape for every card, a steady cursor and a first welcome | Accepted |
 | [0068](0068-fixes-from-the-milestone-14-audit.md) | Fixes from the milestone 14 audit | Accepted |
 | [0069](0069-low-findings-of-the-milestone-14-audit.md) | Low findings of the milestone 14 audit | Accepted |
+| [0070](0070-a-setup-program-for-windows.md) | A setup program for Windows | Accepted |

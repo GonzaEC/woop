@@ -82,6 +82,13 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         shell: pwsh
         run: ./packaging/windows.ps1 -Version $env:VERSION -Program target/release/woop.exe -Out dist
+      # The setup program, with the Inno Setup 6 that comes with the runner
+      # (ADR 0070): nothing is downloaded for it.
+      - name: Setup
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: pwsh
+        run: ./packaging/windows-setup.ps1 -Version $env:VERSION -Program target/release/woop.exe -Out dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows

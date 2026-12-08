@@ -123,6 +123,7 @@ Accepted as they are, with the reason:
 - [ ] **13. Distribution.** Signed installers and packages for each platform, published from CI.
   - [x] Windows: a script builds and installs Woop for the user, with its icon, shortcut and uninstaller.
   - [x] Packages for Windows, macOS and Linux built in CI from a tag, with checksums and provenance, in a draft release published by hand ([ADR 0058](adr/0058-packages-from-ci.md)).
+  - [x] Windows: a setup program with a wizard, in English and Spanish, built in CI next to the zip ([ADR 0070](adr/0070-a-setup-program-for-windows.md)).
   - [ ] Signed installers.
 - [x] **14. Visual polish.** After the first release, the interface is refined, each part starting from drawn designs the user chooses from. Every change keeps the contrast checked by the tests and the drawing within its time budget.
   - [x] Type and shape: a bundled monospace, rows of 1.4, rounder corners ([ADR 0059](adr/0059-a-typeface-for-the-grid.md)), and rounded window corners on Windows 11 ([ADR 0062](adr/0062-rounded-window-corners.md)).
