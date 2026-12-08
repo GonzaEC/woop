@@ -12,6 +12,12 @@ The packages are not signed yet: the first time Woop opens, Windows says that it
 
 ## Windows
 
+Download `woop-<version>-windows-x86_64-setup.exe` and open it. It installs Woop for your user in `%LOCALAPPDATA%\Programs\Woop`, with a shortcut in the Start menu (and on the desktop, if you choose it), in English or Spanish. It needs no administrator. Open the setup of a newer version to update; it offers to close Woop if it is open.
+
+To remove it, use the list of installed programs of Windows. Settings and remembered sessions stay.
+
+### From the zip
+
 Unzip `woop-<version>-windows-x86_64.zip` and run, in its folder:
 
 ```powershell
@@ -20,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 It installs Woop for your user in `%LOCALAPPDATA%\Programs\Woop`, with a shortcut in the Start menu. It needs no administrator. Run the one of a newer package, with Woop closed, to update.
 
-To remove it, use the list of installed programs of Windows, or run `uninstall.ps1` in that folder. Settings and remembered sessions stay.
+To remove it, use the list of installed programs of Windows, or run `uninstall.ps1` in that folder. Settings and remembered sessions stay. The setup replaces an installation made this way in the same folder; the script refuses a folder where the setup installed Woop.
 
 ### From the repository
 
@@ -40,7 +46,7 @@ Unpack `woop-<version>-linux-x86_64.tar.gz` and run `./install.sh` in its folder
 
 ## How the packages are made
 
-A tag such as `v0.1.0` makes them, in `.github/workflows/release.yml`, with the scripts in [`packaging`](../packaging): they end in a draft release that a person publishes by hand.
+A tag such as `v0.1.0` makes them, in `.github/workflows/release.yml`, with the scripts in [`packaging`](../packaging), the setup for Windows with Inno Setup 6 ([ADR 0070](../docs/adr/0070-a-setup-program-for-windows.md)): they end in a draft release that a person publishes by hand.
 
 ## The icon
 

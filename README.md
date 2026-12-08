@@ -69,7 +69,7 @@ The integration loads on its own, after your configuration, and changes none of 
 
 ## Installing
 
-Packages for Windows, macOS and Linux come with each [release](https://github.com/GonzaEC/woop/releases), with their checksums; those for macOS and Linux are experimental for now. They install for your user, with no administrator: see [installer](installer/README.md). On Windows, the same script can also build Woop from the repository.
+Packages for Windows, macOS and Linux come with each [release](https://github.com/GonzaEC/woop/releases), with their checksums; those for macOS and Linux are experimental for now. They install for your user, with no administrator: see [installer](installer/README.md). On Windows, download the setup (`woop-<version>-windows-x86_64-setup.exe`) and open it. The zip holds an installation script instead, which, run from the repository, builds Woop first.
 
 ## Building from source
 

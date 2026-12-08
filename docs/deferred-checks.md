@@ -60,3 +60,4 @@ Features land with formatting, clippy, tests and a green CI. The slower checks a
 - Remembered sessions: names, folders, splits, the sidebar and the window; closing with the button, Alt+F4 and from the taskbar; a folder that was deleted; the option off.
 - The tooltips of the buttons and the names of a block's actions, which need the pointer.
 - The Windows installer: the shortcut, the icon in the taskbar, the list of installed programs, updating, and uninstalling from that list. It was tried in a folder of its own, without registering.
+- The setup for Windows (ADR 0070): the wizard in English and Spanish, the shortcuts, the icon, the list of installed programs, updating with Woop open (it offers to close it), uninstalling, installing over an installation by the script in the same folder, and choosing a folder that holds other files (it must refuse it).
